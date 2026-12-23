@@ -135,20 +135,21 @@ type ArticleListItemDTO struct {
 
 // ArticleDetailDTO 已发布文章详情（契约 §4.2）。
 type ArticleDetailDTO struct {
-	ID             int64      `json:"id"`
-	Title          string     `json:"title"`
-	Content        string     `json:"content"`
-	Summary        string     `json:"summary"`
-	CoverURL       string     `json:"cover_url"`
-	DepartmentID   *int64     `json:"department_id"`
-	DepartmentName string     `json:"department_name"`
-	ViewCount      int64      `json:"view_count"`
-	Version        int        `json:"version"`
-	AllowReference bool       `json:"allow_reference"`
-	AuthorID       int64      `json:"author_id"`
-	AuthorName     string     `json:"author_name"`
-	PublishedAt    *time.Time `json:"published_at"`
-	CreatedAt      time.Time  `json:"created_at"`
+	ApplicablePopulation string     `json:"applicable_population"`
+	ID                   int64      `json:"id"`
+	Title                string     `json:"title"`
+	Content              string     `json:"content"`
+	Summary              string     `json:"summary"`
+	CoverURL             string     `json:"cover_url"`
+	DepartmentID         *int64     `json:"department_id"`
+	DepartmentName       string     `json:"department_name"`
+	ViewCount            int64      `json:"view_count"`
+	Version              int        `json:"version"`
+	AllowReference       bool       `json:"allow_reference"`
+	AuthorID             int64      `json:"author_id"`
+	AuthorName           string     `json:"author_name"`
+	PublishedAt          *time.Time `json:"published_at"`
+	CreatedAt            time.Time  `json:"created_at"`
 }
 
 // ArticleStaffDTO 医护端文章视图（含所有状态）。
@@ -683,10 +684,8 @@ func prepareUpdateFields(article *entity.Article, in UpdateInput) repository.Upd
 // 只认 content_hash 会放过"单独改标题/摘要/content_risk"——患者端读取的是当前标题与摘要，
 // 降低风险等级还会改变检索与答案审核策略（P1 绕过审核）。summary 传规范化后的待写入值（nil 表示未改）。
 func patientVisibleFieldChanged(article *entity.Article, in UpdateInput, summary *string) bool {
-	if in.Title != nil && *in.Title != article.Title {
-		return true
-	}
-	if summary != nil && *summary != article.Summary {
+	if changedText(in.ApplicablePopulation, article.ApplicablePopulation) ||
+		changedText(in.Title, article.Title) || changedText(summary, article.Summary) {
 		return true
 	}
 	if in.ContentRisk != nil {
@@ -699,7 +698,7 @@ func patientVisibleFieldChanged(article *entity.Article, in UpdateInput, summary
 		}
 	}
 	// 封面与有效期同样影响患者所见/检索可见性：延长有效期可让过期资料继续被检索命中。
-	if in.CoverImageURL != nil && *in.CoverImageURL != article.CoverImageURL {
+	if changedText(in.CoverImageURL, article.CoverImageURL) {
 		return true
 	}
 	if in.ClearValidUntil && article.ValidUntil != nil {
@@ -711,6 +710,8 @@ func patientVisibleFieldChanged(article *entity.Article, in UpdateInput, summary
 	}
 	return false
 }
+
+func changedText(next *string, current string) bool { return next != nil && *next != current }
 
 // commitUpdate 事务内落库更新（REQ-WIKI-016/High 3/High 4）：
 // 已发布文章内容变更后回到待审核（P1）——不失效旧切片、不写 outbox，
@@ -1046,7 +1047,7 @@ func (s *ArticleService) Unarchive(ctx context.Context, articleID int64, actor A
 	err = s.tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.repo.UpdateStatus(ctx, articleID,
 			constants.ArticleStatusArchived, constants.ArticleStatusPublished,
-			repository.StatusUpdateOpts{SetPublishedAt: true}); err != nil {
+			repository.StatusUpdateOpts{}); err != nil {
 			return s.translateArticleStatusErr(ctx, articleID, err)
 		}
 		// 事务内写 outbox：保证向量化任务最终投递，重建切片。
@@ -1164,7 +1165,7 @@ func toListItemDTO(a *entity.Article) ArticleListItemDTO {
 }
 
 func toDetailDTO(a *entity.Article) ArticleDetailDTO {
-	return ArticleDetailDTO{
+	return ArticleDetailDTO{ApplicablePopulation: a.ApplicablePopulation,
 		ID:             a.ID,
 		Title:          a.Title,
 		Content:        a.Content,

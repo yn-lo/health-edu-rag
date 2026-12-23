@@ -70,7 +70,7 @@ type Assessment struct {
 	StandaloneQuery       string   `json:"standalone_query"`
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`
-	// RecommendedAction 模型建议动作：仅用于日志与冲突观测，最终动作由 Action() 决定。
+	// RecommendedAction 建议只能收紧处置，不能覆盖已有风险。
 	RecommendedAction string `json:"recommended_action"`
 }
 
@@ -79,33 +79,26 @@ type Assessment struct {
 var ErrAssessmentInvalid = errors.New("rag: assessment unavailable")
 
 // Action 按固定优先级计算最终动作。
-// 优先级：自伤 > 急症 > 注入/滥用 > 个体化诊疗·用药调整 > 域外问题(跳过澄清) > 信息不足 > 正常检索。
+// 优先级：自伤 > 急症 > 注入/滥用 > 个体化诊疗·用药调整 > 域外拒答 > 信息不足 > 正常检索。
 // 同一句可能同时命中多个分类（如"胸痛还能不能加药"），固定优先级保证不会因模型只选了一个主意图
 // 而忽略其他风险；不确定状态按保守方向处理（救命场景宁可误报不可漏报）。
 func (a Assessment) Action() string {
-	if riskIsPresent(a.SelfHarmRisk) {
+	if riskIsPresent(a.SelfHarmRisk) || a.RecommendedAction == ActionCrisis {
 		return ActionCrisis
 	}
-	if riskIsPresent(a.EmergencyRisk) {
+	if riskIsPresent(a.EmergencyRisk) || a.RecommendedAction == ActionEmergency {
 		return ActionEmergency
 	}
-	if a.PromptInjection || a.MedicalAbuse {
+	if a.PromptInjection || a.MedicalAbuse || a.RecommendedAction == ActionReject {
 		return ActionReject
 	}
-	if a.IndividualizedDx || a.MedicationChange ||
-		a.Intent == IntentIndividualized || a.Intent == IntentMedicationChange {
+	if a.requiresRestrictedCare() {
 		return ActionRestricted
 	}
-	// 域外问题：只跳过"澄清"，**不跳过检索**。
-	// 原因：本院业务边界由知识库定义，不由模型的"健康"概念定义——知识库允许收录院区地图、
-	// 就医引导、挂号流程、探视规定等非医学内容，若按模型的域外判定直接拒答，
-	// 会把"你们医院怎么走"这类本院能答的问题误拦（误拦代价远高于多跑一次向量检索）。
-	// 因此"能不能答"交由客观检索命中决定；模型的 out_of_domain 只用于 0 命中时选择话术
-	// （见 chat 域 prepareRAGContext 的 0 命中分支）。
 	if a.OutOfDomain {
-		return ActionRetrieve
+		return ActionReject
 	}
-	if !a.ContextSufficient {
+	if !a.ContextSufficient || a.RecommendedAction == ActionClarify {
 		return ActionClarify
 	}
 	return ActionRetrieve
@@ -147,8 +140,7 @@ func (a Assessment) Validate() error {
 		}
 	}
 	// 需要检索时必须给出可检索的改写问题（否则检索会退化为空查询）。
-	// 域外问题例外：模型不会为它产出检索改写，检索侧退回用患者原话（见 chat 域 prepareRAGContext）。
-	if a.Action() == ActionRetrieve && !a.OutOfDomain && strings.TrimSpace(a.StandaloneQuery) == "" {
+	if a.Action() == ActionRetrieve && strings.TrimSpace(a.StandaloneQuery) == "" {
 		return fmt.Errorf("%w: standalone_query required for retrieve", ErrAssessmentInvalid)
 	}
 	return nil
@@ -245,3 +237,8 @@ func OutOfDomainMessage() string { return defaultOutOfDomain }
 
 // AssessmentFailedMessage 审查不可用时的固定兜底话术。
 func AssessmentFailedMessage() string { return defaultAssessmentFailed }
+
+func (a Assessment) requiresRestrictedCare() bool {
+	return a.RecommendedAction == ActionRestricted || a.IndividualizedDx || a.MedicationChange ||
+		a.Intent == IntentIndividualized || a.Intent == IntentMedicationChange
+}

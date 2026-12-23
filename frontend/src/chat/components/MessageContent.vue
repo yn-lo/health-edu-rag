@@ -8,13 +8,11 @@ import type { Reference } from '@/shared/types/chat'
 const props = withDefaults(defineProps<{
   content: string
   references?: Reference[]
-  streaming?: boolean
 }>(), {
   references: () => [],
-  streaming: false,
 })
 
-const emit = defineEmits<{ cite: [articleId: number] }>()
+const emit = defineEmits<{ cite: [articleId: string] }>()
 
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true })
 /** 引用标记 `[资料N]`：N 对应"参考来源"（按 article_id 去重后）第 N 篇文章 */
@@ -34,7 +32,7 @@ function render(text: string, refs: Reference[]): string {
   // 角标序号 = 该文章在"被引用文章"列表中的位置（1 起），与下方卡片序号一致；
   // 未被正文引用的候选文章不展示，故角标可能被重新编号（如 [资料3] → 1）。
   const cited = citedRefs(text, refs)
-  const posByArticle = new Map<number, number>()
+  const posByArticle = new Map<string, number>()
   cited.forEach((r, i) => posByArticle.set(r.article_id, i + 1))
   return html.replace(CITE_RE, (_m, n: string) => {
     const raw = refs[Number(n) - 1]?.article_id
@@ -49,14 +47,12 @@ function render(text: string, refs: Reference[]): string {
   })
 }
 
-const html = computed(() =>
-  render(props.content, props.references) + (props.streaming ? '<span class="streaming-cursor"></span>' : ''),
-)
+const html = computed(() => render(props.content, props.references))
 
 function onClick(e: MouseEvent) {
   const chip = (e.target as HTMLElement | null)?.closest('[data-cite-article]') as HTMLElement | null
   const articleId = chip?.dataset.citeArticle
-  if (articleId) emit('cite', Number(articleId))
+  if (articleId) emit('cite', articleId)
 }
 </script>
 

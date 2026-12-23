@@ -1113,21 +1113,7 @@ func TestChatPatient(t *testing.T) {
 			t.Fatalf("expected Content-Type=text/event-stream, got %q", ct)
 		}
 		events := readSSEEvents(t, resp)
-		var sawDone, sawToken bool
-		for _, ev := range events {
-			switch ev.Event {
-			case "done":
-				sawDone = true
-			case "token":
-				sawToken = true
-			}
-		}
-		if !sawDone {
-			t.Errorf("expected done event, got events: %v", eventTypes(events))
-		}
-		if !sawToken {
-			t.Logf("⚠️ no token event received (LLM may have returned empty); events: %v", eventTypes(events))
-		}
+		checkedResult(t, events)
 		t.Logf("EP23 received %d SSE events: %v", len(events), eventTypes(events))
 	})
 

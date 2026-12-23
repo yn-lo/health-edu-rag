@@ -7,17 +7,14 @@
  * - Hero-Centric -> 96px hero orb + 双层 pulse 光晕 + 渐变头像
  * - Micro-interactions-> 100ms hover scale 1.02 / press scale 0.97 / 输入卡片 focus 增强
  * - Accessible & Ethical -> 3px focus ring / 44px 触摸目标 / reduced-motion
- * 保留功能：科室选择、历史抽屉、推荐问题、SSE 触发
+ * 保留功能：科室选择、历史抽屉、推荐阅读、SSE 触发
  */
-import { computed, defineAsyncComponent, ref, watch, type Component } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import {
- Activity,
  BookOpen,
  ChevronRight,
- Droplet,
- HeartPulse,
  Sparkles,
 } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables/useDsToast'
@@ -72,23 +69,10 @@ watch(activeMode, (mode, prev) => {
 
 interface QuickAction {
  label: string
- value: string
- icon: Component
+ id: number
+ version: number
 }
 
-interface RecommendationTopic {
- label: string
- keywords: string[]
- icon: Component
-}
-
-/** 安全可答的推荐主题：只覆盖宣教与就医指征，不含用药/诊断/急救。 */
-const RECOMMENDATION_TOPICS: RecommendationTopic[] = [
- { label: '高血压患者饮食要注意什么', keywords: ['高血压'], icon: HeartPulse },
- { label: '糖尿病日常怎么监测', keywords: ['糖尿病'], icon: Droplet },
- { label: '术后康复要注意什么', keywords: ['术后', '手术'], icon: Activity },
- { label: '出现哪些情况需要及时就医', keywords: ['就医', '就诊', '复查'], icon: HeartPulse },
-]
 /** 推荐位最多展示 3 条，避免挤压首屏输入区。 */
 const MAX_RECOMMENDATIONS = 3
 /** 扫描当前科室已发布文章，用于判断推荐主题是否有知识库来源。 */
@@ -96,7 +80,7 @@ const RECOMMENDATION_SCAN_SIZE = 50
 /** 命中这些词的标题不进入推荐位：避免把用户引导到受限的用药/诊断话题。 */
 const RESTRICTED_TITLE_RE = /用药|药物|剂量|停药|处方|诊断|确诊|急救|抢救/
 
-const recommendedQuestions = ref<QuickAction[]>([])
+const recommendedArticles = ref<QuickAction[]>([])
 const recommendationsLoading = ref(true)
 const recommendationsEmpty = ref(false)
 /** 未聚焦具体科室（id=0）时不要误称“当前科室”。 */
@@ -107,15 +91,10 @@ const recommendationEmptyText = computed(() =>
 /** 请求序号：切换科室时丢弃旧科室的迟到响应。 */
 let recommendationSeq = 0
 
-/**
- * 推荐问题必须“当前知识库可答”：
- * 1. 按当前科室拉取已发布文章；
- * 2. 命中安全主题才展示，最多 3 条；
- * 3. 主题都没命中时，退化为基于真实文章标题的引导问题；
- * 4. 知识库为空/接口失败时隐藏推荐，改为“切换科室”提示，避免展示必然被拒的问题。
- */
+// 推荐直接打开已审核原文，不依据关键词推测可回答的问题。
 async function loadRecommendations() {
  const seq = ++recommendationSeq
+ recommendedArticles.value = []
  recommendationsLoading.value = true
  try {
   const res = await wikiApi.listArticles({
@@ -123,29 +102,14 @@ async function loadRecommendations() {
    page_size: RECOMMENDATION_SCAN_SIZE,
   })
   if (seq !== recommendationSeq) return
-  const safeArticles = res.items.filter((a) => !RESTRICTED_TITLE_RE.test(a.title))
-  const picked: QuickAction[] = []
-  for (const topic of RECOMMENDATION_TOPICS) {
-   if (picked.length >= MAX_RECOMMENDATIONS) break
-   const matched = safeArticles.some((a) =>
-    topic.keywords.some((k) => a.title.includes(k) || a.summary.includes(k)),
-   )
-   if (matched) picked.push({ label: topic.label, value: topic.label, icon: topic.icon })
-  }
-  if (picked.length === 0) {
-   for (const article of safeArticles.slice(0, MAX_RECOMMENDATIONS)) {
-    picked.push({
-     label: article.title,
-     value: `请介绍「${article.title}」中患者需要注意什么`,
-     icon: BookOpen,
-    })
-   }
-  }
-  recommendedQuestions.value = picked
+  const picked = res.items.filter(a => !RESTRICTED_TITLE_RE.test(a.title))
+    .slice(0, MAX_RECOMMENDATIONS)
+    .map(a => ({ label: a.title, id: a.id, version: a.version }))
+  recommendedArticles.value = picked
   recommendationsEmpty.value = picked.length === 0
  } catch {
   if (seq !== recommendationSeq) return
-  recommendedQuestions.value = []
+  recommendedArticles.value = []
   recommendationsEmpty.value = true
  } finally {
   if (seq === recommendationSeq) recommendationsLoading.value = false
@@ -189,7 +153,7 @@ function sendMessage(text: string) {
 }
 
 function onPromptClick(item: QuickAction) {
- sendMessage(item.value)
+ router.push({ name: 'wiki-article', params: { id: item.id }, query: { version: String(item.version) } })
 }
 </script>
 
@@ -222,17 +186,17 @@ function onPromptClick(item: QuickAction) {
  </p>
  </section>
 
- <!-- 向我提问 - 仅展示当前知识库可答的安全主题 -->
+ <!-- 推荐阅读 -->
  <section class="pb-[var(--spacer-20)]">
- <div v-if="recommendedQuestions.length > 0" class="flex flex-col gap-[var(--spacer-10)]">
+ <div v-if="recommendedArticles.length > 0" class="flex flex-col gap-[var(--spacer-10)]">
  <button
- v-for="q in recommendedQuestions"
- :key="q.label"
+ v-for="q in recommendedArticles"
+ :key="q.id"
  class="ai-context-card group flex items-center w-full text-left bg-[var(--bg-base-default)] rounded-[var(--radius-16)] px-[var(--spacer-16)] py-[var(--spacer-14,14px)] gap-[var(--spacer-12)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--border-neutral-l1)]"
  @click="onPromptClick(q)"
  >
  <span class="ai-context-icon shrink-0 flex items-center justify-center w-11 h-11 rounded-[var(--radius-12)] bg-[var(--bg-brand-light)] text-icon-brand">
- <component :is="q.icon" :size="22" />
+ <BookOpen :size="22" />
  </span>
  <span class="flex-1 min-w-0 text-body-base text-text font-medium leading-snug">{{ q.label }}</span>
  <ChevronRight :size="18" class="shrink-0 text-icon-tertiary transition-transform duration-200 group-hover:translate-x-0.5" />

@@ -71,26 +71,28 @@ func newPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// firstConversation 取一个已有会话（消息/危机事件写入的外键依赖）。
-func firstConversation(t *testing.T, pool *pgxpool.Pool) (uuid.UUID, int64) {
-	t.Helper()
-	var convID uuid.UUID
-	var patientID int64
-	if err := pool.QueryRow(context.Background(),
-		`SELECT id, patient_id FROM conversations LIMIT 1`).Scan(&convID, &patientID); err != nil {
-		t.Skipf("跳过：库中无会话数据: %v", err)
-	}
-	return convID, patientID
-}
-
-// firstUserID 取一个已有用户（文章 author_id 外键依赖）。
-func firstUserID(t *testing.T, pool *pgxpool.Pool) int64 {
+// 测试依赖的患者、会话和作者与被测数据在同一个回滚事务内创建。
+func testUser(t *testing.T, ctx context.Context, pool *pgxpool.Pool, role string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `SELECT id FROM users LIMIT 1`).Scan(&id); err != nil {
-		t.Skipf("跳过：库中无用户数据: %v", err)
+	err := postgres.Q(ctx, pool).QueryRow(ctx,
+		`INSERT INTO users (username, role) VALUES ($1, $2) RETURNING id`, uuid.NewString(), role).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return id
+}
+
+func testConversation(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (uuid.UUID, int64) {
+	t.Helper()
+	patient := testUser(t, ctx, pool, "PATIENT")
+	var id uuid.UUID
+	err := postgres.Q(ctx, pool).QueryRow(ctx,
+		`INSERT INTO conversations (patient_id) VALUES ($1) RETURNING id`, patient).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, patient
 }
 
 // onesVector 返回 1024 维单位向量（首维为 1）。
@@ -125,12 +127,12 @@ func (f *fakeEmbedder) EmbeddingModel() string { return "integration-check-model
 // 同一事务内写入的 user + assistant 占位必须靠 seq 保证"先问后答"。
 func TestMessagePersistenceAndOrder(t *testing.T) {
 	pool := newPool(t)
-	convID, _ := firstConversation(t, pool)
 	repo := chatrepo.NewMessageRepo(pool)
 	txm := postgres.NewTxManager(pool)
 	turnID := uuid.New()
 
 	err := txm.WithTx(context.Background(), func(ctx context.Context) error {
+		convID, _ := testConversation(t, ctx, pool)
 		user, err := repo.SaveUserMessage(ctx, convID, turnID, "集成校验：高血压日常怎么监测血压")
 		if err != nil {
 			t.Fatalf("SaveUserMessage 失败（RETURNING/Scan 列数不一致？）: %v", err)
@@ -140,7 +142,8 @@ func TestMessagePersistenceAndOrder(t *testing.T) {
 			t.Fatalf("SaveAssistantPlaceholder 失败: %v", err)
 		}
 		const answer = "建议每天固定时间测量并记录。"
-		if err := repo.FinalizeAssistant(ctx, placeholder.ID, answer, "ANSWERED", "", nil); err != nil {
+		refs := []chatentity.Reference{{ArticleID: "42", ArticleVersion: 2}}
+		if err := repo.FinalizeAssistant(ctx, placeholder.ID, answer, "ANSWERED", "", refs); err != nil {
 			t.Fatalf("FinalizeAssistant 失败: %v", err)
 		}
 		if user.Seq >= placeholder.Seq {
@@ -153,6 +156,9 @@ func TestMessagePersistenceAndOrder(t *testing.T) {
 		}
 		if len(msgs) < 2 || msgs[0].Role != "assistant" || msgs[1].Role != "user" {
 			t.Fatalf("列表顺序异常：期望 assistant→user，实际 %d 条", len(msgs))
+		}
+		if !msgs[0].SafetyChecked || len(msgs[0].ReferencedChunks) != 1 || msgs[0].ReferencedChunks[0] != refs[0] {
+			t.Fatal("审核标记或引用版本未正确持久化")
 		}
 		history, err := repo.GetRecentHistory(ctx, convID, 3, nil)
 		if err != nil {
@@ -181,7 +187,6 @@ func TestMessagePersistenceAndOrder(t *testing.T) {
 // embedding 期间文章被更新（版本变化）时放弃写入，不覆盖新版本切片。
 func TestVectorizeAtomicSwap(t *testing.T) {
 	pool := newPool(t)
-	authorID := firstUserID(t, pool)
 	articleRepo := wikirepo.NewArticleRepo(pool)
 	chunkRepo := wikirepo.NewChunkRepo(pool)
 	txm := postgres.NewTxManager(pool)
@@ -194,9 +199,9 @@ func TestVectorizeAtomicSwap(t *testing.T) {
 		const content = "集成校验正文：高血压患者应每天固定时间测量血压并记录。"
 		err := postgres.Q(ctx, pool).QueryRow(ctx,
 			`INSERT INTO articles (title, content, status, version, content_hash, author_id, published_at,
-				published_version, published_content, published_title, published_content_risk)
-			 VALUES ($1, $2, 'published', $3, '', $4, now(), $3, $2, $1, 'normal') RETURNING id`,
-			title, content, version, authorID).Scan(&id)
+				published_version, published_content, published_title, published_content_risk, published_applicable_population)
+			 VALUES ($1, $2, 'published', $3, '', $4, now(), $3, $2, $1, 'normal', '成人') RETURNING id`,
+			title, content, version, testUser(t, ctx, pool, "DOCTOR")).Scan(&id)
 		if err != nil {
 			t.Fatalf("插入校验文章失败: %v", err)
 		}
@@ -287,18 +292,18 @@ func TestVectorizeAtomicSwap(t *testing.T) {
 // 指定向量模型时其他模型的切片排除。
 func TestRetrievalVisibility(t *testing.T) {
 	pool := newPool(t)
-	authorID := firstUserID(t, pool)
 	chunkRepo := wikirepo.NewChunkRepo(pool)
 	txm := postgres.NewTxManager(pool)
 
 	type spec struct {
-		name       string
-		status     string
-		risk       string
-		overdue    bool
-		validPast  bool
-		everPubbed bool
-		model      string
+		name            string
+		status          string
+		risk            string
+		overdue         bool
+		validPast       bool
+		legacy, atLimit bool
+		everPubbed      bool
+		model           string
 		// chunkVersion 切片版本；0 表示与 published_version 一致（默认 1）。
 		// 用于验证"切片必须绑定审核版本"——超前版本（未审核新内容的切片）不得被命中。
 		chunkVersion int
@@ -306,6 +311,8 @@ func TestRetrievalVisibility(t *testing.T) {
 		wantModel    bool
 	}
 	specs := []spec{
+		{name: "旧资料无适用人群快照", status: "published", risk: "normal", everPubbed: true, legacy: true, model: "m1"},
+		{name: "待复审高风险刚满90天", status: "pending", risk: "high", everPubbed: true, atLimit: true, model: "m1"},
 		{name: "已发布_正常", status: "published", risk: "normal", everPubbed: true, model: "m1", wantPlain: true, wantModel: true},
 		{name: "待重新审核_曾发布", status: "pending", risk: "normal", everPubbed: true, model: "m1", wantPlain: true, wantModel: true},
 		{name: "待审核_从未发布", status: "pending", risk: "normal", model: "m1"},
@@ -317,6 +324,13 @@ func TestRetrievalVisibility(t *testing.T) {
 	}
 
 	err := txm.WithTx(context.Background(), func(ctx context.Context) error {
+		authorID := testUser(t, ctx, pool, "DOCTOR")
+		var deptID int64
+		if err := postgres.Q(ctx, pool).QueryRow(ctx,
+			`INSERT INTO departments (name) VALUES ('集成测试') RETURNING id`).Scan(&deptID); err != nil {
+			t.Fatal(err)
+		}
+		articles := wikirepo.NewArticleRepo(pool)
 		ids := map[string]int64{}
 		for i, s := range specs {
 			pubAt, validUntil := "NULL", "NULL"
@@ -332,6 +346,9 @@ func TestRetrievalVisibility(t *testing.T) {
 				pubTitle = fmt.Sprintf("集成校验文章-%d", i)
 				pubRisk = s.risk
 			}
+			if s.atLimit {
+				pubAt = "now() - interval '90 days'"
+			}
 			if s.validPast {
 				validUntil = "now() - interval '1 day'"
 			}
@@ -342,15 +359,31 @@ func TestRetrievalVisibility(t *testing.T) {
 			var id int64
 			sql := fmt.Sprintf(`INSERT INTO articles
 				(title, content, status, version, content_hash, author_id, content_risk, published_at, valid_until, review_overdue, published_version,
-				 published_content, published_title, published_content_risk)
-				VALUES ($1, $2, $3, 1, '', $4, $5, %s, %s, $6, %d, $7, $8, $9) RETURNING id`, pubAt, validUntil, publishedVersion)
+				 published_content, published_title, published_content_risk, department_id,
+				 published_valid_until, published_applicable_population)
+				VALUES ($1, $2, $3, 1, '', $4, $5, %s, %s, $6, %d, $7, $8, $9, $10,
+				%s, CASE WHEN $11 THEN NULL ELSE '成人' END) RETURNING id`, pubAt, validUntil, publishedVersion, validUntil)
 			if err := postgres.Q(ctx, pool).QueryRow(ctx, sql,
 				fmt.Sprintf("集成校验文章-%d", i), "集成校验内容", s.status, authorID, s.risk, s.overdue,
-				pubContent, pubTitle, pubRisk,
+				pubContent, pubTitle, pubRisk, deptID, s.legacy,
 			).Scan(&id); err != nil {
 				t.Fatalf("插入文章 %s 失败: %v", s.name, err)
 			}
 			ids[s.name] = id
+			visible := s.wantPlain || s.chunkVersion == 2 // 超前的切片不可用，已审文章仍可读
+			a, err := articles.GetPublishedByID(ctx, id)
+			if visible {
+				if err != nil || a.ApplicablePopulation != "成人" {
+					t.Fatalf("%s 已审快照读取异常: %v", s.name, err)
+				}
+			} else if !errors.Is(err, wikirepo.ErrNotFound) {
+				t.Fatalf("%s 未隐藏，err=%v", s.name, err)
+			}
+			key := fmt.Sprint(id)
+			versions, err := chunkRepo.CurrentVersions(ctx, []string{key}, deptID)
+			if err != nil || (versions[key] == 1) != visible {
+				t.Fatalf("%s 引用版本异常: %v, err=%v", s.name, versions, err)
+			}
 			if err := chunkRepo.Create(ctx, &wikientity.ArticleChunk{
 				ArticleID: id, ChunkIndex: 0, Content: "集成校验切片",
 				ContentHash: contenthash.SHA256("集成校验切片"),
@@ -362,12 +395,15 @@ func TestRetrievalVisibility(t *testing.T) {
 		}
 
 		check := func(label, model string, want func(spec) bool) {
-			hits, err := chunkRepo.SearchByVector(ctx, onesVector(), 50, nil, 0.0, model)
+			hits, err := chunkRepo.SearchByVector(ctx, onesVector(), 50, []int64{deptID}, 0.0, model)
 			if err != nil {
 				t.Fatalf("[%s] SearchByVector 失败: %v", label, err)
 			}
 			got := map[int64]bool{}
 			for _, h := range hits {
+				if h.ApplicablePopulation != "成人" {
+					t.Errorf("检索未返回已审核适用人群")
+				}
 				got[h.ArticleID] = true
 			}
 			for _, s := range specs {
@@ -391,7 +427,6 @@ func TestRetrievalVisibility(t *testing.T) {
 // 必须与实体字段一一对应地落库（INSERT 列与参数错位是本类改动最易犯的错）。
 func TestArticleCreateWithMetadata(t *testing.T) {
 	pool := newPool(t)
-	authorID := firstUserID(t, pool)
 	articleRepo := wikirepo.NewArticleRepo(pool)
 	txm := postgres.NewTxManager(pool)
 
@@ -404,7 +439,7 @@ func TestArticleCreateWithMetadata(t *testing.T) {
 			Status:               "draft",
 			Version:              1,
 			ContentHash:          contenthash.SHA256("集成校验正文"),
-			AuthorID:             authorID,
+			AuthorID:             testUser(t, ctx, pool, "DOCTOR"),
 			Source:               "《集成校验来源》",
 			ApplicablePopulation: "高血压患者",
 			ValidUntil:           &validUntil,
@@ -442,12 +477,12 @@ func TestArticleCreateWithMetadata(t *testing.T) {
 // 接单时限按级别设置、超时事件可被升级且不重复升级。
 func TestCrisisOutboxAndEscalation(t *testing.T) {
 	pool := newPool(t)
-	convID, patientID := firstConversation(t, pool)
 	crisisRepo := chatrepo.NewCrisisRepo(pool)
 	outboxRepo := chatrepo.NewCrisisOutboxRepo(pool)
 	txm := postgres.NewTxManager(pool)
 
 	err := txm.WithTx(context.Background(), func(ctx context.Context) error {
+		convID, patientID := testConversation(t, ctx, pool)
 		eventID, err := crisisRepo.Create(ctx, &chatentity.CrisisEvent{
 			PatientID:        patientID,
 			ConversationID:   convID,

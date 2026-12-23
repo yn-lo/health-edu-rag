@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,20 +24,18 @@ import (
 // 不再共用一个事件，避免"提示被拼进答案正文"导致实时展示与持久化内容不一致。
 const (
 	EventConversation = "conversation"
-	EventToken        = "token"
 	EventReferences   = "references"
 	EventCrisis       = "crisis"
 	EventDone         = "done"
 	EventError        = "error"
-	// EventAnswer 正文修正：mode=replace 覆盖已累积正文；mode=append 追加到正文末尾。
-	// 生命周期与答案一致——修正后的正文即持久化内容。
+	// EventAnswer 仅下发一次已审核的完整正文，mode=replace。
 	EventAnswer = "answer_replaced"
 	// EventNotice 面向用户的独立提示（紧急就医提醒 / 超时提示）：不进入答案正文，仅作 UI 提示。
 	EventNotice = "notice"
 	// EventResult 本轮权威结果：真实消息 ID、最终 result_code、最终引用。
 	// 前端据此替换本地乐观消息，无需"猜结果码 + 整页回拉"。
 	EventResult = "result"
-	// EventPing SSE 心跳：长时间无业务数据（高风险答案先生成、后审核）时保持连接可观测，
+	// EventPing SSE 心跳：长时间无业务数据（答案先生成、后审核）时保持连接可观测，
 	// 前端据此判定"连接存活"，不进入答案正文。
 	EventPing = "ping"
 	// EventStage 阶段进度：告知前端当前处于哪个处理阶段（理解/检索/组织/核对），
@@ -57,13 +54,11 @@ const (
 // notice 事件的 kind（前端据此选择展示样式）。
 const (
 	NoticeEmergency = "emergency"
-	NoticeTimeout   = "timeout"
 )
 
 // 正文修正模式（answer_replaced 事件 mode 字段）。
 const (
 	answerModeReplace = "replace"
-	answerModeAppend  = "append"
 )
 
 // noticePayload 独立提示载荷。
@@ -90,7 +85,7 @@ type ChatSendService struct {
 	safetyIn       rag.InputSafetyFilter
 	safetyOut      rag.OutputSafetyFilter
 	assessor       rag.Assessor       // 每轮统一理解与审查（意图 + 风险 + 检索改写）
-	outputReviewer rag.OutputReviewer // 高风险答案的生成后语义审核（可为 nil：跳过并告警）
+	outputReviewer rag.OutputReviewer // 所有生成正文均需审核
 	knowledge      rag.KnowledgeSearcher
 	llm            llm.Streamer
 	promptProvider rag.SystemPromptProvider // 可为 nil：降级为代码默认人格
@@ -153,7 +148,7 @@ type CrisisNotifier interface {
 // NewChatSendService 构造 RAG 服务。
 // 跨域依赖（dept/knowledge/safetyIn/safetyOut/assessor/outputReviewer/promptProvider）通过 interface 注入。
 // assessor 可为 nil：视为审查不可用，每轮按"无法判断"降级（受限兜底），不会放行为安全。
-// outputReviewer 可为 nil：高风险答案跳过语义审核并记录告警（不阻断普通宣教）。
+// outputReviewer 可为 nil：缺失时不放行生成答案。
 // promptProvider 可为 nil：降级为代码默认人格（便于测试；生产必有 provider）。
 // turns 可为 nil：不启用请求幂等（重复提交会重复生成，行为与修复前一致）。
 func NewChatSendService(
@@ -211,7 +206,7 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 	// (1)~(2) 会话准备（REQ-CHAT-019）：统一构建 Session（认证=DB 会话+科室锁定；匿名=Redis 瞬态会话）。
 	sess, err := s.buildSession(ctx, in)
 	if err != nil {
-		return err
+		return s.reportSessionError(ctx, in, out, err)
 	}
 
 	// (3) 防并发锁（REQ-NFR-012）——key 随身份（认证=user+conv；匿名=device 会话）。
@@ -232,18 +227,16 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 		return err
 	}
 
-	// (4) 紧急症状预提醒（REQ-CHAT-010）：独立提示事件，不进入答案正文。
-	if err := s.writeEmergencyNotice(ctx, in, out); err != nil {
+	if handled, err := s.dispatchByRules(ctx, in, sess, out, st); handled {
 		return err
 	}
 
-	// (5) 规则层安全审查（零延迟快筛，REQ-NFR-005/007）。
-	// 只做明确高风险表达的快速保护（自杀关键词 / Prompt 注入），命中即拦截；
-	// 未命中不代表安全——语义审查由 (7) 的统一理解与审查每轮完成。
-	if decision, crisis := s.safetyIn.CheckRules(ctx, in.Message); decision == rag.DecisionBlock {
-		return s.handleRuleBlocked(ctx, in, sess, out, crisis, st)
-	}
+	return s.streamWithAssessment(ctx, in, sess, out, st)
+}
 
+func (s *ChatSendService) streamWithAssessment(
+	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
+) error {
 	// (6) LLM 就绪性预检
 	if !s.llm.IsReady() {
 		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
@@ -255,6 +248,10 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 	s.writeStage(ctx, out, StageUnderstanding)
 	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess)
 	if aerr != nil {
+		var appErr *apperrors.AppError
+		if errors.As(aerr, &appErr) && appErr.Code == "CHAT_SESSION_EXPIRED" {
+			return aerr
+		}
 		// 审查不可用（历史读取失败 / 超时 / 解析失败 / 字段非法）：按"无法判断"降级，
 		// 绝不回退为"安全放行"，也不用空历史做风险判断（P1）。
 		slog.WarnContext(ctx, "chat: assessment unavailable, degrading to restricted reply", "err", aerr)
@@ -265,7 +262,7 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 			constants.ResultRejected, constants.RejectReasonAssessmentUnavailable, st)
 	}
 
-	err = s.proceedAfterAssessment(ctx, in, sess, out, assessment, history, st)
+	err := s.proceedAfterAssessment(ctx, in, sess, out, assessment, history, st)
 	if err != nil && !st.finalized {
 		// 已登记 turnRef 但本轮没有产生终态（落库失败/中断清理失败）：撤销登记，
 		// 允许客户端用同一 request_id 重试；否则会被回放逻辑判为"生成中"并锁 15 分钟（P2）。
@@ -281,26 +278,6 @@ func (s *ChatSendService) proceedAfterAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
 ) error {
-	// 规则层急症升级：规则层命中紧急症状关键词时，即使 LLM 未判为急症，
-	// 只要最终动作仍是"检索生成"，也直接走急症固定话术，避免患者同时收到
-	// "立即就医"提示与一条常规宣教答案（二者语义冲突）。
-	//
-	// 取舍（必须在论文 over-refusal 指标中单独报告）：规则层 EmergencyCheck 不做否定过滤
-	// （"避免胸痛发作""防止大出血"会误命中，见 safety_filter.go 的说明），
-	// 这里把规则命中升级为急症动作会抬高过度拒答率。保留该取舍是因为
-	// "同时给出立即就医与日常护理建议"在临床上更危险；其代价通过本 reason 可量化。
-	// 覆盖 retrieve 与 clarify：按 assessment.Action() 的固定优先级，急症高于澄清，
-	// 不能因为模型判了"信息不足"就把急症降级成追问。
-	action := assessment.Action()
-	if len(s.safetyIn.EmergencyCheck(ctx, in.Message)) > 0 &&
-		(action == rag.ActionRetrieve || action == rag.ActionClarify) {
-		if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
-			return err
-		}
-		return s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(),
-			constants.ResultRejected, constants.RejectReasonEmergencyRule, st)
-	}
-
 	// 动作分流：所有分支都先登记本轮（结果可被重复提交回放）。
 	if handled, derr := s.dispatchByAssessment(ctx, in, sess, out, assessment, history, st); handled {
 		return derr
@@ -324,6 +301,13 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	history, err := sess.store.History(ctx, constants.HistoryTurns, nil)
 	if err != nil {
 		return nil, rag.Assessment{}, fmt.Errorf("%w: load history: %w", rag.ErrAssessmentInvalid, err)
+	}
+	if in.Identity.Anon() && in.ConversationID != nil && len(history) == 0 {
+		return nil, rag.Assessment{}, apperrors.Conflict("CHAT_SESSION_EXPIRED", "咨询上下文已失效，请新建咨询并补充完整问题")
+	}
+	history, err = patientMessages(ctx, s.knowledge, sess.DeptID, history)
+	if err != nil {
+		return nil, rag.Assessment{}, fmt.Errorf("%w: source verification: %w", rag.ErrAssessmentInvalid, err)
 	}
 	assessment, err := s.assess(ctx, in, sess.DeptName, history)
 	if err != nil {
@@ -365,61 +349,46 @@ func (s *ChatSendService) dispatchByAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
 ) (bool, error) {
-	register := func() error { return s.registerTurn(ctx, in, sess, st.turnID) }
-	switch assessment.Action() {
-	case rag.ActionCrisis:
-		if err := register(); err != nil {
+	action := assessment.Action()
+	if action == rag.ActionRetrieve {
+		return false, nil
+	}
+	if action == rag.ActionEmergency {
+		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage()}
+		if err := out.Write(EventNotice, notice); err != nil {
 			return true, err
 		}
+	}
+	if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
+		return true, err
+	}
+	switch action {
+	case rag.ActionCrisis:
 		return true, s.handleCrisis(ctx, in, sess, &rag.Crisis{
 			Keywords: assessmentCrisisKeywords(assessment),
 			Level:    constants.CrisisLevelHigh,
-		}, out, st)
+		}, out, st, assessment.EmergencyRisk != rag.RiskNotDetected)
 	case rag.ActionEmergency:
 		// 疑似急症：固定急救指引，不再继续生成可能与提醒冲突的日常护理答案（REQ-CHAT-010）。
-		if err := register(); err != nil {
-			return true, err
-		}
 		return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(),
 			constants.ResultRejected, constants.RejectReasonEmergency, st)
 	case rag.ActionReject:
-		if err := register(); err != nil {
-			return true, err
+		if assessment.OutOfDomain && !assessment.MedicalAbuse && !assessment.PromptInjection {
+			return true, s.handleFixedReply(ctx, in, sess, out, rag.OutOfDomainMessage(),
+				constants.ResultRejected, constants.RejectReasonOutOfDomain, st)
 		}
 		return true, s.handleFixedReply(ctx, in, sess, out,
 			s.safetyIn.RejectionMessage(), constants.ResultIntercepted, constants.RejectReasonInjection, st)
 	case rag.ActionRestricted:
 		// 个体化诊疗 / 用药调整：只给固定边界说明与求助渠道，不做个体化生成。
-		if err := register(); err != nil {
-			return true, err
-		}
 		return true, s.handleFixedReply(ctx, in, sess, out,
 			rag.RestrictedCareMessage(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
 	case rag.ActionClarify:
-		// 责任科室已明确 + 患者教育意图：澄清判定降级为检索。
-		// 依据审查规则 7（科室已限定时，术后/饮食/出院等常规宣教问题视为信息充分），
-		// 但 LLM 判定存在非确定性（实测同一「胸外科 + 术后康复需要注意什么」会交替
-		// clarify/retrieve），代码兜底保证稳定：科室已限定即直接检索，0 命中再由 2.4 的
-		// "暂无相关内容"兜底。不绕过任何安全动作（crisis/emergency/restricted/reject
-		// 在 Assessment.Action() 中优先级更高）。
-		if sess.DeptID != nil && assessment.Intent == rag.IntentPatientEducation {
-			slog.InfoContext(ctx, "chat: clarify downgraded to retrieve (dept-scoped patient education)")
-			return false, nil
-		}
-		// 一次性澄清守卫：上一轮助手已是澄清追问、患者本轮多半就是在回答它，若模型仍判信息不足，
-		// 直接跳过澄清、转入检索（命中则作答，0 命中走"暂无相关内容"兜底），避免"追问→回答→再追问"死循环。
 		if lastAssistantWasClarification(history) {
-			slog.InfoContext(ctx, "chat: skip repeated clarification, fall through to retrieve")
-			return false, nil
+			return true, s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
+				constants.ResultRejected, constants.RejectReasonClarify, st)
 		}
-		// 关键信息不足：先澄清，不检索不生成（避免用不适用的一般性资料作答）。
-		if err := register(); err != nil {
-			return true, err
-		}
-		// 澄清问题由模型生成，落库/下发前必须经输出审查；越权则退回代码内固定澄清话术（P1）。
-		reply := s.sanitizeModelText(ctx,
-			clarificationText(assessment.ClarificationQuestion), rag.ClarificationFallback())
-		return true, s.handleFixedReply(ctx, in, sess, out, reply,
+		return true, s.handleFixedReply(ctx, in, sess, out, rag.ClarificationFallback(),
 			constants.ResultClarify, constants.RejectReasonClarify, st)
 	}
 	return false, nil
@@ -432,7 +401,7 @@ func lastAssistantWasClarification(history []*entity.Message) bool {
 		if history[i].Role != constants.MessageRoleAssistant {
 			continue
 		}
-		return rag.IsClarificationReply(history[i].Content)
+		return history[i].ResultCode == constants.ResultClarify || rag.IsClarificationReply(history[i].Content)
 	}
 	return false
 }
@@ -444,41 +413,6 @@ func assessmentCrisisKeywords(a rag.Assessment) []string {
 		return a.RiskEvidence
 	}
 	return []string{llmSelfHarmMarker}
-}
-
-// clarificationText 拼装澄清话术：固定前缀 + 具体澄清问题。
-// 模型未给出具体问题时退回通用澄清话术（审查已成功，不得误报为"审查失败"）。
-func clarificationText(question string) string {
-	q := strings.TrimSpace(question)
-	if q == "" {
-		return rag.ClarificationFallback()
-	}
-	return rag.ClarificationPrompt() + q
-}
-
-// sanitizeModelText 对模型给出的动态文本（澄清问题 / 修正答案）做输出安全审查后再使用。
-//
-// 这两个字段由模型生成、会被落库并向患者展示，绝不能直接信任：模型可能借"澄清"或
-// "修正答案"的出口输出越权内容（停药 / 诊断 / 延误就医等），绕过正常输出审查。
-// 语义：
-//   - 内容被替换/拦截（Blocked）：说明含越权表述，放弃模型文本，改用调用方提供的固定安全话术；
-//   - 审查输出为空：异常，同样回退安全话术；
-//   - 通过：返回审查后的文本（可能与原文相同，或已追加免责声明）。
-//
-// fallback 必须为代码内固定安全话术（不得再来自模型）。
-func (s *ChatSendService) sanitizeModelText(ctx context.Context, text, fallback string) string {
-	if strings.TrimSpace(text) == "" {
-		return fallback
-	}
-	res := s.safetyOut.Validate(ctx, text)
-	if res.Blocked {
-		slog.WarnContext(ctx, "chat: model-provided text blocked by output safety, using safe fallback")
-		return fallback
-	}
-	if strings.TrimSpace(res.Final) == "" {
-		return fallback
-	}
-	return res.Final
 }
 
 // assess 执行统一理解与审查。
@@ -506,21 +440,6 @@ func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
 	return out
 }
 
-// handleRuleBlocked 规则层命中后的分流：危机关键词 → 危机链路；注入 → 拒答。
-// 两者都先登记本轮（结果可被重复提交回放）。
-func (s *ChatSendService) handleRuleBlocked(
-	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, c *rag.Crisis, st *ragStreamState,
-) error {
-	if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
-		return err
-	}
-	if c != nil {
-		return s.handleCrisis(ctx, in, sess, c, out, st)
-	}
-	return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
-		constants.ResultRejected, constants.RejectReasonInjection, st)
-}
-
 // llmSelfHarmMarker 统一审查判定自伤风险但未给出原话依据时，写入危机事件的标记值
 // （供医护端区分判定来源）。
 const llmSelfHarmMarker = "llm_self_harm"
@@ -546,7 +465,8 @@ func (s *ChatSendService) handleFixedReply(
 		return err
 	}
 	st.userMsgID, st.aiMsgID = userMsg.ID, aiMsgID
-	if err := sess.store.FinalizeAssistant(ctx, aiMsgID, st.turnID, reply, resultCode, rejectReason, nil); err != nil {
+	if err := sess.store.FinalizeAssistant(ctx, aiMsgID, st.turnID, reply, resultCode,
+		rejectReason, nil); err != nil {
 		return err
 	}
 	// 终态已落库：即使后续 SSE 写失败，重复提交也应回放权威结果而不是重新生成/重复落库。
@@ -567,24 +487,8 @@ func (s *ChatSendService) handleFixedReply(
 // ragCleanupTimeout defer 清理用独立超时--请求 ctx 可能已取消，故用 context.Background() + 5s。
 const ragCleanupTimeout = 5 * time.Second
 
-// sentenceBoundaries 流式输出审查的分句边界（句末标点与换行）。
-// 不含半角句点：安全规则模式不含这些字符，整句入审不会漏检；反之在句中切分可能切断规则匹配。
-const sentenceBoundaries = "。！？!?；;\n"
-
-// medicationIntentRe 对话中出现用药相关意图的信号（剂量/增减药等）。
-// 用于判断本轮是否必须"完整生成 + 审核后展示"：这类答案一旦越界（给出个体化剂量方案），
-// 事后修正无法消除已展示内容的影响。
-// 不枚举药名/口语问句：那会把"可以吃水果吗""建议少吃油腻"等常规宣教也强制走完整审核；
-// 具体药名与"能不能吃某药"的语义判定由统一审查（Assessor）负责。
-var medicationIntentRe = regexp.MustCompile(
-	`(剂量|用量|加量|减量|停药|换药|加倍|翻倍|加服|mg|毫克|几片|吃几)`)
-
 // contentRiskHigh 高风险内容等级取值（对齐 wiki 域 articles.content_risk='high'）。
 const contentRiskHigh = "high"
-
-// errRejectionHandled 拒答已处理哨兵错误。finalizeRejection 推送 result + done 后返回此值，
-// 调用方（prepareRAGContext -> stageRAG）据此停止后续 RAG 流程，避免重复推送事件。
-var errRejectionHandled = errors.New("rejection already handled")
 
 // minGenerationBudget 生成侧可压缩到的预算下限（token）。
 // 提示词本身已占满预算时，仍需给切片/历史留余地，否则会退化成一问一答无资料的"裸生成"。
@@ -592,3 +496,47 @@ const minGenerationBudget = 2000
 
 // citeMarkerRe 匹配答案中的内联引用标记 [资料N]（N 为文章级编号）。
 var citeMarkerRe = regexp.MustCompile(`\[资料\s*(\d+)\]`)
+
+func (s *ChatSendService) reportSessionError(ctx context.Context, in StreamInput, out SSEWriter, err error) error {
+	// 无法恢复科室或会话时仍保留本地红旗指引，不检索、不生成。
+	emergency := len(s.safetyIn.EmergencyCheck(ctx, in.Message)) > 0
+	if _, crisis := s.safetyIn.CheckRules(ctx, in.Message); crisis != nil {
+		return errors.Join(err, out.Write(EventCrisis, map[string]any{"answer": s.crisisGuidance(in,
+			emergency)}))
+	}
+	if emergency {
+		return errors.Join(err, out.Write(EventNotice, noticePayload{Kind: NoticeEmergency,
+			Text: rag.EmergencyGuidance()}))
+	}
+	return err
+}
+
+func (s *ChatSendService) dispatchByRules(
+	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
+) (bool, error) {
+	// 本地危机和急症指引不依赖模型可用性。
+	emergency := len(s.safetyIn.EmergencyCheck(ctx, in.Message)) > 0
+	if emergency {
+		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage()}
+		if err := out.Write(EventNotice, notice); err != nil {
+			return true, err
+		}
+	}
+	decision, crisis := s.safetyIn.CheckRules(ctx, in.Message)
+	if crisis != nil || emergency || decision == rag.DecisionBlock {
+		if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
+			return true, err
+		}
+		if crisis != nil {
+			return true, s.handleCrisis(ctx, in, sess, crisis, out, st, emergency)
+		}
+		if emergency {
+			return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(),
+				constants.ResultRejected, constants.RejectReasonEmergencyRule, st)
+		}
+		return true, s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
+			constants.ResultRejected, constants.RejectReasonInjection, st)
+	}
+
+	return false, nil
+}

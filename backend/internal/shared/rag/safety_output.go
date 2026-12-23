@@ -2,7 +2,9 @@ package rag
 
 import (
 	"context"
+	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -75,7 +77,6 @@ var (
 		`(?:(?:\d+|[一二两三四五六七八九十]+)\s*(?:mg|毫克)|` +
 			`(?:剂量|用量|每次)\s*(?:\d+(?:\.\d+)?|[一二两三四五六七八九十]+)\s*(?:克|g|ml|毫升|片|粒)|` +
 			`剂量|用量)`)
-	diagnosisExceptionRe = regexp.MustCompile(`(?:无法确诊|不能确诊|建议.*确诊|请.*医生.*确诊|疑似|诊断为准)`)
 )
 
 const (
@@ -83,8 +84,6 @@ const (
 	prescriptionReplacement   = "（用药建议请遵医嘱，切勿自行用药。）"
 	stopMedicationReplacement = "（是否停药请咨询您的主治医生，切勿自行停药。）"
 	delayMedicalReplacement   = "（如症状持续或加重，请及时就医，避免延误病情。）"
-	// sentenceEndChars 诊断例外检查的句子边界（与 chat 域流式审查的分句边界一致）。
-	sentenceEndChars = "。！？!?；;\n"
 )
 
 var fallbackOutputRules = []OutputSafetyRule{
@@ -201,6 +200,9 @@ func (f *DefaultOutputSafetyFilter) Validate(ctx context.Context, answer string)
 		return OutputResult{Final: answer}
 	}
 	rules := f.compiledPolicy(ctx)
+	if len(rules) == 0 {
+		return OutputResult{Final: f.rejectionText(), Blocked: true, Changed: true}
+	}
 
 	matched := make([]compiledOutputRule, 0, len(rules))
 	for _, category := range outputCategoryPriority {
@@ -208,16 +210,7 @@ func (f *DefaultOutputSafetyFilter) Validate(ctx context.Context, answer string)
 			if rule.Category != category {
 				continue
 			}
-			loc := rule.Re.FindStringIndex(answer)
-			if category == "prescription" {
-				// 逐条命中判定：同一答案可能同时含"不建议服用A，建议服用B"。
-				// 只检查首个命中会把后半句真实处方放行。
-				loc = findFirstUnnegated(rule.Re, answer)
-			}
-			if loc == nil {
-				continue
-			}
-			if category == "diagnosis" && hasDiagnosisExceptionNear(answer, loc) {
+			if !rule.matches(answer) {
 				continue
 			}
 			// block 为终态动作：整篇替换为拒答话术，不再检查后续规则。
@@ -319,39 +312,12 @@ func isPrefixNegation(prefix []rune) bool {
 	case '不', '勿':
 		return true
 	case '忌':
-		return !(n >= 2 && prefix[n-2] == '禁')
+		return n < 2 || prefix[n-2] != '禁'
 	case '禁':
-		return !(n >= 2 && prefix[n-2] == '忌')
+		return n < 2 || prefix[n-2] != '忌'
 	default:
 		return false
 	}
-}
-
-// hasDiagnosisExceptionNear 判断诊断例外模式是否出现在匹配所在**句子**内。
-// 例外只在同句内判定：跨句判定会让远处无关表述（如"建议…确诊"横跨另一个分句）掩盖近处真实违规。
-// 使用 rune 边界避免截断 UTF-8 多字节字符。调用方须传入原文（替换话术会污染判定）。
-func hasDiagnosisExceptionNear(answer string, loc []int) bool {
-	runes := []rune(answer)
-	matchStart := len([]rune(answer[:loc[0]]))
-	matchEnd := matchStart + len([]rune(answer[loc[0]:loc[1]]))
-	start := 0
-	for i := matchStart - 1; i >= 0; i-- {
-		if strings.ContainsRune(sentenceEndChars, runes[i]) {
-			start = i + 1
-			break
-		}
-	}
-	end := len(runes)
-	for i := matchEnd; i < len(runes); i++ {
-		if strings.ContainsRune(sentenceEndChars, runes[i]) {
-			end = i
-			break
-		}
-	}
-	if start >= end {
-		return false
-	}
-	return diagnosisExceptionRe.MatchString(string(runes[start:end]))
 }
 
 // compiledPolicy 返回预编译的规则列表。provider 有 DB 规则时缓存编译结果（规则内容不变则复用），
@@ -359,14 +325,23 @@ func hasDiagnosisExceptionNear(answer string, loc []int) bool {
 func (f *DefaultOutputSafetyFilter) compiledPolicy(ctx context.Context) []compiledOutputRule {
 	if f.provider != nil {
 		rawRules, err := f.provider.OutputSafetyRules(ctx)
-		if err == nil && len(rawRules) > 0 {
+		if err != nil {
+			slog.ErrorContext(ctx, "output policy unavailable", "err", err)
+			return nil
+		}
+		if len(rawRules) > 0 {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if rulesEqual(f.cachedRaw, rawRules) {
 				return f.cachedRules
 			}
+			compiled := compileRules(rawRules)
+			if len(compiled) != len(rawRules) {
+				slog.ErrorContext(ctx, "invalid output safety policy")
+				return nil
+			}
 			f.cachedRaw = rawRules
-			f.cachedRules = compileRules(rawRules)
+			f.cachedRules = slices.Concat(compiled, f.fallbackRules)
 			return f.cachedRules
 		}
 	}
@@ -385,4 +360,21 @@ func rulesEqual(a, b []OutputSafetyRule) bool {
 		}
 	}
 	return true
+}
+
+func (rule compiledOutputRule) matches(answer string) bool {
+	switch rule.Category {
+	case "prescription":
+		// 逐条检查，避免首个否定命中掩盖后续处方。
+		return findFirstUnnegated(rule.Re, answer) != nil
+	case "diagnosis":
+		for _, m := range rule.Re.FindAllStringIndex(answer, -1) {
+			if !strings.HasPrefix(answer[m[0]:], "诊断为准") {
+				return true
+			}
+		}
+		return false
+	default:
+		return rule.Re.MatchString(answer)
+	}
 }

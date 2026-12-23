@@ -11,6 +11,7 @@ import (
 
 	"health-edu-rag/internal/domain/chat/entity"
 	"health-edu-rag/internal/platform/postgres"
+	"health-edu-rag/internal/shared/constants"
 )
 
 // MessageRepo 消息仓储。
@@ -47,8 +48,9 @@ func (r *MessageRepo) SaveAssistantPlaceholder(
 func (r *MessageRepo) save(
 	ctx context.Context, convID, turnID uuid.UUID, role, content, resultCode string, refs []entity.Reference,
 ) (*entity.Message, error) {
-	const sql = `INSERT INTO messages (conversation_id, turn_id, role, content, result_code, referenced_chunks)
-	             VALUES ($1, $2, $3, $4, $5, $6)
+	const sql = `INSERT INTO messages (conversation_id, turn_id, role, content, result_code,
+ referenced_chunks, safety_checked)
+	             VALUES ($1, $2, $3, $4, $5, $6,$7)
 	             RETURNING ` + messageColumns
 	refsJSON, err := marshalRefs(refs)
 	if err != nil {
@@ -60,14 +62,15 @@ func (r *MessageRepo) save(
 	if turnID != uuid.Nil {
 		argTurn = &turnID
 	}
-	row := postgres.Q(ctx, r.pool).QueryRow(ctx, sql, convID, argTurn, role, content, resultCode, refsJSON)
+	row := postgres.Q(ctx, r.pool).QueryRow(ctx, sql, convID, argTurn, role, content, resultCode,
+		refsJSON, role == constants.MessageRoleAssistant && resultCode == constants.ResultCrisis)
 	var scanTurn *uuid.UUID
 	// Scan 目标数必须与 RETURNING 列数（messageColumns）一致，
 	// 缺列会让所有消息写入直接失败（P0：feedback 漏扫导致登录用户问答全挂）。
 	if err := row.Scan(
 		&m.ID, &m.ConversationID, &scanTurn, &m.Role, &m.Content,
 		&m.ResultCode, &m.RejectReason, &refsBytes, &m.CreatedAt, &m.UpdatedAt, &m.Feedback, &m.Seq,
-		&m.PromptTemplateID, &m.PromptTemplateVersion,
+		&m.PromptTemplateID, &m.PromptTemplateVersion, &m.SafetyChecked,
 	); err != nil {
 		return nil, fmt.Errorf("save message: %w", err)
 	}
@@ -100,7 +103,7 @@ func (r *MessageRepo) FinalizeAssistant(
 	}
 	const sql = `UPDATE messages
 	             SET content = $2, result_code = $3, reject_reason = $4,
-	                 referenced_chunks = $5, updated_at = now()
+	                 referenced_chunks = $5, safety_checked = true, updated_at = now()
 	             WHERE id = $1`
 	_, err = postgres.Q(ctx, r.pool).Exec(ctx, sql, id, content, resultCode, rejectReason, refsJSON)
 	if err != nil {
@@ -212,7 +215,7 @@ func (r *MessageRepo) RecentFeedback(ctx context.Context, limit int, deptID int6
 // messageColumns 消息查询列（各查询 Scan 顺序一致）。
 const messageColumns = `id, conversation_id, turn_id, role, content, result_code, reject_reason,
 	referenced_chunks, created_at, updated_at, feedback, seq,
-	prompt_template_id, prompt_template_version`
+	prompt_template_id, prompt_template_version, safety_checked`
 
 // ListByConversation 列出会话消息，按 seq 降序（新→旧）。
 // before 为 nil 时从最新开始；limit 控制单页大小。
@@ -281,7 +284,7 @@ func (r *MessageRepo) queryMessages(ctx context.Context, sql string, args ...any
 		if err := rows.Scan(
 			&m.ID, &m.ConversationID, &turn, &m.Role, &m.Content,
 			&m.ResultCode, &m.RejectReason, &refsBytes, &m.CreatedAt, &m.UpdatedAt, &m.Feedback, &m.Seq,
-			&m.PromptTemplateID, &m.PromptTemplateVersion,
+			&m.PromptTemplateID, &m.PromptTemplateVersion, &m.SafetyChecked,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}

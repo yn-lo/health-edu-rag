@@ -1,3 +1,5 @@
+//go:build integration
+
 // TxManager.WithTx 单元测试（D-MED-07 嵌套语义）。
 // 覆盖：成功 Commit / 失败 Rollback / 嵌套复用外层事务。
 // 不可达 DB 时自动 Skip（沿用 schema_test 的 skip 模式）。

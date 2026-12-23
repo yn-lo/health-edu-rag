@@ -123,7 +123,7 @@ func (s *ConfigService) UpdateAIProvider(
 	if err != nil {
 		return nil, translateRepoErr(err, "CONFIG_AI_PROVIDER_NOT_FOUND", "AI 提供商不存在")
 	}
-	dimChanged, err := s.resolveDimensionChange(ctx, existing, req.Dimension)
+	dimChanged, err := resolveDimensionChange(existing, req.Dimension)
 	if err != nil {
 		return nil, err
 	}
@@ -165,8 +165,8 @@ func (s *ConfigService) UpdateAIProvider(
 	return &resp, nil
 }
 
-func (s *ConfigService) resolveDimensionChange(
-	ctx context.Context, existing *entity.AIProvider, reqDim *int,
+func resolveDimensionChange(
+	existing *entity.AIProvider, reqDim *int,
 ) (bool, error) {
 	if existing.ProviderType != constants.ProviderTypeEmbedding || reqDim == nil {
 		return false, nil

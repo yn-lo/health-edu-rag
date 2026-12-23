@@ -42,12 +42,14 @@ type DepartmentResolver interface {
 // Chunk 检索命中的知识切片。对应 wiki 域 article_chunks。
 // 字段对齐 GET /api/chat/conversations/{id}/messages 响应中的 references。
 type Chunk struct {
-	ChunkID      string  `json:"chunk_id"`
-	ArticleID    string  `json:"article_id"`
-	ArticleTitle string  `json:"article_title"`
-	Content      string  `json:"content"`
-	Score        float64 `json:"score"`
-	VecScore     float64 `json:"vec_score,omitempty"` // 向量相似度分数（1 - cosine_distance），用于 OOD 检测
+	ApplicablePopulation string  `json:"-"`
+	ChunkID              string  `json:"chunk_id"`
+	ArticleVersion       int     `json:"article_version"`
+	ArticleID            string  `json:"article_id"`
+	ArticleTitle         string  `json:"article_title"`
+	Content              string  `json:"content"`
+	Score                float64 `json:"score"`
+	VecScore             float64 `json:"vec_score,omitempty"` // 向量相似度分数（1 - cosine_distance），用于 OOD 检测
 	// ContentRisk 文章来源的内容风险等级（high=用药/检查准备/高风险护理）。
 	// 命中高风险资料时本轮答案必须完整生成后经语义审核再展示（REQ-CHAT-012~014）。
 	ContentRisk string `json:"content_risk,omitempty"`
@@ -63,5 +65,11 @@ type SearchQuery struct {
 // KnowledgeSearcher 跨域：wiki 域实现。
 // 混合检索（向量 + BM25）+ 可选 Rerank（REQ-WIKI-014）。
 type KnowledgeSearcher interface {
+	SourceChecker
 	SearchSimilarChunks(ctx context.Context, q SearchQuery) ([]Chunk, error)
+}
+
+// SourceChecker 批量核对已发布版本及科室可见性。
+type SourceChecker interface {
+	CurrentVersions(ctx context.Context, ids []string, deptID int64) (map[string]int, error)
 }

@@ -131,7 +131,7 @@ func (p *ConfigSafetyRuleProvider) CrisisResponse() string {
 
 // OutputSafetyRules 返回已启用的输出审查规则。
 // 进程内 cache-aside（TTL 与 SensitiveWords 对齐）：避免每次输出审查回源 DB + 重编译正则。
-// 回源失败时降级返回过期缓存（宁可延迟生效也不让 chat 不可用）。
+// 输出审核无法取得最新规则时拒绝生成结果。
 func (p *ConfigSafetyRuleProvider) OutputSafetyRules(ctx context.Context) ([]rag.OutputSafetyRule, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -140,13 +140,13 @@ func (p *ConfigSafetyRuleProvider) OutputSafetyRules(ctx context.Context) ([]rag
 	}
 	policy, err := p.svc.GetSafetyPolicy(ctx)
 	if err != nil {
-		if p.cachedRules != nil {
-			return p.cachedRules, nil
-		}
 		return nil, err
 	}
 	rules := make([]rag.OutputSafetyRule, 0, len(policy.OutputRules))
 	for _, rule := range policy.OutputRules {
+		if rule.Source == "hardcoded" {
+			continue
+		} // 内置规则由输出过滤器固定叠加。
 		rules = append(rules, rag.OutputSafetyRule{
 			Category: rule.Category, Pattern: rule.Pattern, Action: rule.Action, Replacement: rule.Replacement,
 		})

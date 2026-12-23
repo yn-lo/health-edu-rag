@@ -30,6 +30,9 @@ type mockChunkSearcher struct {
 	lastVecModel     string
 }
 
+func (m *mockChunkSearcher) CurrentVersions(context.Context, []string, int64) (map[string]int, error) {
+	panic("unexpected source check")
+}
 func (m *mockChunkSearcher) SearchByVector(
 	_ context.Context, _ []float32, topK int, deptIDs []int64,
 	similarityThreshold float64, embeddingModel string,
@@ -179,6 +182,7 @@ func TestDedupHits(t *testing.T) {
 			makeHit(2, 0.8, "重复正文", "t2"),
 			makeHit(3, 0.7, "另一段", "t3"),
 		}
+		hits[1].ArticleID = hits[0].ArticleID
 		got := dedupHits(hits)
 		if len(got) != 2 {
 			t.Fatalf("期望去重后 2 条，实际 %d", len(got))
@@ -193,6 +197,7 @@ func TestDedupHits(t *testing.T) {
 		a.ContentHash = "hash-x"
 		b := makeHit(2, 0.8, "正文B", "t2") // 正文不同但 hash 相同
 		b.ContentHash = "hash-x"
+		b.ArticleID = a.ArticleID
 		got := dedupHits([]repository.ChunkSearchHit{a, b})
 		if len(got) != 1 {
 			t.Fatalf("期望按 content_hash 去重为 1 条，实际 %d", len(got))
@@ -291,20 +296,6 @@ func TestDiversifyHits(t *testing.T) {
 }
 
 // ============================================================================
-// defaultRAGSearchConfig：兜底默认配置
-// ============================================================================
-
-func TestDefaultRAGSearchConfig(t *testing.T) {
-	// P1-6：Rerank 默认启用，提升检索质量；rerank 为 nil 时安全降级（见 SearchSimilarChunks 条件）
-	if !defaultRAGSearchConfig.RerankEnabled {
-		t.Errorf("期望 defaultRAGSearchConfig.RerankEnabled=true（默认启用 rerank），实际 false")
-	}
-	if defaultRAGSearchConfig.SimilarityThreshold != 0.5 {
-		t.Errorf("期望默认 SimilarityThreshold=0.5，实际 %v", defaultRAGSearchConfig.SimilarityThreshold)
-	}
-}
-
-// ============================================================================
 // applyRerank：调用 LLM Rerank 重排
 // ============================================================================
 
@@ -325,7 +316,10 @@ func TestApplyRerank(t *testing.T) {
 			{Index: 1, Score: 0.75},
 		}}}
 		hits := makeHits()
-		got := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
+		got, err := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(got) != 3 {
 			t.Fatalf("期望 3 条，实际 %d", len(got))
 		}
@@ -336,33 +330,25 @@ func TestApplyRerank(t *testing.T) {
 		}
 	})
 
-	t.Run("Rerank返回error_降级为原顺序", func(t *testing.T) {
+	t.Run("Rerank返回error_停止", func(t *testing.T) {
 		svc := &SearchService{rerank: &mockReranker{err: errors.New("llm unavailable")}}
 		hits := makeHits()
-		got := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
-		if len(got) != 3 {
-			t.Fatalf("期望 3 条，实际 %d", len(got))
-		}
-		// 期望顺序：原 hits[0], hits[1], hits[2]
-		if got[0].ID != 1 || got[1].ID != 2 || got[2].ID != 3 {
-			t.Errorf("降级顺序错误: got IDs %d,%d,%d; want 1,2,3",
-				got[0].ID, got[1].ID, got[2].ID)
+		got, err := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
+		if err == nil || len(got) > 0 {
+			t.Fatalf("expected failure, got %v, %v", got, err)
 		}
 	})
 
-	t.Run("Rerank返回空结果_返回原hits", func(t *testing.T) {
+	t.Run("Rerank返回空结果_停止", func(t *testing.T) {
 		svc := &SearchService{rerank: &mockReranker{results: []llm.RerankResult{}}}
 		hits := makeHits()
-		got := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
-		if len(got) != 3 {
-			t.Fatalf("期望 3 条，实际 %d", len(got))
-		}
-		if got[0].ID != 1 {
-			t.Errorf("空 results 应回退原顺序，实际 ID=%d", got[0].ID)
+		got, err := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
+		if err == nil || len(got) > 0 {
+			t.Fatalf("expected failure, got %v, %v", got, err)
 		}
 	})
 
-	t.Run("Index越界_跳过", func(t *testing.T) {
+	t.Run("Index越界_停止", func(t *testing.T) {
 		// 输入 results 含 Index=-1, 100, 0 → 仅 0 有效
 		svc := &SearchService{rerank: &mockReranker{results: []llm.RerankResult{
 			{Index: -1, Score: 0.9},
@@ -370,18 +356,18 @@ func TestApplyRerank(t *testing.T) {
 			{Index: 0, Score: 0.7},
 		}}}
 		hits := makeHits()
-		got := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
-		if len(got) != 1 {
-			t.Fatalf("期望 1 条（仅 Index=0 有效），实际 %d", len(got))
-		}
-		if got[0].ID != 1 {
-			t.Errorf("期望 ID=1，实际 %d", got[0].ID)
+		got, err := svc.applyRerank(context.Background(), "query", hits, 3, 0.0)
+		if err == nil || len(got) > 0 {
+			t.Fatalf("expected failure, got %v, %v", got, err)
 		}
 	})
 
 	t.Run("空输入_空输出", func(t *testing.T) {
 		svc := &SearchService{rerank: &mockReranker{results: []llm.RerankResult{{Index: 0, Score: 0.9}}}}
-		got := svc.applyRerank(context.Background(), "query", nil, 3, 0.0)
+		got, err := svc.applyRerank(context.Background(), "query", nil, 3, 0.0)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(got) != 0 {
 			t.Errorf("期望空切片，实际 %d", len(got))
 		}
@@ -395,7 +381,10 @@ func TestApplyRerank(t *testing.T) {
 			{Index: 2, Score: 0.7}, // 保留
 		}}}
 		hits := makeHits()
-		got := svc.applyRerank(context.Background(), "query", hits, 3, 0.6)
+		got, err := svc.applyRerank(context.Background(), "query", hits, 3, 0.6)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(got) != 2 {
 			t.Fatalf("期望 2 条（过滤 Score<0.6），实际 %d", len(got))
 		}
@@ -412,7 +401,10 @@ func TestApplyRerank(t *testing.T) {
 			{Index: 0, Score: 0.3},
 			{Index: 1, Score: 0.2},
 		}}}
-		got := svc.applyRerank(context.Background(), "query", makeHits()[:2], 3, 0.6)
+		got, err := svc.applyRerank(context.Background(), "query", makeHits()[:2], 3, 0.6)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(got) != 0 {
 			t.Fatalf("期望空结果（证据不足应退出生成），实际 %d 条", len(got))
 		}
@@ -770,8 +762,8 @@ func TestSearchSimilarChunks(t *testing.T) {
 		}
 	})
 
-	t.Run("cfgProv返回error_用默认配置兜底", func(t *testing.T) {
-		// cfgProv 返回 error，应使用 defaultRAGSearchConfig（SimThreshold=0.5）
+	t.Run("cfgProv返回error_停止", func(t *testing.T) {
+
 		chunks := &mockChunkSearcher{
 			vecHits: []repository.ChunkSearchHit{
 				makeHit(1, 0.9, "v1", "t1"), // 0.9 >= 0.5 → 保留
@@ -782,12 +774,9 @@ func TestSearchSimilarChunks(t *testing.T) {
 		cfgProv := &mockConfigProvider{err: errors.New("config unavailable")}
 		svc := NewSearchService(chunks, embed, nil, cfgProv)
 
-		got, _ := svc.SearchSimilarChunks(context.Background(), rag.SearchQuery{Query: "q"})
-		if len(got) != 1 {
-			t.Fatalf("期望 1 条（默认阈值过滤），实际 %d", len(got))
-		}
-		if got[0].ChunkID != "1" {
-			t.Errorf("期望 ChunkID=1，实际 %s", got[0].ChunkID)
+		got, err := svc.SearchSimilarChunks(context.Background(), rag.SearchQuery{Query: "q"})
+		if err == nil || len(got) > 0 {
+			t.Fatalf("expected failure, got %v, %v", got, err)
 		}
 	})
 
@@ -849,4 +838,16 @@ func TestSearchSimilarChunks(t *testing.T) {
 			t.Errorf("期望 SearchByVector 收到 threshold=0.80，实际 %v", chunks.lastVecThreshold)
 		}
 	})
+}
+
+func TestSingleCandidateRequiresRerank(t *testing.T) {
+	hit := makeHit(1, 0.95, "测试", "资料")
+	svc := SearchService{rerank: &mockReranker{results: []llm.RerankResult{{Index: 0, Score: 0.1}}}}
+	got, err := svc.applyFiltersAndRerank(context.Background(), "q", []repository.ChunkSearchHit{hit}, &RAGSearchConfig{RerankEnabled: true, RerankThreshold: 0.5}, 1)
+	if err != nil || len(got) > 0 {
+		t.Fatalf("low score admitted: %v %v", got, err)
+	}
+	if len(dedupHits([]repository.ChunkSearchHit{hit, makeHit(2, 0.9, "测试", "其他人群")})) != 2 {
+		t.Fatal("lost different article with identical content")
+	}
 }

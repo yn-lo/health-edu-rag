@@ -8,7 +8,7 @@
 # 设 GATE_STRICT=1 后改为阻断（CI/发布流水线必须设，否则「没有运行」会被记成「通过」）。
 #
 # 用法：
-#   .harness/constraints/ci/gate.sh            # 默认全跑 P0+P1+P2
+#   .harness/constraints/ci/gate.sh            # 默认全跑 checks + integration + clinical
 #   .harness/constraints/ci/gate.sh p0         # 仅跑 P0
 #   .harness/constraints/ci/gate.sh p1         # 仅跑 P1
 #   .harness/constraints/ci/gate.sh p2         # 仅跑 P2
@@ -106,87 +106,31 @@ run_p0() {
     ".golangci.yml govet" \
     -- go vet ./...
 
-  # P0-3 架构约束测试（AC-ARCH-* 规则，分层依赖方向）
-  # 分层合规检测：handler 不依赖 repository、service 不 import net/http、
-  #               platform 不依赖 domain、shared 是叶子层、禁止跨域 import 等
-  capture_fail \
-    "架构约束测试失败（AC-ARCH-* 违规）" \
-    "按违规信息解除反向/跨域依赖" \
-    "internal/harness/arch/arch_test.go, .harness/specs/architecture/boundaries.md" \
-    -- go test ./internal/harness/arch/ -count=1
-
-  # P0-4 API 契约测试（70 端点路由完整性 + 鉴权门禁）
-  capture_fail \
-    "API 契约测试失败" \
-    "新增/修改端点须同步更新 tests/api_contract_test.go 端点表" \
-    "tests/api_contract_test.go, .harness/specs/conventions/testing.md" \
-    -- go test ./tests/ -run 'TestRouteIntegrity|TestAuthGate|TestRoleGate' -count=1
-
-  # P0-5 单元测试（无 race）
-  capture_fail \
-    "单元测试失败" \
-    "修复失败用例或补回归测试" \
-    ".harness/specs/conventions/testing.md" \
-    -- go test ./internal/... -count=1
-
-  # P0-6 race 检测（需 cgo；无 cgo 时优雅降级为 warn）
-  if [ -z "${GATE_SKIP_RACE:-}" ]; then
-    if [ -z "${CGO_ENABLED:-}" ]; then
-      # 未显式设置 CGO_ENABLED，探测默认值
-      cgo_default="$(go env CGO_ENABLED 2>/dev/null || echo '0')"
-    else
-      cgo_default="$CGO_ENABLED"
-    fi
-    if [ "$cgo_default" = "1" ] || [ -n "${CGO_ENABLED:-}" ] && [ "${CGO_ENABLED:-}" = "1" ]; then
-      capture_fail \
-        "race 检测失败（数据竞争）" \
-        "加锁或改用 channel 同步；参见 race 报告栈" \
-        ".harness/specs/conventions/testing.md" \
-        -- go test -race ./internal/... -count=1
-    else
-      # 尝试启用 cgo 跑一次（CI 服务器通常有 gcc）
-      if command -v gcc >/dev/null 2>&1; then
-        capture_fail \
-          "race 检测失败（数据竞争）" \
-          "加锁或改用 channel 同步；参见 race 报告栈" \
-          ".harness/specs/conventions/testing.md" \
-          -- env CGO_ENABLED=1 go test -race ./internal/... -count=1
-      else
-        skipped "race 检测被跳过：CGO_ENABLED=0 且未找到 gcc（go test -race 需要 cgo）" \
-          "CI 服务器安装 gcc 并设置 CGO_ENABLED=1"
-      fi
-    fi
+  # 单次执行架构、API 契约、单元与离线评测，同时收集覆盖率。
+  local race=()
+  if [ -n "${GATE_SKIP_RACE:-}" ] || [ "$(go env CGO_ENABLED)" != 1 ]; then
+    skipped "未运行 race 检测" "清除 GATE_SKIP_RACE 并启用 CGO"
+  else
+    race=(-race)
   fi
+  run_tests checks "${race[@]}" -cover ./internal/... ./tests ./tests/eval
 
   # P0-7 golangci-lint（含 AC-ARCH-06/08/10 + AC-SEC 安全规则）
   # 检测项：死代码（unused/staticcheck U1000）、魔法值（mnd）、
   #         错误未处理（errcheck）、过长函数（funlen）、安全漏洞（gosec）、
   #         禁用依赖（depguard）、import 排序（goimports）等
   if require_tool golangci-lint "P0-7 lint（含死代码/魔法值/安全规则）" \
-    "go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest"; then
-    # golangci-lint 的真实报告在 stdout，缓存/进度信息在 stderr。
-    # 单独捕获：丢弃 stderr 噪音，只看 stdout 的真实 lint 报告。
-    local lint_out lint_rc
-    lint_out="$(golangci-lint run ./... 2>/dev/null)"
-    lint_rc=$?
-    if [ $lint_rc -ne 0 ]; then
-      fail "golangci-lint 失败（含死代码/魔法值/安全规则）" \
-        "按报告修复；常见：错误未处理(errcheck)、死代码(U1000/unused)、魔法值(mnd)、过长函数(funlen)" \
-        ".golangci.yml"
-      echo "$lint_out" | grep -v -E '^\s*$' | head -n 40 | sed 's/^/    /'
-    fi
+    "运行 make tools"; then
+    capture_fail "golangci-lint 失败" "修复 lint 报告" ".golangci.yml" -- golangci-lint run ./...
   fi
-
-  # P0-7b 全程序可达性死代码扫描（golang.org/x/tools/cmd/deadcode）
-  # 与 P0-7 的 unused/staticcheck U1000 互补：unused 按构建上下文分析，
-  # deadcode 从 main/init 做整包可达性分析，能抓「仅被未用导出间接引用」的死函数。
-  if require_tool deadcode "P0-7b 全程序死代码扫描" \
-    "go install golang.org/x/tools/cmd/deadcode@latest"; then
-    capture_fail \
-      "deadcode 发现不可达的死代码" \
-      "删除 deadcode 报告中的未使用符号（非测试产物）" \
-      "golang.org/x/tools/cmd/deadcode" \
-      -- deadcode ./...
+  if require_tool deadcode "全程序死代码扫描" "运行 make tools"; then
+    local unused
+    if ! unused="$(deadcode -test ./...)"; then
+      fail "deadcode 执行失败"
+    elif [ -n "$unused" ]; then
+      fail "deadcode 发现不可达代码"
+      printf '%s\n' "$unused"
+    fi
   fi
 
   # P0-8 数据库结构/种子单一事实来源（schema.sql + seed.sql，内嵌，内容哈希幂等）
@@ -222,120 +166,66 @@ run_p1() {
 
   # P1-1 govulncheck（依赖漏洞扫描）
   if require_tool govulncheck "P1-1 依赖漏洞扫描" \
-    "go install golang.org/x/vuln/cmd/govulncheck@latest"; then
+    "运行 make tools"; then
     capture_fail \
-      "govulncheck 发现已知漏洞" \
-      "升级受影响依赖到修复版本" \
+      "govulncheck 漏洞检查未通过" \
+      "检查漏洞库连接或升级报告中的受影响依赖" \
       "https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck" \
       -- govulncheck ./...
   fi
 
-  # P1-2 gofmt 强制（不允许未格式化代码入库）
-  # 必须经 require_tool：goimports 缺失尚有 golangci-lint 的 goimports 规则兜底，
-  # 但 gofmt 直接执行且缺失时 `gofmt -l` 输出为空、退出码被 `|| true` 吃掉——
-  # 「没有运行」会被静默记成「通过」。这是必须由 require_tool 兜住的检查。
-  if require_tool gofmt "P1-2 gofmt 格式检查" "安装 Go 工具链（gofmt 随 go 分发）"; then
+  if require_tool gofmt "格式检查"; then
     local fmt_out
-    fmt_out="$(gofmt -l . 2>/dev/null | grep -v -E '^(vendor/|\.git/)' || true)"
-    if [ -n "$fmt_out" ]; then
-      fail "gofmt 发现未格式化文件" "运行 gofmt -w ." "AGENTS.md"
-      echo "$fmt_out" | head -n 20 | sed 's/^/    /'
+    if ! fmt_out="$(gofmt -l .)"; then
+      fail "gofmt 执行失败"
+    elif [ -n "$fmt_out" ]; then
+      fail "gofmt 发现未格式化文件" "运行 gofmt -w ."
+      printf '%s\n' "$fmt_out"
     fi
-  fi
-
-  # P1-3 goimports 强制（import 分组与排序）
-  if has_tool goimports; then
-    local imp_out
-    imp_out="$(goimports -l . 2>/dev/null | grep -v -E '^(vendor/|\.git/)' || true)"
-    if [ -n "$imp_out" ]; then
-      fail "goimports 发现未整理的 import" "运行 goimports -w ." ".golangci.yml goimports"
-      echo "$imp_out" | head -n 20 | sed 's/^/    /'
-    fi
-  fi
-  # goimports 未安装时不重复告警——golangci-lint 的 goimports 规则已覆盖
-
-  # P1-4 错误码登记完整性：当前不设自动检查。
-  # 错误码↔代码一致性属「需判断事项」（命名是否语义正确无法机械判定），由 review checklist 覆盖。
-  # 原 `if [ -f error-codes.md ]; then : ; fi` 是不检查任何东西的空占位——移除，
-  # 避免让人误以为这条门禁存在（规则清单见 .harness/specs/conventions/README.md 的门禁规则索引）。
-
-  # P1-5 Playwright E2E（前后端联调；服务未启动时优雅降级为告警，不阻塞）
-  if require_tool npx "P1-5 Playwright E2E" "安装 Node.js/npm 并执行 npm install"; then
-    local fe_alive be_alive
-    # curl -w '%{http_code}' 连接失败时输出 000，工具不可用时为空 → 兜底 000
-    fe_alive="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://localhost:5173/ 2>/dev/null)"
-    fe_alive="${fe_alive:-000}"
-    be_alive="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://localhost:5230/healthz 2>/dev/null)"
-    be_alive="${be_alive:-000}"
-    if [ "$fe_alive" != "000" ] && [ "$be_alive" != "000" ]; then
-      capture_fail \
-        "Playwright E2E 失败" \
-        "修复 E2E 用例或前后端问题" \
-        "frontend/tests/e2e/, frontend/playwright.config.ts" \
-        -- bash -c 'cd ../frontend && npx playwright test --reporter=line'
-    else
-      skipped "Playwright E2E 被跳过：前后端服务未启动（前端 ${fe_alive} / 后端 ${be_alive}）" \
-        "发布前必须启动 air + vite dev 后重跑，E2E 未运行不得记成通过"
-    fi
-  fi
-
-  # P1-6 临床评测（tests/eval，-tags eval；真实调用 LLM，需 API Key）
-  # 高风险漏判率 0 容忍 / 误拦率 <=20%，未达标阻塞。评测内部无 Key 时也会 t.Skip，此处为双保险：
-  # 显式 warn 提示跳过原因，避免「看起来跑了其实没跑」。
-  if [ -n "${HEALTH_EDU_RAG_LLM_API_KEY:-}" ]; then
-    capture_fail \
-      "临床评测未达标（高风险漏判 / 误拦超阈值）" \
-      "按 tests/eval 报告逐条复盘不一致样本；高风险漏判率必须为 0" \
-      "tests/eval/" \
-      -- go test -tags eval ./tests/eval/... -count=1
-  else
-    skipped "临床评测被跳过：未配置 HEALTH_EDU_RAG_LLM_API_KEY" \
-      "发布前必须配置 Key 真实调用 LLM 跑 tests/eval 全量样本，未运行不得记成通过"
   fi
 }
 
-# ============================================================================
-# P2 — 契约 + 工程债 + 卫生（非阻塞主干，建议修）
-# ============================================================================
-run_p2() {
-  echo "==> P2: 契约 / 工程债 / 卫生"
-
-  # P2-1 覆盖率 floor（service 层 >= 60%，ratchet，见 testing.md）
-  if has_tool go; then
-    local cov_out cov_rc
-    cov_out="$(go test ./internal/... -cover -count=1 2>&1)"
-    cov_rc=$?
-    if [ $cov_rc -ne 0 ]; then
-      # 测试失败已在 P0-5 捕获，这里不重复报错
-      :
-    else
-      # 提取 service 层覆盖率，低于 floor 告警（P2 不阻塞）。
-      # 注意：必须收集后在主 shell 统一 warn，管道子 shell 内 warn 不会更新计数。
-      local low_list=""
-      local line pct
-      while IFS= read -r line; do
-        pct="$(echo "$line" | grep -oE '[0-9]+\.[0-9]+%' | head -n1 | tr -d '%')"
-        if [ -n "$pct" ]; then
-          if awk "BEGIN {exit !($pct < 60)}"; then
-            # go test -cover 行格式：ok <pkg> <time> coverage: xx.x% ...
-            # $1 是 "ok"，包路径在 $2
-            low_list="${low_list}$(echo "$line" | awk '{print $2}')\n"
-          fi
-        fi
-      done <<< "$(echo "$cov_out" | grep -E 'domain/.*/service')"
-      if [ -n "$low_list" ]; then
-        while IFS= read -r pkg; do
-          [ -n "$pkg" ] && warn "service 层覆盖率低于 floor 60%：$pkg"
-        done <<< "$(printf '%b' "$low_list")"
-      fi
-    fi
+run_tests() {
+  local suite="$1"; shift
+  require_tool python3 "Go 测试报告检查" || return
+  go test -json -count=1 "$@" | python3 "$SCRIPT_DIR/check-tests.py" "$suite"
+  local status=("${PIPESTATUS[@]}")
+  if [ "${status[0]}" -ne 0 ]; then
+    fail "$suite 测试执行失败"
+  elif [ "${status[1]}" -eq 3 ]; then
+    skipped "$suite 有用例跳过"
+  elif [ "${status[1]}" -ne 0 ]; then
+    fail "$suite 测试报告校验失败"
   fi
+}
+
+run_integration() {
+  if [ -z "${SCHEMA_TEST_DSN:-}" ]; then
+    skipped "数据库集成测试缺少 SCHEMA_TEST_DSN" "指定已初始化的独立测试库"
+    return
+  fi
+  INTEGRATION_TEST_DSN="$SCHEMA_TEST_DSN" run_tests integration -tags=integration -race \
+    ./internal/platform/postgres ./tests/integration ./tests/schema
+}
+
+run_clinical() {
+  if [ -z "${HEALTH_EDU_RAG_LLM_API_KEY:-}" ] || [ -z "${HEALTH_EDU_RAG_LLM_BASE_URL:-}" ] ||
+     [ -z "${HEALTH_EDU_RAG_LLM_CHAT_MODEL:-}" ]; then
+    skipped "临床评测缺少模型密钥、地址或模型名" "按 README 配置 clinical 环境"
+    return
+  fi
+  run_tests clinical -timeout=40m -tags=eval -run '^TestClinicalEvaluation$' ./tests/eval
+}
+
+run_p2() {
+  echo "==> P2: 工程债 / 卫生"
 
   # P2-2 禁 TODO/FIXME 进生产代码（卫生）
   local todo_out
-  todo_out="$(grep -rn -E '(TODO|FIXME|XXX|HACK)' --include='*.go' \
-    --exclude-dir=testdata --exclude-dir=vendor --exclude-dir=.git \
-    internal/ cmd/ 2>/dev/null | grep -v -E 'ponytail:|_test\.go' || true)"
+  todo_out="$(grep -rnE '(TODO|FIXME|XXX|HACK)' --include='*.go' --exclude='*_test.go' \
+    --exclude-dir=testdata --exclude-dir=vendor internal/ cmd/)"
+  if [ "$?" -gt 1 ]; then fail "生产代码卫生扫描失败"; fi
+  todo_out="$(grep -v 'ponytail:' <<< "$todo_out")"
   if [ -n "$todo_out" ]; then
     warn "生产代码中存在 TODO/FIXME（P2 卫生，建议清理或转工单）"
     echo "$todo_out" | head -n 10 | sed 's/^/    /'
@@ -345,9 +235,9 @@ run_p2() {
   # 必须排除 _test.go：测试夹具常用 cdn.example.com 之类的占位 URL 构造样例 HTML，
   # 不是生产代码的 CDN 依赖（与 P2-2 的 TODO 检查保持一致的排除口径）。
   local cdn_out
-  cdn_out="$(grep -rn -E 'https?://(cdn\.|unpkg\.|cdnjs\.)' --include='*.go' \
-    --exclude-dir=testdata --exclude-dir=vendor internal/ cmd/ 2>/dev/null | \
-    grep -v -E '_test\.go' || true)"
+  cdn_out="$(grep -rnE 'https?://(cdn\.|unpkg\.|cdnjs\.)' --include='*.go' --exclude='*_test.go' \
+    --exclude-dir=testdata --exclude-dir=vendor internal/ cmd/)"
+  if [ "$?" -gt 1 ]; then fail "外网 CDN 扫描失败"; fi
   if [ -n "$cdn_out" ]; then
     fail "生产代码引用外网 CDN（P2 卫生）" "改为本地资源或经审核的白名单域名" "AGENTS.md"
     echo "$cdn_out" | head -n 10 | sed 's/^/    /'
@@ -356,11 +246,7 @@ run_p2() {
   # P2-4 Doc Freshness（设计文档是否过期）
   if [ -d .harness/specs/design ]; then
     local stale_days=60 stale_files
-    if [ "$(uname)" = "Darwin" ]; then
-      stale_files="$(find .harness/specs/design -name '*.md' -mtime +$stale_days 2>/dev/null || true)"
-    else
-      stale_files="$(find .harness/specs/design -name '*.md' -mtime +$stale_days 2>/dev/null || true)"
-    fi
+    stale_files="$(find .harness/specs/design -name '*.md' -mtime +$stale_days)" || fail "文档扫描失败"
     if [ -n "$stale_files" ]; then
       warn "设计文档超过 ${stale_days} 天未更新，可能已与实现脱节（P2 卫生）"
       echo "$stale_files" | head -n 10 | sed 's/^/    /'
@@ -372,49 +258,25 @@ run_p2() {
   if require_tool git "P2-5/6 git 卫生检查（敏感文件 / 大文件）" "安装 git"; then
     # 从仓库根（而非 backend/）扫描：否则仓库根的 .env / docker-compose.yml 等不在扫描范围。
     local git_root
-    git_root="$(git rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")"
-    local sensitive
-    # 排除 .env.example/.sample/.template/.dist——这些是故意入库的模板，不含真实凭据。
-    sensitive="$(git -C "$git_root" ls-files 2>/dev/null \
-      | grep -E '(^|/)(\.env[a-z0-9._-]*|.*\.pem|.*\.key|config\.local\.yaml|.*\.p12|.*\.pfx)$' \
-      | grep -vE '(^|/)\.env\.(example|sample|template|dist)$' || true)"
+    git_root="$(git rev-parse --show-toplevel)" || { fail "无法定位 Git 仓库"; return; }
+    local sensitive tracked
+    tracked="$(git -C "$git_root" ls-files)" || { fail "读取 Git 索引失败"; return; }
+    sensitive="$(grep -E '(^|/)(\.env[a-z0-9._-]*|.*\.pem|.*\.key|config\.local\.yaml|.*\.p12|.*\.pfx)$' <<< "$tracked" |
+      grep -vE '(^|/)\.env\.(example|sample|template|dist)$')"
     if [ -n "$sensitive" ]; then
       fail "git 追踪了敏感文件（.env/密钥/本地配置）" "从索引移除（git rm --cached）并确保在 .gitignore" ".gitignore"
       echo "$sensitive" | head -n 10 | sed 's/^/    /'
     fi
     # P2-6 git 卫生：大文件（>5MB）入库警告
     local big
-    big="$(git -C "$git_root" ls-files 2>/dev/null | while IFS= read -r f; do
-      local s
-      s="$(git -C "$git_root" cat-file -s "HEAD:$f" 2>/dev/null || echo 0)"
-      if [ -n "$s" ] && [ "$s" -gt 5242880 ] 2>/dev/null; then
-        echo "$f ($s bytes)"
-      fi
-    done)"
+    big="$(git -C "$git_root" ls-files --stage | awk '{print $2, substr($0,index($0,"\t")+1)}' |
+      git cat-file --batch-check='%(objectsize) %(rest)' | awk '$1 > 5242880 {print}')" || fail "检查 Git 文件大小失败"
     if [ -n "$big" ]; then
       warn "git 追踪了大文件（>5MB），建议改存对象存储或压缩"
       echo "$big" | head -n 10 | sed 's/^/    /'
     fi
   fi
 
-  # P2-7 前端重复代码率检测（jscpd，含 ts/js/vue；阈值与忽略规则见 frontend/.jscpd.json）
-  # 策略：疑似语义重复属「需判断事项」，只告警供 review 参考，不阻断——与 frontend gate.sh P2-1 一致。
-  # 说明：Go 侧结构性重复由 P0-7 golangci-lint 的 dupl 规则阻断，此处不再叠加前端阻断项。
-  if [ -d ../frontend/node_modules ] && has_tool npm; then
-    local fe_dup_out fe_dup_rc n
-    fe_dup_out="$(cd ../frontend && npm run dup-check --silent 2>&1)"; fe_dup_rc=$?
-    n="$(printf '%s\n' "$fe_dup_out" | grep -oE 'Found [0-9]+ clones' | grep -oE '[0-9]+' | head -n1)"
-    if [ -n "$n" ] && [ "$n" -gt 0 ]; then
-      warn "前端 jscpd 发现 ${n} 个代码克隆（P2 工程债，建议提取公共组件/工具）"
-      printf '%s\n' "$fe_dup_out" | grep -E 'Clone found|Found [0-9]+ clones' | head -n 5 | sed 's/^/    /'
-    elif [ -z "$n" ]; then
-      skipped "前端 jscpd 未产出结果（退出码 ${fe_dup_rc}），P2-7 未真正执行" \
-        "检查 frontend/.jscpd.json 与依赖安装"
-    fi
-  else
-    skipped "前端 dup-check 被跳过：../frontend/node_modules 未安装或 npm 不可用" \
-      "在 frontend/ 执行 npm install"
-  fi
 }
 
 # ============================================================================
@@ -457,15 +319,27 @@ run_selftest() {
   # S2 go vet 探针：注入 printf 类型错误（vet 是 P0-2 的实际检查器）
   mkdir -p "$probe_dir"
   printf 'package gateselftest\n\nimport "fmt"\n\nfunc probe() { fmt.Printf("%%d", "not-a-number") }\n' > "$probe_dir/probe.go"
-  if go vet "./$probe_dir/" >/dev/null 2>&1; then
+  local probe_output
+  if probe_output="$(go vet "./$probe_dir/" 2>&1)" || [[ "$probe_output" != *"probe.go:"* ]]; then
     fail "selftest: go vet 未检出注入的 printf 类型错误" "检查 P0-2 go vet 是否被执行"
   fi
   rm -rf "$probe_dir"
 
   # S3 架构测试探针：注入 handler → repository 反向依赖（AC-ARCH-01）
   printf 'package handler\n\nimport _ "health-edu-rag/internal/domain/auth/repository"\n' > "$probe_arch"
-  if go test ./internal/harness/arch/ -run TestArch_HandlerMustNotDependOnRepository -count=1 >/dev/null 2>&1; then
+  if probe_output="$(go test ./internal/harness/arch/ -run TestArch_HandlerMustNotDependOnRepository -count=1 2>&1)" ||
+      [[ "$probe_output" != *"__gate_selftest__.go"* ]]; then
     fail "selftest: 架构测试未检出 handler → repository 反向依赖" "检查 internal/harness/arch/arch_test.go 的 AC-ARCH-01"
+  fi
+
+  # 即使包级 pass，单项 skip 也必须可见，空报告必须失败。
+  probe_tool python3 || return 1
+  local checker="$SCRIPT_DIR/check-tests.py"
+  printf '%s\n' '{"Action":"skip","Test":"TestClinicalEvaluation"}' '{"Action":"pass"}' |
+    python3 "$checker" clinical >/dev/null
+  [ "$?" -eq 3 ] || fail "selftest: 未检测到用例跳过"
+  if python3 "$checker" clinical </dev/null >/dev/null; then
+    fail "selftest: 空测试报告被记为通过"
   fi
 
   # S4 降级语义探针：同一个「被跳过」在本地只能告警，在 GATE_STRICT 下必须失败。
@@ -510,13 +384,19 @@ case "$TIER" in
   p1) run_p1 ;;
   p2) run_p2 ;;
   selftest) run_selftest ;;
-  all)
+  integration) run_integration ;;
+  clinical) run_clinical ;;
+  checks|all)
     run_p0
     run_p1
     run_p2
+    if [ "$TIER" = all ]; then
+      run_integration
+      run_clinical
+    fi
     ;;
   *)
-    echo "用法: $0 [p0|p1|p2|selftest|all]" >&2
+    echo "用法: $0 [p0|p1|p2|checks|integration|clinical|selftest|all]" >&2
     exit 2
     ;;
 esac

@@ -384,7 +384,7 @@ func (s *DepartmentService) Delete(ctx context.Context, id int64, actor Actor) (
 
 	// 所有关联检查与删除在同一事务内，并先锁定科室行：
 	// 与并发新增文章/子科室/用户关联串行化，避免"检查通过后并发写入"造成孤儿数据。
-	if err := s.runTx(ctx, func(ctx context.Context) error {
+	err = s.runTx(ctx, func(ctx context.Context) error {
 		locked, lerr := s.repo.LockByID(ctx, id)
 		if lerr != nil {
 			return fmt.Errorf("lock department: %w", lerr)
@@ -425,10 +425,8 @@ func (s *DepartmentService) Delete(ctx context.Context, id int64, actor Actor) (
 			return derr
 		}
 		return s.repo.Delete(ctx, id)
-	}); err != nil {
-		return false, err
-	}
-	return true, nil
+	})
+	return err == nil, err
 }
 
 // assertInScope 校验 targetDeptID（可为 nil=根科室，对 DEPT_ADMIN 而言根科室永远 out of scope）

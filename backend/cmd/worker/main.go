@@ -111,6 +111,10 @@ func main() {
 
 	<-ctx.Done()
 	slog.Info("worker shutdown signal received")
+	shutdownWorkers(srv, scheduler)
+}
+
+func shutdownWorkers(srv *asynqlib.Server, scheduler *asynqlib.Scheduler) {
 	// 优雅关闭：srv.Shutdown + scheduler.Shutdown，30s 超时后强制退出。
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer shutdownCancel()

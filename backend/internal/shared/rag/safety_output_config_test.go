@@ -65,3 +65,20 @@ func TestOutputSafetyFilterPreservesCategoryPriorityForConfiguredRules(t *testin
 		t.Fatalf("应按停药优先：%+v", got)
 	}
 }
+
+func TestDefaultRulesRemainActiveAndExceptionsAreLocal(t *testing.T) {
+	f := NewDefaultOutputSafetyFilter(configuredOutputSafetyProvider{rules: []OutputSafetyRule{{Category: "other", Pattern: "自定义", Action: "block"}}})
+	for _, text := range []string{"建议立即停药。", "以医生诊断为准。您的诊断为甲病。", "以医生诊断为准，您的诊断为甲病。"} {
+		if !f.Validate(context.Background(), text).Blocked {
+			t.Errorf("missed %q", text)
+		}
+	}
+}
+
+func TestUnavailableOrMalformedPolicyBlocks(t *testing.T) {
+	for _, provider := range []configuredOutputSafetyProvider{{err: context.DeadlineExceeded}, {rules: []OutputSafetyRule{{Category: "diagnosis", Pattern: "["}}}} {
+		if !NewDefaultOutputSafetyFilter(provider).Validate(context.Background(), "周一开放。[资料1]").Blocked {
+			t.Fatal("bad policy admitted text")
+		}
+	}
+}

@@ -42,6 +42,15 @@ func onlineDepartmentSQL(alias string) string {
 		SELECT 1 FROM departments d WHERE d.id = %s AND d.is_active = false))`, col, col)
 }
 
+// readableSnapshotSQL 统一约束患者阅读、检索和历史引用。期限不依赖定时任务或通知成功。
+var readableSnapshotSQL = `a.published_at IS NOT NULL AND a.published_version > 0
+ AND a.published_content <> '' AND a.published_applicable_population IS NOT NULL
+ AND (a.published_valid_until IS NULL OR a.published_valid_until > now())
+ AND (a.published_content_risk = 'normal' OR
+      (a.published_content_risk = 'high' AND NOT a.review_overdue
+       AND a.published_at > now() - interval '90 days'))
+ AND ` + onlineDepartmentSQL("a")
+
 // articleColumns articles 表的核心列（不含 view 字段），用于 INSERT/SELECT。
 const articleColumns = `id, title, content, summary, cover_image_url, status, version,
 	content_hash, author_id, department_id, reviewer_id, review_comment, view_count, featured_rank,
@@ -147,11 +156,12 @@ func (r *ArticleRepo) LockPublishedVersion(ctx context.Context, id int64) (int, 
 // 未找到（不存在/不可见/已删除）返回 (nil, ErrNotFound)。
 func (r *ArticleRepo) GetPublishedByID(ctx context.Context, id int64) (*entity.Article, error) {
 	sql := `WITH bumped AS (
-		UPDATE articles SET view_count = view_count + 1, updated_at = now()
+		UPDATE articles a SET view_count = view_count + 1, updated_at = now()
 		WHERE id = $1 AND is_deleted = false
 		  AND (status = $2 OR (status = $3 AND published_at IS NOT NULL))
-		  AND ` + onlineDepartmentSQL("") + `
-		RETURNING ` + articleColumns + `
+		  AND ` + readableSnapshotSQL + `
+		RETURNING ` + strings.Replace(articleColumns, "applicable_population",
+		"published_applicable_population AS applicable_population", 1) + `
 	)
 	SELECT ` + articleScanCols + `,
 		COALESCE(d.name, ''), COALESCE(u.username, '')
@@ -169,6 +179,7 @@ func (r *ArticleRepo) GetPublishedByID(ctx context.Context, id int64) (*entity.A
 	}
 	// 患者端只读已审核快照：正文、标题、摘要、风险等级一律替换为 published_* 快照。
 	// 否则作者改标题/摘要（或把 risk 降为 normal）后，患者与检索策略会立即读取未审核的新值（P1）。
+	a.Version = a.PublishedVersion
 	a.Content = a.PublishedContent
 	a.ContentHash = a.PublishedContentHash
 	a.Title = a.PublishedTitle
@@ -191,7 +202,7 @@ type ListPublishedFilter struct {
 func (r *ArticleRepo) ListPublished(
 	ctx context.Context, f ListPublishedFilter, limit, offset int,
 ) ([]*entity.Article, int64, error) {
-	where := "a.status = $1 AND a.is_deleted = false AND " + onlineDepartmentSQL("a")
+	where := "a.status = $1 AND a.is_deleted = false AND " + readableSnapshotSQL
 	args := []any{constants.ArticleStatusPublished}
 	if f.DepartmentID != nil {
 		args = append(args, *f.DepartmentID)
@@ -207,7 +218,8 @@ func (r *ArticleRepo) ListPublished(
 	}
 	if s := strings.TrimSpace(f.Search); s != "" {
 		args = append(args, "%"+s+"%")
-		where += fmt.Sprintf(" AND (a.title ILIKE $%d OR a.summary ILIKE $%d)", len(args), len(args))
+		where += fmt.Sprintf(" AND (a.published_title ILIKE $%d OR a.published_summary ILIKE $%d)",
+			len(args), len(args))
 	}
 
 	var total int64
@@ -223,10 +235,12 @@ func (r *ArticleRepo) ListPublished(
 		orderBy = "CASE WHEN a.featured_rank > 0 THEN 0 ELSE 1 END, a.featured_rank ASC, " + orderBy
 	}
 	args = append(args, limit, offset)
-	listSQL := fmt.Sprintf(`SELECT a.id, a.title, '' AS content, a.summary, a.cover_image_url, a.status, a.version,
-		a.content_hash, a.author_id, a.department_id, a.reviewer_id, a.review_comment, a.view_count, a.featured_rank,
+	listSQL := fmt.Sprintf(`SELECT a.id, a.published_title, '' AS content, a.published_summary,
+		a.published_cover_image_url, a.status, a.published_version,
+		a.published_content_hash, a.author_id, a.department_id, a.reviewer_id, a.review_comment,
+		a.view_count, a.featured_rank,
 		a.is_deleted, a.allow_reference, a.review_overdue, a.review_overdue_at, a.published_at,
-		a.source, a.applicable_population, a.valid_until, a.content_risk,
+		a.source, a.published_applicable_population, a.published_valid_until, a.published_content_risk,
 		a.published_content, a.published_content_hash, a.published_version,
 		a.published_title, a.published_summary, a.published_content_risk,
 		a.published_cover_image_url, a.published_valid_until,
@@ -256,17 +270,19 @@ func (r *ArticleRepo) ListPublished(
 }
 
 func (r *ArticleRepo) ListFeatured(ctx context.Context, departmentID *int64, limit int) ([]*entity.Article, error) {
-	where := "a.status = $1 AND a.is_deleted = false AND " + onlineDepartmentSQL("a")
+	where := "a.status = $1 AND a.is_deleted = false AND " + readableSnapshotSQL
 	args := []any{constants.ArticleStatusPublished}
 	if departmentID != nil {
 		args = append(args, *departmentID)
 		where += fmt.Sprintf(" AND a.department_id = $%d", len(args))
 	}
 	args = append(args, limit)
-	listSQL := fmt.Sprintf(`SELECT a.id, a.title, '' AS content, a.summary, a.cover_image_url, a.status, a.version,
-		a.content_hash, a.author_id, a.department_id, a.reviewer_id, a.review_comment, a.view_count, a.featured_rank,
+	listSQL := fmt.Sprintf(`SELECT a.id, a.published_title, '' AS content, a.published_summary,
+		a.published_cover_image_url, a.status, a.published_version,
+		a.published_content_hash, a.author_id, a.department_id, a.reviewer_id, a.review_comment,
+		a.view_count, a.featured_rank,
 		a.is_deleted, a.allow_reference, a.review_overdue, a.review_overdue_at, a.published_at,
-		a.source, a.applicable_population, a.valid_until, a.content_risk,
+		a.source, a.published_applicable_population, a.published_valid_until, a.published_content_risk,
 		a.published_content, a.published_content_hash, a.published_version,
 		a.published_title, a.published_summary, a.published_content_risk,
 		a.published_cover_image_url, a.published_valid_until,
@@ -334,7 +350,8 @@ func (r *ArticleRepo) ListForStaff(
 
 	args = append(args, limit, offset)
 	listSQL := fmt.Sprintf(`SELECT a.id, a.title, '' AS content, a.summary, a.cover_image_url, a.status, a.version,
-		a.content_hash, a.author_id, a.department_id, a.reviewer_id, a.review_comment, a.view_count, a.featured_rank,
+		a.content_hash, a.author_id, a.department_id, a.reviewer_id, a.review_comment,
+		a.view_count, a.featured_rank,
 		a.is_deleted, a.allow_reference, a.review_overdue, a.review_overdue_at, a.published_at,
 		a.source, a.applicable_population, a.valid_until, a.content_risk,
 		a.published_content, a.published_content_hash, a.published_version,
@@ -480,7 +497,10 @@ func (b *updateBuilder) applyUpdateFields(f UpdateFields) {
 				constants.ArticleStatusPublished, constants.ArticleStatusPending),
 			"version = version + 1")
 	} else if f.IncrementVersion {
-		b.sets = append(b.sets, "version = version + 1")
+		// 旧文没有审核时的适用人群，重新保存即送审，不能推断旧人群。
+		status := fmt.Sprintf("status = CASE WHEN status = '%s' AND published_applicable_population IS NULL "+
+			"THEN '%s' ELSE status END", constants.ArticleStatusPublished, constants.ArticleStatusPending)
+		b.sets = append(b.sets, "version = version + 1", status)
 	}
 }
 
@@ -512,7 +532,7 @@ type UpdateFields struct {
 // 后绕过审核直接生效（P1）。
 var publishSnapshotSets = []string{
 	"published_content = content", "published_content_hash = content_hash",
-	"published_version = version",
+	"published_version = version", "published_applicable_population = applicable_population",
 	"published_title = title", "published_summary = summary",
 	"published_content_risk = content_risk",
 	"published_cover_image_url = cover_image_url", "published_valid_until = valid_until",
@@ -544,7 +564,7 @@ func (r *ArticleRepo) UpdateStatus(
 	}
 	// 发布：把当前编辑稿固化为已发布快照（与 status 同一条 UPDATE，天然原子）。
 	// published_version 记录快照所属版本，检索据此只命中与审核版本一致的切片（P1）。
-	if toStatus == constants.ArticleStatusPublished {
+	if fromStatus == constants.ArticleStatusPending && toStatus == constants.ArticleStatusPublished {
 		sets = append(sets, publishSnapshotSets...)
 	}
 	// 重新审核通过即清除复审逾期标记：否则高风险逾期文章即使重新审核发布，
@@ -657,20 +677,21 @@ func (r *ArticleRepo) SoftDelete(ctx context.Context, id int64) error {
 //
 // 同事务内 review_overdue=true, review_overdue_at=now()。返回被标记的文章 ID 列表（供调用方入队通知）。
 // REQ-WIKI-017/018：定期扫描由 asynq PeriodicTask 触发。
-// 仅 published 状态触发复审——archived 已退出公开检索且按 REQ-WIKI-001 是终态，不应再发复审通知。
+// 包括正在修改的已发布快照。
 func (r *ArticleRepo) MarkOverdue(ctx context.Context) ([]int64, error) {
 	const sql = `UPDATE articles
 		SET review_overdue = true, review_overdue_at = now(), updated_at = now()
-		WHERE review_overdue = false
+		WHERE (review_overdue = false OR review_overdue_at IS NULL)
 		  AND is_deleted = false
-		  AND status = $1
+		  AND status IN ($1,$3) AND published_at IS NOT NULL
 		  AND (
-		        (content_risk = $2 AND published_at < now() - interval '90 days')
-		     OR (content_risk <> $2 AND published_at < now() - interval '180 days')
-		     OR (valid_until IS NOT NULL AND valid_until < now())
+		        (published_content_risk = $2 AND published_at <= now() - interval '90 days')
+		     OR (published_content_risk <> $2 AND published_at <= now() - interval '180 days')
+		     OR (published_valid_until IS NOT NULL AND published_valid_until <= now())
 		  )
 		RETURNING id`
-	rows, err := postgres.Q(ctx, r.pool).Query(ctx, sql, constants.ArticleStatusPublished, entity.ContentRiskHigh)
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, sql, constants.ArticleStatusPublished,
+		entity.ContentRiskHigh, constants.ArticleStatusPending)
 	if err != nil {
 		return nil, fmt.Errorf("mark overdue articles: %w", err)
 	}
@@ -686,16 +707,12 @@ func (r *ArticleRepo) MarkOverdue(ctx context.Context) ([]int64, error) {
 	return ids, rows.Err()
 }
 
-// UnmarkOverdue 回滚单篇文章的复审逾期标记（用于通知入队失败时回滚，下次扫描可重试，REQ-WIKI-018）。
-// ponytail: 不引入 outbox 表——入队失败时回滚 review_overdue 标志，下次扫描重新选中并重试入队，折中；
-// 升级路径：引入 outbox 表保证最终一致性（同时支持 worker 兜底重试）。
-func (r *ArticleRepo) UnmarkOverdue(ctx context.Context, id int64) error {
-	const sql = `UPDATE articles
-		SET review_overdue = false, review_overdue_at = NULL, updated_at = now()
-		WHERE id = $1`
-	_, err := postgres.Q(ctx, r.pool).Exec(ctx, sql, id)
+// RetryReviewNotice 仅重置通知时间，逾期标记须保持到审核通过。
+func (r *ArticleRepo) RetryReviewNotice(ctx context.Context, id int64) error {
+	_, err := postgres.Q(ctx, r.pool).Exec(ctx,
+		`UPDATE articles SET review_overdue_at=NULL WHERE id=$1 AND review_overdue`, id)
 	if err != nil {
-		return fmt.Errorf("unmark overdue article: %w", err)
+		return fmt.Errorf("schedule overdue notice retry: %w", err)
 	}
 	return nil
 }

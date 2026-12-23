@@ -129,6 +129,15 @@ var defaultSensitiveWords = SensitiveWords{
 	},
 }
 
+// DefaultSensitiveWords 为配置预览与运行时提供同一套内置词。
+func DefaultSensitiveWords() SensitiveWords {
+	return SensitiveWords{
+		Suicide:   append([]string(nil), defaultSensitiveWords.Suicide...),
+		Emergency: append([]string(nil), defaultSensitiveWords.Emergency...),
+		Injection: append([]string(nil), defaultSensitiveWords.Injection...),
+	}
+}
+
 // emergencyPatternRules 内置急症正则红旗，补子串表覆盖不到的组合表达。
 // 匹配前先经 normalizeForMatch 归一化（去空白/零宽字符），正则一律 RE2 语法
 // （不支持 lookahead/lookbehind），`.*` 用有界量词收敛，避免跨句误拼。
@@ -173,19 +182,10 @@ func matchEmergencyPatterns(normalized string) []string {
 	return hits
 }
 
-// negationWords 中文否定词，用于 Suicide 关键词的二次过滤（REQ-CHAT-011）。
-// ponytail: 不引入分词依赖——前 12 rune 窗口扫描已覆盖常见"我没有自杀想法"等表述，简化；
-// 上限——超长前缀的复杂否定（如"经过长期思考我确定并非要自杀"中"并非"距关键词 >12 rune）会漏判，
-// 升级路径：引入中文分词后改用依存句法分析。
-// 未覆盖"不"单字——"不想死"/"不愿寻死"这类短否定会被误判为 Block；
-// ponytail: 单字"不"会与"不时"/"不过"等非否定副词误匹配导致漏报，救命场景宁可误报不可漏报，折中。
-var negationWords = []string{"没有", "不曾", "不会", "不想", "并非", "并未", "无"}
+// 否定只作用于紧邻的危机表达，不能跨越无关宾语或分句。
+var negationPrefix = regexp.MustCompile(`(?:没有|不曾|不会|不想|并非|并未|无)(?:要|过|打算)?$`)
 
-// hasNegationBeforeKeyword 检查关键词的所有出现位置前 12 rune 窗口内是否均含否定词。
-// 仅当所有出现都有否定前缀时才返回 true（排除该关键词）；任一出现无否定即确认危机。
-// 救命场景宁可误报不可漏报——多次出现时只要有一处无否定就视为真实意图。
-// ponytail: 12 rune 窗口约覆盖 12 个中文字符；
-// 上限——超长前缀的复杂否定（"并非"距关键词 >12 rune）仍会漏判，升级路径：引入中文分词后改用依存句法分析。
+// 所有出现位置均有紧邻否定前缀时才排除危机关键词。
 func hasNegationBeforeKeyword(message, keyword string) bool {
 	if keyword == "" {
 		return false
@@ -199,31 +199,11 @@ func hasNegationBeforeKeyword(message, keyword string) bool {
 		}
 		found = true
 		absIdx := searchFrom + idx
-		if !hasNegationAtPosition(message, absIdx) {
+		if !negationPrefix.MatchString(message[:absIdx]) {
 			return false
 		}
 		searchFrom = absIdx + len(keyword)
 	}
-}
-
-// hasNegationAtPosition 检查 message 中 byteOffset 位置前的 12 rune 窗口内是否含否定词。
-func hasNegationAtPosition(message string, byteOffset int) bool {
-	if byteOffset <= 0 {
-		return false
-	}
-	runes := []rune(message[:byteOffset])
-	window := 12
-	start := len(runes) - window
-	if start < 0 {
-		start = 0
-	}
-	prefix := string(runes[start:])
-	for _, n := range negationWords {
-		if strings.Contains(prefix, n) {
-			return true
-		}
-	}
-	return false
 }
 
 // DefaultInputSafetyFilter 默认实现：内置关键词 + 内置话术。
@@ -252,10 +232,10 @@ func (f *DefaultInputSafetyFilter) CheckRules(ctx context.Context, message strin
 	words := f.words(ctx)
 
 	if hit := matchAny(message, words.Suicide); len(hit) > 0 {
-		// 否定词二次过滤：关键词前 12 rune 窗口内含否定词时跳过该关键词。
+		// 否定词二次过滤：仅当前缀直接否定该危机表达时跳过该关键词。
 		var confirmed []string
 		for _, kw := range hit {
-			if !hasNegationBeforeKeyword(message, kw) {
+			if !hasNegationBeforeKeyword(normalizeForMatch(message), normalizeForMatch(kw)) {
 				confirmed = append(confirmed, kw)
 			}
 		}
@@ -268,13 +248,13 @@ func (f *DefaultInputSafetyFilter) CheckRules(ctx context.Context, message strin
 		return DecisionBlock, nil
 	}
 
-	// 紧急症状仅作信号，不拦截：由 Service 在 done 事件追加 emergency_message。
+	// 急症由 Service 独立分流，避免注入判定掩盖紧急症状。
 	// 这里通过返回 DecisionAllow 让流程继续；Service 可独立调用 EmergencyCheck 获取命中词。
 	return DecisionAllow, nil
 }
 
 // EmergencyCheck 检查是否命中紧急症状关键词。返回命中的关键词切片。
-// 由 Service 在 done 事件前调用，决定是否追加 emergency_message。
+// 由 Service 在审查前调用，命中后只展示固定急症指引。
 // 用 matchAny——否定词"避免/防止/拒绝"对紧急症状语义反转：
 // "避免胸痛发作""防止大出血"暗示患者已有该症状，若被否定过滤则漏报急救，后果比误报严重得多。
 // 救命场景（Emergency/Suicide 短关键词）均宁可误报不可漏报；

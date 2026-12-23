@@ -12,6 +12,7 @@ import (
 	"health-edu-rag/internal/domain/chat/repository"
 	"health-edu-rag/internal/shared/constants"
 	apperrors "health-edu-rag/internal/shared/errors"
+	"health-edu-rag/internal/shared/rag"
 )
 
 // ConversationRepoPort 会话仓储能力（消费者定义，ISP）。*repository.ConversationRepo 实现此接口。
@@ -48,8 +49,9 @@ const (
 // 全部为单语句操作，无需事务；删除会话的级联由 DB ON DELETE CASCADE 处理（消息）。
 // 含危机事件的会话不可删除（ON DELETE RESTRICT），保护安全审计轨迹。
 type ConversationService struct {
-	conv ConversationRepoPort
-	msg  MessageRepoPort
+	sources rag.SourceChecker
+	conv    ConversationRepoPort
+	msg     MessageRepoPort
 }
 
 // ConversationResponse 会话响应 DTO（契约 §3.2~3.5）。
@@ -64,11 +66,12 @@ type ConversationResponse struct {
 
 // Reference 引用切片 DTO（契约 §3.6 references 字段）。
 type Reference struct {
-	ChunkID      string  `json:"chunk_id"`
-	ArticleID    string  `json:"article_id"`
-	ArticleTitle string  `json:"article_title"`
-	Content      string  `json:"content"`
-	Score        float64 `json:"score"`
+	ChunkID        string  `json:"chunk_id"`
+	ArticleVersion int     `json:"article_version"`
+	ArticleID      string  `json:"article_id"`
+	ArticleTitle   string  `json:"article_title"`
+	Content        string  `json:"content"`
+	Score          float64 `json:"score"`
 }
 
 // MessageResponse 消息响应 DTO（契约 §3.6）。
@@ -103,11 +106,12 @@ func toMessageResponse(m *entity.Message) MessageResponse {
 	refs := make([]Reference, 0, len(m.ReferencedChunks))
 	for _, r := range m.ReferencedChunks {
 		refs = append(refs, Reference{
-			ChunkID:      r.ChunkID,
-			ArticleID:    r.ArticleID,
-			ArticleTitle: r.ArticleTitle,
-			Content:      r.Content,
-			Score:        r.Score,
+			ChunkID:        r.ChunkID,
+			ArticleID:      r.ArticleID,
+			ArticleVersion: r.ArticleVersion,
+			ArticleTitle:   r.ArticleTitle,
+			Content:        r.Content,
+			Score:          r.Score,
 		})
 	}
 	var rc *string
@@ -127,8 +131,9 @@ func toMessageResponse(m *entity.Message) MessageResponse {
 }
 
 // NewConversationService 构造会话管理服务。
-func NewConversationService(conv ConversationRepoPort, msg MessageRepoPort) *ConversationService {
-	return &ConversationService{conv: conv, msg: msg}
+func NewConversationService(sources rag.SourceChecker, conv ConversationRepoPort,
+	msg MessageRepoPort) *ConversationService {
+	return &ConversationService{sources: sources, conv: conv, msg: msg}
 }
 
 // List 会话列表。includeArchived=true 时包含已归档会话。
@@ -208,12 +213,17 @@ func (s *ConversationService) ListMessages(
 	ctx context.Context, convID uuid.UUID, patientID int64, before *uuid.UUID, limit int,
 ) ([]*MessageResponse, error) {
 	// 先校验会话存在 + 所属
-	if _, err := s.Get(ctx, convID, patientID); err != nil {
+	conv, err := s.Get(ctx, convID, patientID)
+	if err != nil {
 		return nil, err
 	}
 	msgs, err := s.msg.ListByConversation(ctx, convID, before, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
+	}
+	msgs, err = patientMessages(ctx, s.sources, conv.LockedDeptID, msgs)
+	if err != nil {
+		return nil, err
 	}
 	// repo 按 created_at DESC 返回（游标分页语义）；前端按时间升序渲染，此处反转。
 	// 分页加载更旧消息时同样反转后拼接到当前页之前，整体仍为升序。
@@ -301,4 +311,65 @@ func (s *ConversationService) FeedbackStats(
 		Unsolved: counts.Unsolved,
 		Recent:   recent,
 	}, nil
+}
+
+// patientMessages 统一用于患者历史、幂等回放与模型上文。隐藏时只替换返回副本。
+func patientMessages(ctx context.Context, checker rag.SourceChecker, dept *int64,
+	msgs []*entity.Message) ([]*entity.Message, error) {
+	ids := historySourceIDs(msgs)
+	var current map[string]int
+	if len(ids) > 0 && dept != nil {
+		var err error
+		current, err = checker.CurrentVersions(ctx, ids, *dept)
+		if err != nil {
+			return nil, fmt.Errorf("verify history sources: %w", err)
+		}
+	}
+	out := make([]*entity.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = m
+		if m.Role == constants.MessageRoleUser {
+			continue
+		}
+		if m.SafetyChecked {
+			switch m.ResultCode {
+			case constants.ResultAnswered:
+				if validSources(m.ReferencedChunks, current) {
+					continue
+				}
+			case constants.ResultClarify, constants.ResultRejected, constants.ResultIntercepted, constants.ResultCrisis:
+				if len(m.ReferencedChunks) == 0 {
+					continue
+				}
+			}
+		}
+		hidden := *m
+		hidden.Content = "该回答的依据已无法核验，请重新提问或咨询医护人员。"
+		hidden.ReferencedChunks = nil
+		hidden.ResultCode = constants.ResultRejected
+		hidden.RejectReason = constants.RejectReasonReviewUnavailable
+		out[i] = &hidden
+	}
+	return out, nil
+}
+
+func validSources(refs []entity.Reference, current map[string]int) bool {
+	for _, ref := range refs {
+		if ref.ArticleVersion <= 0 || current[ref.ArticleID] != ref.ArticleVersion {
+			return false
+		}
+	}
+	return len(refs) > 0
+}
+
+func historySourceIDs(msgs []*entity.Message) []string {
+	var ids []string
+	for _, m := range msgs {
+		if m.Role == constants.MessageRoleAssistant && m.SafetyChecked && m.ResultCode == constants.ResultAnswered {
+			for _, ref := range m.ReferencedChunks {
+				ids = append(ids, ref.ArticleID)
+			}
+		}
+	}
+	return ids
 }

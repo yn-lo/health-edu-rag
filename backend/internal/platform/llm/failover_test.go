@@ -118,7 +118,7 @@ func TestCompleteJSON_Failover(t *testing.T) {
 
 	fallback := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}]}`))
 	}, "fallback-model")
 
 	got, err := NewFailoverClient(primary, fallback).CompleteJSON(

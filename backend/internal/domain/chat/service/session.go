@@ -319,8 +319,7 @@ func (m *memSessionStore) History(ctx context.Context, turns int, excludeID *uui
 	for _, s := range raw {
 		var mf entity.Message
 		if jerr := json.Unmarshal([]byte(s), &mf); jerr != nil {
-			slog.WarnContext(ctx, "anon history: corrupt entry dropped", "err", jerr)
-			continue
+			return nil, fmt.Errorf("decode anonymous history: %w", jerr)
 		}
 		if excludeID != nil && mf.ID == *excludeID {
 			continue
@@ -365,7 +364,7 @@ func (m *memSessionStore) TurnByID(ctx context.Context, turnID uuid.UUID) (*Turn
 	for _, s := range raw {
 		var mf entity.Message
 		if jerr := json.Unmarshal([]byte(s), &mf); jerr != nil {
-			continue
+			return nil, fmt.Errorf("decode anonymous turn: %w", jerr)
 		}
 		if mf.TurnID == turnID {
 			msg := mf
@@ -380,10 +379,10 @@ func (m *memSessionStore) TurnByID(ctx context.Context, turnID uuid.UUID) (*Turn
 
 // FinalizeAssistant 匿名实现：把最终内容作为一条新的 assistant 消息写入环（占位未入环）。
 func (m *memSessionStore) FinalizeAssistant(
-	ctx context.Context, _, turnID uuid.UUID, content, resultCode, rejectReason string, refs []entity.Reference,
+	ctx context.Context, id, turnID uuid.UUID, content, resultCode, rejectReason string, refs []entity.Reference,
 ) error {
 	return m.push(ctx, &entity.Message{
-		ID:               uuid.New(),
+		ID: id, SafetyChecked: true,
 		TurnID:           turnID,
 		Role:             constants.MessageRoleAssistant,
 		Content:          content,

@@ -15,7 +15,7 @@ import type { ArticleStaff } from '@/shared'
 
 const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
-const { showDialog } = useDsDialog()
+const { showDialog, showConfirmDialog } = useDsDialog()
 const articles = ref<ArticleStaff[]>([])
 const loading = ref(false)
 
@@ -25,10 +25,29 @@ const pendingCount = computed(() => articles.value.length)
 /** 通过文章 — 携带当前审阅版本，版本漂移由后端返回 409 要求重新审阅 */
 async function handleApprove(id: number, version: number) {
  try {
+ const draft = await wikiApi.getMyArticle(id)
+ if (draft.version !== version || draft.status !== 'pending') {
+   showFailToast('文章已变更，请刷新后重新审阅')
+   return
+ }
+ await showConfirmDialog({
+   title: '确认审核通过',
+   message: [
+     draft.title,
+     '适用人群　' + (draft.applicable_population || '未填写'),
+     '风险等级　' + (draft.content_risk === 'high' ? '高风险' : '普通'),
+     '有效期至　' + (draft.valid_until || '未设置'),
+     '资料来源　' + (draft.source || '未填写'),
+     draft.summary,
+     stripHtml(draft.content),
+   ].join('\n\n'),
+   confirmButtonText: '确认通过',
+ })
  await wikiApi.approveArticle(id, version)
  articles.value = articles.value.filter((a) => a.id !== id)
  showSuccessToast('已通过')
  } catch (e) {
+ if (e === 'cancel') return
  showFailToast(errmsg(e, '操作失败'))
  }
 }

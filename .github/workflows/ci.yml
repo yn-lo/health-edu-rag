@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GATE_STRICT: '1'
+  GO_VERSION: '1.27.5'
+  NODE_VERSION: '22'
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+      - run: make tools
+      - run: bash backend/.harness/constraints/ci/gate.sh selftest
+      - run: bash backend/.harness/constraints/ci/gate.sh checks
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: bash frontend/gate.sh selftest
+      - run: bash frontend/gate.sh checks
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: health_ci
+          POSTGRES_PASSWORD: ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d health_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      SCHEMA_TEST_DSN: postgres://postgres:ci@127.0.0.1:5432/health_ci?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: ./node_modules/.bin/playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Verify schema replay and start isolated services without model credentials
+        run: |
+          psql "$SCHEMA_TEST_DSN" -X -v ON_ERROR_STOP=1 -q -f backend/internal/di/schema.sql
+          (cd backend && go build -o "$RUNNER_TEMP/server" ./cmd/server)
+          cat > "$RUNNER_TEMP/config.yaml" <<EOF
+          env: development
+          postgres:
+            dsn: "$SCHEMA_TEST_DSN"
+          redis:
+            addr: "127.0.0.1:6379"
+          jwt:
+            secret: "$(openssl rand -hex 32)"
+          security:
+            encryption_key: "$(openssl rand -hex 16)"
+          EOF
+          (cd "$RUNNER_TEMP" && exec ./server) > "$RUNNER_TEMP/server.log" 2>&1 &
+          (cd frontend && exec npm run dev -- --strictPort) > "$RUNNER_TEMP/vite.log" 2>&1 &
+          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused http://localhost:5230/healthz
+          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused -H "Accept: text/html" http://localhost:5173/chat >/dev/null
+      - run: make verify-integration
+      - if: failure()
+        run: tail -n 60 "$RUNNER_TEMP/server.log" "$RUNNER_TEMP/vite.log"
+
+  clinical:
+    needs: [backend, frontend, integration]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: clinical
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+          cache: false
+      - run: make verify-clinical
+        env:
+          HEALTH_EDU_RAG_LLM_API_KEY: ${{ secrets.HEALTH_EDU_RAG_LLM_API_KEY }}
+          HEALTH_EDU_RAG_LLM_BASE_URL: ${{ vars.HEALTH_EDU_RAG_LLM_BASE_URL }}
+          HEALTH_EDU_RAG_LLM_CHAT_MODEL: ${{ vars.HEALTH_EDU_RAG_LLM_CHAT_MODEL }}

@@ -114,10 +114,10 @@ func TestDeptVisibility_SpecificDeptID(t *testing.T) {
 func TestAssertDeptOnline(t *testing.T) {
 	deptID := int64(3)
 
-	t.Run("未限定科室_放行", func(t *testing.T) {
+	t.Run("未限定科室_拦截", func(t *testing.T) {
 		s := &ChatSendService{dept: &mockDeptResolver{}}
-		if err := s.assertDeptOnline(context.Background(), nil); err != nil {
-			t.Fatalf("DeptID=nil 不应被拦截，实际: %v", err)
+		if err := s.assertDeptOnline(context.Background(), nil); err == nil {
+			t.Fatalf("DeptID=nil 应被拦截，实际: %v", err)
 		}
 	})
 

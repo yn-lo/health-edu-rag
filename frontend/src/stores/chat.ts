@@ -7,11 +7,19 @@ import type { Conversation, ConversationUpdateRequest, Message } from '@/shared/
 // 消息拉取端点，故在 sessionStorage 按 conversation_id 本地缓存消息做刷新回显。
 // 用 sessionStorage 而非 localStorage：匿名问诊属健康敏感数据，关闭标签页即清除，
 // 不再明文落盘；TTL 与后端 Redis 保持一致的 12h，过期自动清理。
-const ANON_MSGS_PREFIX = 'hn_anon_msgs:'
+const ANON_MSGS_PREFIX = 'hn_anon_msgs_v2:'
 const ANON_MSG_TTL = 12 * 60 * 60 * 1000
 
 function anonKey(conversationId: string): string {
   return ANON_MSGS_PREFIX + conversationId
+}
+
+// 匿名会话没有服务端历史核验接口，只保留问题和提示。旧缓存留在原命名空间，按标签页生命周期失效。
+function anonymousHistory(list: Message[]): Message[] {
+  return list.map(m => m.role === 'user' ? m : {
+    ...m, content: '匿名历史回答无法重新核验，请重新提问或咨询医护人员。',
+    result_code: 'REJECTED', references: [],
+  })
 }
 
 /** 读取匿名会话近期本地消息（超 12h 视为过期并清理） */
@@ -25,7 +33,7 @@ export function loadAnonMessages(conversationId: string): Message[] {
       sessionStorage.removeItem(anonKey(conversationId))
       return []
     }
-    return data.list
+    return anonymousHistory(data.list)
   } catch {
     return []
   }
@@ -50,7 +58,7 @@ interface AnonSessionMeta {
 }
 
 /** 匿名会话索引存储 key */
-const ANON_SESSIONS_KEY = 'hn_anon_sessions'
+const ANON_SESSIONS_KEY = 'hn_anon_sessions_v2'
 /** 匿名会话索引最多保留条数 */
 const ANON_SESSIONS_MAX = 20
 
@@ -93,7 +101,8 @@ export function removeAnonSession(conversationId: string): void {
 /** 保存匿名会话快照：消息缓存 + 历史索引（标题取首条用户消息，活跃时间取最后一条） */
 export function saveAnonSessionSnapshot(conversationId: string, list: Message[]): void {
   if (!conversationId) return
-  saveAnonMessages(conversationId, list)
+  if (list.some(m => m.result_code === 'CRISIS')) return
+  saveAnonMessages(conversationId, anonymousHistory(list))
   const firstUser = list.find((m) => m.role === 'user')
   const last = list[list.length - 1]
   upsertAnonSession({

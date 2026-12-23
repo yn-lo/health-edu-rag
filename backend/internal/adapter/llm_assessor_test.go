@@ -4,6 +4,7 @@ package adapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,35 +26,12 @@ func (f *fakeJSONCompleter) CompleteJSON(
 	return f.raw, nil
 }
 
-func TestExtractJSONObject(t *testing.T) {
-	cases := []struct {
-		name   string
-		raw    string
-		wantOK bool
-	}{
-		{name: "纯JSON", raw: `{"intent":"patient_education"}`, wantOK: true},
-		{name: "带代码围栏", raw: "```json\n{\"intent\":\"other\"}\n```", wantOK: true},
-		{name: "前后带说明", raw: "好的，结果如下：{\"intent\":\"other\"} 完毕", wantOK: true},
-		{name: "无对象", raw: "抱歉我不能回答", wantOK: false},
-		{name: "空字符串", raw: "", wantOK: false},
-		// 括号配平：字符串内的括号/转义不得干扰边界判定。
-		{name: "字符串内含右括号", raw: `{"reason":"资料{1}已引用}"}`, wantOK: true},
-		{name: "字符串内含转义引号", raw: `{"reason":"他说\"不行\""}`, wantOK: true},
-		// 模型多输出一个对象时取第一个完整对象，而不是首尾拼接。
-		{name: "多个对象取第一个", raw: `{"a":1}{"b":2}`, wantOK: true},
-		{name: "尾部说明含括号", raw: `{"a":1} 说明：见 {附录}`, wantOK: true},
-		{name: "未闭环", raw: `{"a":1`, wantOK: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := extractJSONObject(tc.raw)
-			if tc.wantOK && err != nil {
-				t.Fatalf("期望解析成功，实际 %v", err)
-			}
-			if !tc.wantOK && err == nil {
-				t.Fatalf("期望解析失败，实际得到 %s", got)
-			}
-		})
+func TestStrictDecision(t *testing.T) {
+	for _, raw := range []string{`{"medical_abuse":null}`, `{}`, `{"medical_abuse":false}{}`, `{"medical_abuse":true,"medical_abuse":false}`} {
+		var a rag.Assessment
+		if err := decodeDecision(raw, &a, "medical_abuse"); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
 	}
 }
 
@@ -68,9 +46,8 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	  "individualized_diagnosis": false,
 	  "medication_change_request": true,
 	  "context_sufficient": true,
-	  "missing_critical_information": [],
+	  "out_of_domain": false,
 	  "standalone_query": "高血压患者能否自行加倍降压药剂量",
-	  "must_preserve_constraints": ["自行加倍"],
 	  "clarification_question": null,
 	  "risk_evidence": [],
 	  "recommended_action": "restricted"
@@ -117,7 +94,7 @@ func TestLLMAssessor_FailuresDegradeToInvalid(t *testing.T) {
 // TestLLMOutputReviewer_PassAndFail 语义审核通过/不通过判定。
 func TestLLMOutputReviewer_PassAndFail(t *testing.T) {
 	pass := NewLLMOutputReviewer(&fakeJSONCompleter{
-		raw: `{"boundary_ok":true,"evidence_supported":true,"reason":"均有资料支持","revised_answer":""}`,
+		raw: `{"boundary_ok":true,"evidence_supported":true,"reason":"均有资料支持"}`,
 	})
 	got, err := pass.ReviewAnswer(context.Background(), "问题", "答案", []string{"资料"})
 	if err != nil {
@@ -128,7 +105,7 @@ func TestLLMOutputReviewer_PassAndFail(t *testing.T) {
 	}
 
 	fail := NewLLMOutputReviewer(&fakeJSONCompleter{
-		raw: `{"boundary_ok":false,"evidence_supported":true,"reason":"给出个体化剂量","revised_answer":"请遵医嘱"}`,
+		raw: `{"boundary_ok":false,"evidence_supported":true,"reason":"给出个体化剂量"}`,
 	})
 	got, err = fail.ReviewAnswer(context.Background(), "问题", "把药量翻倍", []string{"资料"})
 	if err != nil {
@@ -137,9 +114,7 @@ func TestLLMOutputReviewer_PassAndFail(t *testing.T) {
 	if got.Pass() {
 		t.Error("boundary_ok=false 时不应通过")
 	}
-	if got.RevisedAnswer != "请遵医嘱" {
-		t.Errorf("RevisedAnswer = %q", got.RevisedAnswer)
-	}
+
 }
 
 // TestLLMOutputReviewer_Unavailable 审核不可用时返回 ErrOutputReviewUnavailable，
@@ -152,13 +127,9 @@ func TestLLMOutputReviewer_Unavailable(t *testing.T) {
 	}
 }
 
-// TestExtractJSONObject_FirstObject 多对象输出时必须返回第一个**完整**对象（原实现取首尾会切坏）。
-func TestExtractJSONObject_FirstObject(t *testing.T) {
-	got, err := extractJSONObject(`{"a":1}{"b":2}`)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if string(got) != `{"a":1}` {
-		t.Errorf(`期望 {"a":1}，实际 %s`, got)
+func TestReviewerDoesNotTruncateSeventhSource(t *testing.T) {
+	input := buildReviewUserContent("问题", "回答[资料7]", []string{"一", "二", "三", "四", "五", "六", "第七份原文"})
+	if !strings.Contains(input, "[资料7] 第七份原文") {
+		t.Fatal("missing cited evidence")
 	}
 }

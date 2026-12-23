@@ -92,16 +92,13 @@ func TestApplyUpdateFields_DraftEditBumpsVersion(t *testing.T) {
 	}
 }
 
-// TestApplyUpdateFields_MetadataOnly_NoReReviewGuard 仅元数据变更（无内容变更）不得触发
-// 状态回退——否则标题/封面的编辑也会把文章打回待审核。
-func TestApplyUpdateFields_MetadataOnly_NoReReviewGuard(t *testing.T) {
-	title := "new title"
+func TestMetadataSaveOnlyResubmitsLegacySnapshots(t *testing.T) {
+	source := "source"
 	b := &updateBuilder{}
-	b.applyUpdateFields(UpdateFields{Title: &title, IncrementVersion: true})
+	b.applyUpdateFields(UpdateFields{Source: &source, IncrementVersion: true})
 	got := strings.Join(b.sets, ", ")
-
-	if strings.Contains(got, "status = CASE") {
-		t.Errorf("元数据变更不应回退状态：\n%s", got)
+	if !strings.Contains(got, "status = 'published' AND published_applicable_population IS NULL THEN 'pending'") {
+		t.Fatalf("旧版文章重新保存时须送审: %s", got)
 	}
 	if !strings.Contains(got, "version = version + 1") {
 		t.Errorf("已发布文章元数据变更应递增版本：\n%s", got)
@@ -145,7 +142,7 @@ func TestPublishSnapshotSets_CoversPatientVisibleFields(t *testing.T) {
 		"published_version = version",
 		"published_title = title",
 		"published_summary = summary",
-		"published_content_risk = content_risk",
+		"published_content_risk = content_risk", "published_applicable_population = applicable_population",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("发布快照缺少 %q（患者可见/安全字段未纳入审核版本）：\n%s", want, joined)

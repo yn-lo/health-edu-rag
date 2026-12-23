@@ -1153,3 +1153,11 @@ func TestArticleService_Create_ProvidedSummary_NormalizesHTMLEntities(t *testing
 		t.Errorf("期望 summary 写入前被反转义为 %q，实际 %q", want, repo.created.Summary)
 	}
 }
+
+func TestPopulationChangeRequiresReview(t *testing.T) {
+	population := "成人"
+	fields := prepareUpdateFields(&entity.Article{Status: constants.ArticleStatusPublished}, UpdateInput{ApplicablePopulation: &population})
+	if !fields.ReReviewOnContentChange {
+		t.Fatal("population edit bypassed review")
+	}
+}

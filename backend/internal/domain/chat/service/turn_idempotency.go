@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"health-edu-rag/internal/domain/chat/entity"
 	"health-edu-rag/internal/shared/constants"
 	apperrors "health-edu-rag/internal/shared/errors"
 )
@@ -107,20 +108,27 @@ func (s *ChatSendService) replayTurn(ctx context.Context, in StreamInput, out SS
 	if err != nil {
 		return false, fmt.Errorf("load turn: %w", err)
 	}
-	if turn == nil || turn.Assistant == nil || turn.Assistant.ResultCode == "" {
-		return true, apperrors.Conflict("CHAT_TURN_IN_PROGRESS", "会话正在生成中，请稍后重试")
+	if err := validateReplay(turn, in, ref.SID); err != nil {
+		return true, err
 	}
+	safe, err := patientMessages(ctx, s.knowledge, sess.DeptID, []*entity.Message{turn.Assistant})
+	if err != nil {
+		return true, err
+	}
+	turn.Assistant = safe[0]
 	slog.InfoContext(ctx, "chat: replayed completed turn", "turn_id", ref.TurnID.String())
 	if err := out.Write(EventConversation, map[string]string{"conversation_id": sess.ID()}); err != nil {
 		return false, err
 	}
-	if err := out.Write(EventToken, turn.Assistant.Content); err != nil {
+	if turn.Assistant.ResultCode == constants.ResultCrisis {
+		if err := out.Write(EventCrisis, map[string]any{"answer": turn.Assistant.Content}); err != nil {
+			return true, err
+		}
+	} else if err := out.Write(EventAnswer, answerPayload{Mode: answerModeReplace,
+		Text: turn.Assistant.Content}); err != nil {
 		return false, err
 	}
-	st := &ragStreamState{turnID: ref.TurnID, aiMsgID: turn.Assistant.ID}
-	if turn.User != nil {
-		st.userMsgID = turn.User.ID
-	}
+	st := &ragStreamState{turnID: ref.TurnID, aiMsgID: turn.Assistant.ID, userMsgID: turn.User.ID}
 	if err := writeTurnResult(
 		out, st, turn.Assistant.ResultCode, turn.Assistant.RejectReason, turn.Assistant.ReferencedChunks,
 	); err != nil {
@@ -176,7 +184,12 @@ func (s *ChatSendService) clearTurnRegistrationDetached(in StreamInput) {
 // sessionByID 按会话标识重建 Session（幂等重放用）：认证=加载自己的会话；匿名=设备命名空间下的会话。
 func (s *ChatSendService) sessionByID(ctx context.Context, in StreamInput, sid string) (*Session, error) {
 	if in.Identity.Anon() {
-		return &Session{SID: sid, DeptID: nil, store: newMemSessionStore(s.ring, in.Identity.DeviceID, sid)}, nil
+		dept, err := s.loadAnonDept(ctx, in.Identity.DeviceID, sid, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &Session{SID: sid, DeptID: dept, store: newMemSessionStore(s.ring,
+			in.Identity.DeviceID, sid)}, nil
 	}
 	convID, err := uuid.Parse(sid)
 	if err != nil {
@@ -222,6 +235,17 @@ func validateStreamInput(in StreamInput) error {
 	}
 	if utf8.RuneCountInString(in.Message) > constants.MaxMessageLength {
 		return apperrors.Validation("CHAT_MESSAGE_TOO_LONG", "消息长度超过 2000 字符")
+	}
+	return nil
+}
+
+func validateReplay(turn *TurnMessages, in StreamInput, sid string) error {
+	if turn == nil || turn.Assistant == nil || turn.Assistant.ResultCode == "" {
+		return apperrors.Conflict("CHAT_TURN_IN_PROGRESS", "会话正在生成中，请稍后重试")
+	}
+	if turn.User == nil || turn.User.Content != in.Message ||
+		(in.ConversationID != nil && in.ConversationID.String() != sid) {
+		return apperrors.Conflict("CHAT_TURN_MISMATCH", "会话或问题与原请求不一致，请重新提问")
 	}
 	return nil
 }

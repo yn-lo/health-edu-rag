@@ -51,14 +51,12 @@ func (s *ChatSendService) buildSession(ctx context.Context, in StreamInput) (*Se
 		return nil, err
 	}
 	effDeptID := deptIDPtr(in.SelectedDeptID, conv)
-	// 未指定/显式"全部科室"（nil）→ 落到默认责任科室，保证统一理解与审查始终有科室语境
-	// （chat.default_dept_id / 首个公共科室），避免对常规宣教问题机械追问。
-	if effDeptID == nil {
-		if d, derr := s.dept.ResolveDefault(ctx); derr != nil {
-			slog.WarnContext(ctx, "chat: resolve default dept failed, fall back to all depts", "err", derr)
-		} else if d.ID > 0 {
-			effDeptID = &d.ID
+	if effDeptID == nil && in.ConversationID == nil {
+		d, err := s.dept.ResolveDefault(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("resolve default department: %w", err)
 		}
+		effDeptID = &d.ID
 	}
 	if err := s.assertDeptOnline(ctx, effDeptID); err != nil {
 		return nil, err
@@ -77,10 +75,9 @@ func (s *ChatSendService) buildSession(ctx context.Context, in StreamInput) (*Se
 // assertDeptOnline 复核检索科室仍在线：科室禁用 = 该科室整体知识库下线，
 // 已锁定（或默认）到该科室的会话不得继续静默作答——医疗场景宁可明确失败，
 // 也不在已下线的知识域里生成答案。科室不存在（已删除）同样视为不可用。
-// nil 表示不限定科室（全部科室检索），由检索层按启用状态过滤，无需校验。
 func (s *ChatSendService) assertDeptOnline(ctx context.Context, deptID *int64) error {
-	if deptID == nil {
-		return nil
+	if deptID == nil || *deptID <= 0 {
+		return apperrors.Conflict("CHAT_DEPT_INACTIVE", "无法确认原科室，请重新选择科室并新建咨询")
 	}
 	d, err := s.dept.ResolveByID(ctx, *deptID)
 	if err != nil {
@@ -107,55 +104,36 @@ func (s *ChatSendService) deptNameByID(ctx context.Context, deptID *int64) strin
 	return d.Name
 }
 
-// resolveAnonDept 解析匿名会话的检索科室范围（REQ-CHAT-019）：
-//   - 首轮携带 selected_dept_id（>0）：校验其属于公共启用科室，通过后锁定并持久化，
-//     续聊（仅带 conversation_id）复用锁定值，避免匿名用户绕过科室选择或携带任意 id；
-//   - selected_dept_id 为 0/nil：不限科室（返回 nil），并清除续聊会话上的锁定值。
-//
-// 原实现直接 DeptID: nil 忽略用户选择，且不校验 id 是否存在（P2）。
-func (s *ChatSendService) resolveAnonDept(
-	ctx context.Context, in StreamInput, sid string,
-) (*int64, error) {
+// 续聊必须恢复原科室并复核访问权限，不可使用新选择或默认值重建语境。
+func (s *ChatSendService) resolveAnonDept(ctx context.Context, in StreamInput, sid string) (*int64, error) {
+	selected := in.SelectedDeptID
 	if in.ConversationID != nil {
-		// 续聊：以首轮锁定的科室为准；仅在明确携带新选择时更新锁定。
-		if in.SelectedDeptID == nil {
-			if id := s.loadAnonDept(ctx, in.Identity.DeviceID, sid); id != nil {
-				return id, nil
-			}
-			// 旧会话无锁定记录 → 落到默认责任科室并补写锁定。
-			return s.storeDefaultAnonDept(ctx, in, sid)
+		locked, err := s.loadAnonDept(ctx, in.Identity.DeviceID, sid, selected)
+		if err != nil {
+			return nil, err
+		}
+		selected = locked
+	}
+	dept, err := s.dept.ResolveForAnonymous(ctx, selected)
+	if err != nil {
+		return nil, err
+	}
+	if dept.ID <= 0 && in.ConversationID == nil {
+		dept, err = s.dept.ResolveDefault(ctx)
+		if err != nil {
+			return nil, err
 		}
 	}
-	dept, err := s.dept.ResolveForAnonymous(ctx, in.SelectedDeptID)
-	if err != nil {
-		return nil, err
+	if dept.ID <= 0 || (selected != nil && *selected > 0 && *selected != dept.ID) {
+		return nil, apperrors.Conflict("CHAT_DEPT_INACTIVE", "无法确认科室，请重新选择科室")
 	}
-	if dept.ID <= 0 {
-		// 显式"全部科室"（0/nil）→ 落到默认责任科室。chat 前端已取消"全部科室"，
-		// 此处为旧客户端/历史请求兜底，保证不会以"无科室语境"进入审查。
-		return s.storeDefaultAnonDept(ctx, in, sid)
+	if s.turns != nil && in.ConversationID == nil {
+		if err := s.turns.Put(ctx, anonDeptKey(in.Identity.DeviceID, sid), strconv.FormatInt(dept.ID,
+			10), anonymousContextTTL); err != nil {
+			return nil, fmt.Errorf("lock anonymous department: %w", err)
+		}
 	}
-	id := dept.ID
-	s.storeAnonDept(ctx, in.Identity.DeviceID, sid, &id)
-	return &id, nil
-}
-
-// storeDefaultAnonDept 把匿名会话锁到默认责任科室（chat.default_dept_id / 首个公共启用科室）。
-// 无可用科室时清除锁定并返回 nil（保持"不限科室"的旧降级）。
-func (s *ChatSendService) storeDefaultAnonDept(
-	ctx context.Context, in StreamInput, sid string,
-) (*int64, error) {
-	d, err := s.dept.ResolveDefault(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if d.ID <= 0 {
-		s.storeAnonDept(ctx, in.Identity.DeviceID, sid, nil)
-		return nil, nil
-	}
-	id := d.ID
-	s.storeAnonDept(ctx, in.Identity.DeviceID, sid, &id)
-	return &id, nil
+	return &dept.ID, nil
 }
 
 // anonDeptKey 匿名会话锁定科室的 Redis key（与消息环同命名空间，TTL 一致）。
@@ -163,37 +141,26 @@ func anonDeptKey(deviceID, sid string) string {
 	return "chat_anon_dept:" + deviceID + ":" + sid
 }
 
-// loadAnonDept 读取匿名会话锁定的科室；无记录或能力不可用时返回 nil（不限科室）。
-func (s *ChatSendService) loadAnonDept(ctx context.Context, deviceID, sid string) *int64 {
+func (s *ChatSendService) loadAnonDept(ctx context.Context, deviceID, sid string, selected *int64) (*int64, error) {
+	expired := apperrors.Conflict("CHAT_SESSION_EXPIRED", "咨询上下文已失效，请新建咨询并补充完整问题")
 	if s.turns == nil {
-		return nil
+		return nil, expired
 	}
 	raw, ok, err := s.turns.Lookup(ctx, anonDeptKey(deviceID, sid))
-	if err != nil || !ok {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("load anonymous department: %w", err)
 	}
-	id, perr := strconv.ParseInt(raw, 10, 64)
-	if perr != nil || id <= 0 {
-		return nil
+	if !ok {
+		return nil, expired
 	}
-	return &id
-}
-
-// storeAnonDept 持久化/清除匿名会话锁定科室（尽力而为，失败仅告警不阻断问答）。
-func (s *ChatSendService) storeAnonDept(ctx context.Context, deviceID, sid string, deptID *int64) {
-	if s.turns == nil {
-		return
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return nil, expired
 	}
-	if deptID == nil {
-		if err := s.turns.Delete(ctx, anonDeptKey(deviceID, sid)); err != nil {
-			slog.WarnContext(ctx, "chat: clear anon dept failed", "err", err)
-		}
-		return
+	if selected != nil && *selected != id {
+		return nil, apperrors.Conflict("CHAT_DEPT_LOCKED", "会话中禁止切换知识库")
 	}
-	val := strconv.FormatInt(*deptID, 10)
-	if err := s.turns.Put(ctx, anonDeptKey(deviceID, sid), val, anonymousContextTTL); err != nil {
-		slog.WarnContext(ctx, "chat: persist anon dept failed", "err", err)
-	}
+	return &id, nil
 }
 
 // anonSessionID 解析匿名会话标识：请求携带 conversation_id 表示续聊该会话，否则分配全新会话。
@@ -218,18 +185,6 @@ func (s *ChatSendService) resolveDeptAndConversation(
 		return rag.Department{}, nil, err
 	}
 	return dept, conv, nil
-}
-
-// writeEmergencyNotice 紧急症状预提醒：命中时以独立提示事件下发（REQ-CHAT-010）。
-// 独立提示不进入答案正文——正文即持久化内容，混入提示会导致刷新后展示不一致。
-func (s *ChatSendService) writeEmergencyNotice(ctx context.Context, in StreamInput, out SSEWriter) error {
-	if hits := s.safetyIn.EmergencyCheck(ctx, in.Message); len(hits) > 0 {
-		return out.Write(EventNotice, noticePayload{
-			Kind: NoticeEmergency,
-			Text: s.safetyIn.EmergencyMessage(),
-		})
-	}
-	return nil
 }
 
 // PurgeAnonSession 清除匿名会话的服务端瞬态上下文（匿名"删除对话"入口）。
@@ -303,13 +258,17 @@ func (s *ChatSendService) loadOrPrepareConversation(
 // 持久化失败不阻断 SSE——无论成败都推送 crisis 热线，确保患者收到救命信息（REQ-CHAT-008 / R7-1）。
 // 结果码 CRISIS 经 result 事件回传，前端据此渲染（不再混入提示事件）。
 func (s *ChatSendService) handleCrisis(
-	ctx context.Context, in StreamInput, sess *Session, c *rag.Crisis, out SSEWriter, st *ragStreamState,
+	ctx context.Context, in StreamInput, sess *Session, c *rag.Crisis, out SSEWriter,
+	st *ragStreamState, emergency bool,
 ) error {
-	hotline := s.safetyIn.CrisisResponse()
-	// 匿名会话不记录危机、不通知医护：必须明确告知患者服务边界，
-	// 避免患者误以为"医护已收到并正在处理"而放弃自救（P1）。
-	if in.Identity.Anon() {
-		hotline += "\n\n" + rag.AnonymousCrisisNote()
+	hotline := s.crisisGuidance(in, emergency)
+	writeErr := out.Write(EventCrisis, map[string]any{"answer": hotline})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ragCleanupTimeout)
+	defer cancel()
+	if in.Identity.Anon() && s.turns != nil {
+		if err := s.turns.Delete(ctx, anonDeptKey(in.Identity.DeviceID, sess.ID())); err != nil {
+			slog.ErrorContext(ctx, "end anonymous crisis session", "err", err)
+		}
 	}
 	// DB store 内部含一次性重试并记录告警；匿名 store 为空操作。不阻断热线下发。
 	// DeptID 必须随危机轮写入：首轮危机（尚未选择科室）也要锁定到当前责任科室，
@@ -331,9 +290,8 @@ func (s *ChatSendService) handleCrisis(
 		st.finalized = true
 	}
 
-	// 无论事务是否成功，都推送 crisis 热线（心理援助话术，已含热线号码）。
-	if err := out.Write(EventCrisis, map[string]any{"answer": hotline}); err != nil {
-		return err
+	if writeErr != nil {
+		return writeErr
 	}
 	if err := writeTurnResult(out, st, constants.ResultCrisis, "", nil); err != nil {
 		return err
@@ -344,4 +302,15 @@ func (s *ChatSendService) handleCrisis(
 	}
 	slog.InfoContext(ctx, "chat: request completed", "result_code", constants.ResultCrisis)
 	return nil
+}
+
+func (s *ChatSendService) crisisGuidance(in StreamInput, emergency bool) string {
+	guidance := s.safetyIn.CrisisResponse()
+	if emergency {
+		guidance = rag.EmergencyGuidance() + "\n\n" + guidance
+	}
+	if in.Identity.Anon() {
+		guidance += "\n\n" + rag.AnonymousCrisisNote()
+	}
+	return guidance
 }

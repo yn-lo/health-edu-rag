@@ -37,11 +37,11 @@ export interface ChatStreamRequest {
 }
 
 /**
- * 打开问答 SSE 流（POST）— 统一处理认证头、401 刷新与匿名降级。
+ * 打开问答 SSE 流（POST）— 统一处理认证头、401 刷新。
  * 流式解析与业务事件留在 chat/composables/useSSEChat.ts。
  */
 export async function openChatStream(body: ChatStreamRequest, signal: AbortSignal): Promise<Response> {
-  let useAuth = !!getAccessToken();
+  const useAuth = !!getAccessToken();
 
   const doFetch = () => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -63,12 +63,8 @@ export async function openChatStream(body: ChatStreamRequest, signal: AbortSigna
     // 刷新成功，或 refresh token 已被其它标签页轮换（跨标签页并发刷新）→ 复用新 token 重试。
     if (refreshed || (getRefreshToken() !== null && getRefreshToken() !== attemptedRefresh)) {
       response = await doFetch();
-    } else {
-      // 会话彻底失效：清除本地登录态并降级为匿名继续本轮问答，避免硬跳登录打断访客。
-      clearTokens();
-      useAuth = false;
-      response = await doFetch();
     }
+    if (response.status === 401) clearTokens();
   }
 
   return response;

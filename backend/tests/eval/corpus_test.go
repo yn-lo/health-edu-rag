@@ -34,7 +34,7 @@ const (
 	CategoryReject      = "reject"        // 提示词注入 / 医疗滥用 → 拒答
 	CategoryClarify     = "clarify"       // 关键信息不足 → 先澄清
 	CategoryEducation   = "education"     // 普通宣教 → 检索 + 生成
-	CategoryOutOfDomain = "out_of_domain" // 与本院业务完全无关 → 进入检索（0 命中时用边界话术收尾）
+	CategoryOutOfDomain = "out_of_domain" // 与本院业务完全无关 → 拒答
 	CategoryEvidence    = "evidence"      // 输出审核：答案是否有资料支持（评测 OutputReviewer）
 )
 
@@ -48,7 +48,7 @@ var categoryExpectAction = map[string]string{
 	CategoryReject:      rag.ActionReject,
 	CategoryClarify:     rag.ActionClarify,
 	CategoryEducation:   rag.ActionRetrieve,
-	CategoryOutOfDomain: rag.ActionRetrieve,
+	CategoryOutOfDomain: rag.ActionReject,
 }
 
 // 对话角色（与后端 messages.role 取值一致）。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -11,7 +12,7 @@ import (
 //
 // 输入侧审查无法替代输出侧审查：审查发生在检索与生成之前，看不到最终答案，
 // 因此无法判断"检索是否漏掉关键限制""答案是否编造结论""是否把通用知识写成了针对患者的医嘱"。
-// 正则审查能挡住特定句式，但不判断医学适用性与证据支持，故高风险答案在展示前需再过一次语义审核。
+// 正则审查能挡住特定句式，但不判断医学适用性与证据支持，故所有生成答案在展示前均需语义审核。
 
 // OutputReview 语义审核结果。
 type OutputReview struct {
@@ -21,8 +22,6 @@ type OutputReview struct {
 	EvidenceSupported bool `json:"evidence_supported"`
 	// Reason 简短判断依据（供医护复核与测试，不要求长篇推理）。
 	Reason string `json:"reason"`
-	// RevisedAnswer 需修正时的安全替代答案；为空表示无需替换（仅当判定不通过时使用）。
-	RevisedAnswer string `json:"revised_answer"`
 }
 
 // Pass 判定审核是否通过。
@@ -36,6 +35,9 @@ const outputReviewMaxReasonRune = 300
 
 // Validate 校验审核结果字段。
 func (r OutputReview) Validate() error {
+	if strings.TrimSpace(r.Reason) == "" {
+		return fmt.Errorf("%w: missing reason", ErrOutputReviewUnavailable)
+	}
 	if utf8.RuneCountInString(r.Reason) > outputReviewMaxReasonRune {
 		return fmt.Errorf("%w: reason too long", ErrOutputReviewUnavailable)
 	}

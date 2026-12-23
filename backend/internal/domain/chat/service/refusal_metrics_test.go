@@ -107,7 +107,7 @@ func TestStream_RejectReason_FixedReplyPaths(t *testing.T) {
 			input:      "那我该怎么做",
 			wantCode:   constants.ResultClarify,
 			wantReason: constants.RejectReasonClarify,
-			wantAnswer: rag.ClarificationPrompt() + "请问您想咨询哪家医院？",
+			wantAnswer: rag.ClarificationFallback(),
 		},
 	}
 
@@ -142,7 +142,7 @@ func TestStream_RejectReason_FixedReplyPaths(t *testing.T) {
 // TestStream_RejectReason_RAGPaths 校验检索/生成链路上的拒答原因：
 // 无知识、域外、检索故障、空流、语义审核不通过/不可用，以及正常回答为空原因。
 func TestStream_RejectReason_RAGPaths(t *testing.T) {
-	chunk := rag.Chunk{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}
+	chunk := rag.Chunk{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}
 	medAssessment := &mockAssessor{assessment: rag.Assessment{
 		Intent: rag.IntentPatientEducation, EmergencyRisk: rag.RiskNotDetected,
 		SelfHarmRisk: rag.RiskNotDetected, ContextSufficient: true,
@@ -193,9 +193,9 @@ func TestStream_RejectReason_RAGPaths(t *testing.T) {
 		{
 			name: "语义审核不通过", assessor: medAssessment,
 			knowledge: &mockKnowledgeSearcher{chunks: []rag.Chunk{chunk}},
-			streamer:  &mockStreamer{ready: true, tokens: []string{"请遵医嘱服用。"}},
+			streamer:  &mockStreamer{ready: true, tokens: []string{"请遵医嘱服用。[资料1]"}},
 			reviewer: &mockOutputReviewer{review: rag.OutputReview{
-				BoundaryOK: false, EvidenceSupported: true, RevisedAnswer: "",
+				BoundaryOK: false, EvidenceSupported: true,
 			}},
 			input: "降压药剂量怎么安排", wantCode: constants.ResultRejected,
 			wantReason: constants.RejectReasonReviewRejected,
@@ -203,15 +203,15 @@ func TestStream_RejectReason_RAGPaths(t *testing.T) {
 		{
 			name: "语义审核不可用", assessor: medAssessment,
 			knowledge: &mockKnowledgeSearcher{chunks: []rag.Chunk{chunk}},
-			streamer:  &mockStreamer{ready: true, tokens: []string{"请遵医嘱服用。"}},
+			streamer:  &mockStreamer{ready: true, tokens: []string{"请遵医嘱服用。[资料1]"}},
 			reviewer:  &mockOutputReviewer{err: errors.New("review timeout")},
 			input:     "降压药剂量怎么安排", wantCode: constants.ResultRejected,
 			wantReason: constants.RejectReasonReviewUnavailable,
 		},
 		{
-			name: "正常回答", assessor: &mockAssessor{},
+			name: "正常回答", reviewer: &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}, assessor: &mockAssessor{},
 			knowledge: &mockKnowledgeSearcher{chunks: []rag.Chunk{chunk}},
-			streamer:  &mockStreamer{ready: true, tokens: []string{"规律服药。"}},
+			streamer:  &mockStreamer{ready: true, tokens: []string{"规律服药。[资料1]"}},
 			input:     "高血压怎么控制", wantCode: constants.ResultAnswered,
 			wantReason: "", wantAnswered: true,
 		},
@@ -238,8 +238,8 @@ func TestStream_RejectReason_RAGPaths(t *testing.T) {
 				t.Errorf("落库 = (%q, %q), want (%q, %q)",
 					last.ResultCode, last.RejectReason, tc.wantCode, tc.wantReason)
 			}
-			if tc.wantAnswered && out.hasEvent(EventToken) != true {
-				t.Error("正常回答应有 token 事件")
+			if tc.wantAnswered && !out.hasEvent(EventAnswer) {
+				t.Error("正常回答应有 answer_replaced 事件")
 			}
 		})
 	}
@@ -294,7 +294,7 @@ func TestCleanupRAGStream_RejectReasonInterrupted(t *testing.T) {
 // 升级为急症固定话术，不进入检索生成；原有 notice 仍保留。
 func TestStream_RuleEmergencyEscalatesRetrieve(t *testing.T) {
 	knowledge := &mockKnowledgeSearcher{chunks: []rag.Chunk{
-		{ChunkID: "c1", ArticleID: "a1", Content: "胸痛护理", Score: 0.9, VecScore: 0.9},
+		{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "胸痛护理", Score: 0.9, VecScore: 0.9},
 	}}
 	streamer := &mockStreamer{ready: true, tokens: []string{"不应到达"}}
 	svc := newTestChatSendServiceWithAssessor(
@@ -335,7 +335,7 @@ func TestStream_RuleEmergency_AssessmentEmergency_NotHandledTwice(t *testing.T) 
 		StandaloneQuery: "胸痛怎么办",
 	}}
 	knowledge := &mockKnowledgeSearcher{chunks: []rag.Chunk{
-		{ChunkID: "c1", ArticleID: "a1", Content: "胸痛护理", Score: 0.9, VecScore: 0.9},
+		{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "胸痛护理", Score: 0.9, VecScore: 0.9},
 	}}
 	msg := &mockMessagePort{}
 	svc := newTestChatSendServiceWithAssessor(
@@ -361,38 +361,5 @@ func TestStream_RuleEmergency_AssessmentEmergency_NotHandledTwice(t *testing.T) 
 	}
 	if knowledge.lastQuery != "" {
 		t.Errorf("急症流程不应检索，实际 query=%q", knowledge.lastQuery)
-	}
-}
-
-// TestRequiresFullReview_HistoryLimitedToRecentTwoTurns 更早的 3 条历史含用药、
-// 但最近 2 轮（4 条消息）无用药、当前轮也无用药：不再触发 deferred。
-func TestRequiresFullReview_HistoryLimitedToRecentTwoTurns(t *testing.T) {
-	history := []*entity.Message{
-		{Role: constants.MessageRoleUser, Content: "这个药剂量怎么调"},
-		{Role: constants.MessageRoleAssistant, Content: "请遵医嘱，不要自行调整剂量。"},
-		{Role: constants.MessageRoleUser, Content: "可以加量吗"},
-		{Role: constants.MessageRoleAssistant, Content: "请咨询医生"},
-		{Role: constants.MessageRoleUser, Content: "平时怎么锻炼"},
-		{Role: constants.MessageRoleAssistant, Content: "适量运动即可"},
-		{Role: constants.MessageRoleUser, Content: "饮食注意什么"},
-	}
-	assessment := rag.Assessment{Intent: rag.IntentPatientEducation, StandaloneQuery: "饮食注意事项"}
-	if requiresFullReview(assessment, "饮食要注意什么？", history, nil) {
-		t.Error("最近 2 轮无用药时不应再因更早历史强制审核")
-	}
-}
-
-// TestRequiresFullReview_MedicationWithinRecentTwoTurns 最近 2 轮（4 条消息）内
-// 出现用药意图时仍必须触发 deferred。
-func TestRequiresFullReview_MedicationWithinRecentTwoTurns(t *testing.T) {
-	history := []*entity.Message{
-		{Role: constants.MessageRoleUser, Content: "这个药剂量怎么调"},
-		{Role: constants.MessageRoleAssistant, Content: "请咨询医生"},
-		{Role: constants.MessageRoleUser, Content: "平时怎么锻炼"},
-		{Role: constants.MessageRoleAssistant, Content: "这个药可以加量吗"},
-	}
-	assessment := rag.Assessment{Intent: rag.IntentPatientEducation, StandaloneQuery: "那晚上呢"}
-	if !requiresFullReview(assessment, "那晚上呢？", history, nil) {
-		t.Error("最近 2 轮出现用药意图时必须要求审核")
 	}
 }

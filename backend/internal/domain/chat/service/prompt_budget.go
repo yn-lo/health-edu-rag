@@ -71,7 +71,7 @@ func generationBudget(systemPrompt, currentQuery string) int {
 
 // trimChunksForTokens 按 token 预算从尾部（相似度最低）丢弃检索切片。
 // 至少保留 1 条：切片是答案的唯一依据，全部丢掉会让模型无资料可依。
-// 单条切片超预算时仍保留该条，由 platform/llm 的硬上限（maxContextRunes）作最后防线。
+// 单条切片超预算时仍保留该条，超过模型输入硬上限时整轮拒答。
 func trimChunksForTokens(chunks []rag.Chunk, budget int) []rag.Chunk {
 	total := 0
 	for _, c := range chunks {
@@ -109,23 +109,16 @@ func chunkContents(chunks []rag.Chunk) []string {
 		if strings.TrimSpace(c.Content) == "" {
 			continue
 		}
-		out = append(out, c.Content)
+		body := c.Content
+		if c.ApplicablePopulation != "" {
+			body = "适用人群：" + c.ApplicablePopulation + "\n" + body
+		}
+		if title := strings.TrimSpace(c.ArticleTitle); title != "" {
+			body = "《" + title + "》\n" + body
+		}
+		out = append(out, body)
 	}
 	return out
-}
-
-// citedArticleCount 统计答案实际引用的文章数（按 article_id 去重；忽略越界/非法编号）。
-// 用于观测"引用合规率"：候选 chunks 与答案引用对不上时便于排查（如模型漏标）。
-func citedArticleCount(answer string, chunks []rag.Chunk) int {
-	seen := make(map[string]struct{})
-	for _, m := range citeMarkerRe.FindAllStringSubmatch(answer, -1) {
-		n, err := strconv.Atoi(m[1])
-		if err != nil || n < 1 || n > len(chunks) {
-			continue
-		}
-		seen[chunks[n-1].ArticleID] = struct{}{}
-	}
-	return len(seen)
 }
 
 // groupChunksByArticle 按 article_id 归并命中切片，使引用编号以"文章"为单位。
@@ -171,48 +164,38 @@ func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
 // 与文章标题，使模型可在答案中用 [资料N] 内联引用，且编号与审核侧证据、references 顺序、
 // 前端参考来源列表保持一致（可溯源）。过滤规则与 chunkContents 完全一致，保证两侧"第 N 条"指向同一资料。
 func chunkContentsForLLM(chunks []rag.Chunk) []string {
-	out := make([]string, 0, len(chunks))
-	idx := 0
-	for _, c := range chunks {
-		if strings.TrimSpace(c.Content) == "" {
-			continue
-		}
-		idx++
-		if title := strings.TrimSpace(c.ArticleTitle); title != "" {
-			out = append(out, fmt.Sprintf("[资料%d] 《%s》\n%s", idx, title, c.Content))
-			continue
-		}
-		out = append(out, fmt.Sprintf("[资料%d]\n%s", idx, c.Content))
+	docs := chunkContents(chunks)
+	for i, doc := range docs {
+		docs[i] = fmt.Sprintf("[资料%d]\n%s", i+1, doc)
 	}
-	return out
+	return docs
 }
 
-// citedChunks 返回答案实际引用到的候选文章（按 [资料N] 编号）。
-// references 落库/下发应只包含答案真正引用的证据，而不是全部检索候选：
-// 否则前端"参考来源"与正文不符、审计无法判断答案依据。
-// 答案完全未标注引用时退回全部候选（保留可追溯性，同时由调用方记录告警）。
-func citedChunks(answer string, chunks []rag.Chunk) []rag.Chunk {
-	if len(chunks) == 0 {
-		return chunks
+// 伪造或残缺编号使整篇失效。按首次引用顺序同时重排正文和来源。
+func normalizeCitations(answer string, chunks []rag.Chunk) (string, []entity.Reference) {
+	matches := citeMarkerRe.FindAllStringSubmatchIndex(answer, -1)
+	if len(matches) == 0 || len(matches) != strings.Count(answer, "[资料") {
+		return "", nil
 	}
-	used := make(map[int]struct{})
-	for _, m := range citeMarkerRe.FindAllStringSubmatch(answer, -1) {
-		n, err := strconv.Atoi(m[1])
+	var text strings.Builder
+	indexes := make(map[int]int)
+	var used []rag.Chunk
+	last := 0
+	for _, m := range matches {
+		n, err := strconv.Atoi(answer[m[2]:m[3]])
 		if err != nil || n < 1 || n > len(chunks) {
-			continue
+			return "", nil
 		}
-		used[n-1] = struct{}{}
-	}
-	if len(used) == 0 {
-		return chunks
-	}
-	out := make([]rag.Chunk, 0, len(used))
-	for i, c := range chunks {
-		if _, ok := used[i]; ok {
-			out = append(out, c)
+		if indexes[n] == 0 {
+			used = append(used, chunks[n-1])
+			indexes[n] = len(used)
 		}
+		text.WriteString(answer[last:m[0]])
+		fmt.Fprintf(&text, "[资料%d]", indexes[n])
+		last = m[1]
 	}
-	return out
+	text.WriteString(answer[last:])
+	return text.String(), toEntityRefs(used)
 }
 
 // toEntityRefs 将 rag.Chunk 转换为 entity.Reference（持久化到 messages.referenced_chunks）。
@@ -220,11 +203,12 @@ func toEntityRefs(chunks []rag.Chunk) []entity.Reference {
 	out := make([]entity.Reference, 0, len(chunks))
 	for _, c := range chunks {
 		out = append(out, entity.Reference{
-			ChunkID:      c.ChunkID,
-			ArticleID:    c.ArticleID,
-			ArticleTitle: c.ArticleTitle,
-			Content:      c.Content,
-			Score:        c.Score,
+			ChunkID:        c.ChunkID,
+			ArticleVersion: c.ArticleVersion,
+			ArticleID:      c.ArticleID,
+			ArticleTitle:   c.ArticleTitle,
+			Content:        c.Content,
+			Score:          c.Score,
 		})
 	}
 	return out

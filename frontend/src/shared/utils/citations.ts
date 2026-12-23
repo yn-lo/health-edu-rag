@@ -10,7 +10,7 @@ import type { Reference } from '@/shared/types/chat'
  */
 export function citedRefs(content: string, refs: Reference[] = []): Reference[] {
   const out: Reference[] = []
-  const seen = new Set<number>()
+  const seen = new Set<string>()
   // 正则字面量在每次调用时新建，避免带 g 标志的 lastIndex 状态跨调用残留。
   const re = /\[资料\s*(\d+)\]/g
   let m: RegExpExecArray | null

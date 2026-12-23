@@ -1,11 +1,26 @@
 /**
  * useSSEChat composable 单元测试
- * 覆盖：POST + JSON body、conversation 事件、safety_warning 双格式（裸字符串 / JSON mode）、
+ * 覆盖：POST + JSON body、conversation 事件、完整结果校验、
  *       SSE 流式解析（标准 event:/data: 帧）、HTTP 错误、AbortError、Authorization 头注入
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
+import { createApp } from 'vue'
 import { useSSEChat } from '@/chat/composables/useSSEChat'
 import { mockFetchRouter, jsonRes } from './helpers/mock-fetch'
+
+// 在真实组件生命周期内注册和执行流清理钩子。
+function mountChat(options: Parameters<typeof useSSEChat>[0], createChat = useSSEChat) {
+  let chat!: ReturnType<typeof useSSEChat>
+  const app = createApp({
+    setup() {
+      chat = createChat(options)
+      return () => null
+    },
+  })
+  app.mount(document.createElement('div'))
+  onTestFinished(() => app.unmount())
+  return chat
+}
 
 /** 构造 SSE 格式的 ReadableStream */
 function makeSSEStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -49,7 +64,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([])))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: '' })
+    const { sendQuestion } = mountChat({ conversationId: '' })
     await sendQuestion('头痛怎么办')
 
     expect(fetchSpy).toHaveBeenCalledTimes(1)
@@ -66,7 +81,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([])))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: '', selectedDeptId: 3 })
+    const { sendQuestion } = mountChat({ conversationId: '', selectedDeptId: 3 })
     await sendQuestion('头痛怎么办')
 
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
@@ -78,7 +93,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([])))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: 'conv-1', selectedDeptId: 0 })
+    const { sendQuestion } = mountChat({ conversationId: 'conv-1', selectedDeptId: 0 })
     await sendQuestion('继续')
 
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
@@ -91,7 +106,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([])))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
@@ -110,7 +125,7 @@ describe('useSSEChat', () => {
     )
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { conversationId, sendQuestion } = useSSEChat({ conversationId: '' })
+    const { conversationId, sendQuestion } = mountChat({ conversationId: '' })
     expect(conversationId.value).toBe('')
     await sendQuestion('hi')
 
@@ -133,7 +148,7 @@ describe('useSSEChat', () => {
     })
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: '' })
+    const { sendQuestion } = mountChat({ conversationId: '' })
     await sendQuestion('第一条')
     await sendQuestion('第二条')
 
@@ -144,187 +159,64 @@ describe('useSSEChat', () => {
 
   // ── stage 阶段进度 ────────────────────────────────────────────
 
-  it('stage 事件 → 更新阶段，且不进入答案正文', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: stage\ndata: {"stage":"understanding"}\n\n',
-        'event: stage\ndata: {"stage":"retrieving"}\n\n',
-        'event: token\ndata: 回答\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
+  const frame = (name: string, data: unknown) => 'event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'
+  const conversation = frame('conversation', { conversation_id: 'conv-1' })
+  const answer = frame('answer_replaced', { mode: 'replace', text: '周一开放。[资料1]' })
+  const reference = { article_id: '22', article_version: 3, article_title: '窗口', content: '周一开放' }
+  const turn = { turn_id: 't', user_message_id: 'u', assistant_message_id: 'a', result_code: 'ANSWERED', references: [reference] }
+  const result = frame('result', turn)
+  const done = 'event: done\ndata: [DONE]\n\n'
+  const ping = 'event: ping\ndata: now\n\n'
 
-    const { stage, currentContent, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(stage.value).toBe('retrieving')
-    expect(currentContent.value).toBe('回答')
+  it('心跳和进度独立，只有完整终态可展示并携带版本', async () => {
+    const sse = mountChat({ conversationId: '' })
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    globalThis.fetch = vi.fn().mockResolvedValue(makeOkResponse(new ReadableStream({ start(c) { stream = c } })))
+    const sending = sse.sendQuestion('模拟问题')
+    const encoder = new TextEncoder()
+    stream.enqueue(encoder.encode(conversation + frame('stage', { stage: 'reviewing' }) + ping + answer + result))
+    await vi.waitFor(() => expect(sse.stage.value).toBe('reviewing'))
+    expect(sse.currentContent.value).toBe('')
+    expect(sse.references.value).toEqual([])
+    expect(sse.result.value).toBeNull()
+    stream.enqueue(encoder.encode(done))
+    stream.close()
+    await sending
+    expect(sse.currentContent.value).toBe('周一开放。[资料1]')
+    expect(sse.result.value).toEqual(turn)
+    expect(sse.references.value).toEqual([reference])
+    expect(sse.error.value).toBeNull()
   })
 
-  it('新一轮发送重置 stage', async () => {
-    let call = 0
-    const fetchSpy = vi.fn().mockImplementation(() => {
-      call++
-      const frame = call === 1 ? 'event: stage\ndata: {"stage":"composing"}\n\n' : ''
-      return Promise.resolve(makeOkResponse(makeSSEStream([frame])))
-    })
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { stage, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('第一问')
-    expect(stage.value).toBe('composing')
-    await sendQuestion('第二问')
-    expect(stage.value).toBe('')
+  it.each([
+    ping, answer, answer + result, answer + done, answer + result + 'event: done\ndata: x\n\n',
+    answer + result + done.trim(), answer + 'event: result\ndata: {bad}\n\n' + done,
+    'event: token\ndata: 草稿\n\n' + answer + result + done,
+    answer + answer + result + done, answer + result + result + done,
+    frame('answer_replaced', { mode: 'append', text: '片段' }) + result + done,
+    answer + frame('result', { ...turn, references: [] }) + done,
+    answer + frame('result', { ...turn, references: [{ ...reference, article_version: 0 }] }) + done,
+    answer + frame('result', { ...turn, result_code: 'PARTIAL' }) + done,
+    frame('answer_replaced', { mode: 'replace', text: '周一开放。[资料2]' }) + result + done,
+  ])('断流或无效结果不发布正文 #%#', async (data) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([conversation, data])))
+    const sse = mountChat({ conversationId: '' })
+    await sse.sendQuestion('模拟问题')
+    expect(sse.currentContent.value).toBe('')
+    expect(sse.references.value).toEqual([])
+    expect(sse.result.value).toBeNull()
+    expect(sse.error.value).toBeTruthy()
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1)
   })
 
-  // ── answer_replaced（正文修正）/ notice（独立提示）/ result（权威结果） ──
-
-  // ── ping 心跳（P2：生成 + 审核期间保持连接存活） ──
-
-  it('ping 心跳事件 → 不改动正文与提示（仅刷新空闲计时）', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: ping\ndata: 2026-01-01T00:00:00Z\n\n',
-        'event: token\ndata: 回答\n\n',
-        'event: ping\ndata: 2026-01-01T00:00:15Z\n\n',
-        'event: done\ndata: [DONE]\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { currentContent, notices, error, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    // 心跳不得进入正文/提示，也不触发错误
-    expect(currentContent.value).toBe('回答')
-    expect(notices.value).toEqual([])
-    expect(error.value).toBeNull()
-  })
-
-  it('仅心跳无 done → 视为连接中断（心跳不替代 done）', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: ping\ndata: 2026-01-01T00:00:00Z\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { error, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    // 未收到 done 时仍判为连接中断（心跳只证明连接活跃，不表示本轮完成）
-    expect(error.value).toBe('连接中断，回答可能不完整')
-  })
-
-  it('notice 事件 → 独立提示，不进入答案正文', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: notice\ndata: {"kind":"emergency","text":"请立即就医"}\n\n',
-        'event: token\ndata: 回答内容\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { notices, currentContent, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(notices.value).toEqual([{ kind: 'emergency', text: '请立即就医' }])
-    // 关键：提示不混入正文（正文即持久化内容）
-    expect(currentContent.value).toBe('回答内容')
-  })
-
-  it('notice 事件支持关闭（dismissNotice）', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: notice\ndata: {"kind":"timeout","text":"响应超时"}\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { notices, dismissNotice, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-    expect(notices.value).toHaveLength(1)
-
-    dismissNotice(0)
-    expect(notices.value).toHaveLength(0)
-  })
-
-  it('answer_replaced replace → 覆盖 currentContent', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: token\ndata: 原始内容\n\n',
-        'event: answer_replaced\ndata: {"mode":"replace","text":"[内容已被安全审查替换]"}\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { currentContent, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(currentContent.value).toBe('[内容已被安全审查替换]')
-  })
-
-  it('answer_replaced append → 追加到 currentContent', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: token\ndata: 回答内容\n\n',
-        'event: answer_replaced\ndata: {"mode":"append","text":"\\n（以上仅供参考）"}\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { currentContent, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(currentContent.value).toBe('回答内容\n（以上仅供参考）')
-  })
-
-  it('result 事件 → 权威结果（真实消息 ID / 最终结果码 / 最终引用）', async () => {
-    const refs = [{ chunk_id: 'c1', article_id: 'a1', article_title: 't', content: 'x', score: 0.9 }]
-    const payload = {
-      turn_id: 'turn-1',
-      user_message_id: 'user-1',
-      assistant_message_id: 'ai-1',
-      result_code: 'INTERCEPTED',
-      references: refs,
-    }
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        `event: result\ndata: ${JSON.stringify(payload)}\n\n`,
-        'event: done\ndata: [DONE]\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { result, references, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(result.value).toEqual(payload)
-    expect(references.value).toEqual(refs)
-  })
-
-  it('result 的 references 为空时清空已渲染引用（生成失败回合不得残留引用卡片）', async () => {
-    const refs = [{ chunk_id: 'c1', article_id: 'a1', article_title: 't', content: 'x', score: 0.9 }]
-    const payload = {
-      turn_id: 'turn-1',
-      user_message_id: 'user-1',
-      assistant_message_id: 'ai-1',
-      result_code: 'REJECTED',
-      references: [] as typeof refs,
-    }
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        `event: references\ndata: ${JSON.stringify(refs)}\n\n`,
-        `event: result\ndata: ${JSON.stringify(payload)}\n\n`,
-        'event: done\ndata: [DONE]\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { references, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(references.value).toEqual([])
+  it('独立急症提示在断流后仍可见，可手动关闭', async () => {
+    const notice = { kind: 'emergency', text: '模拟提示' }
+    globalThis.fetch = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([conversation, frame('notice', notice)])))
+    const sse = mountChat({ conversationId: '' })
+    await sse.sendQuestion('模拟问题')
+    expect(sse.notices.value).toEqual([notice])
+    sse.dismissNotice(0)
+    expect(sse.notices.value).toEqual([])
   })
 
   it('同一发送的自动重试复用同一 request_id（服务端据此幂等回放）', async () => {
@@ -336,7 +228,7 @@ describe('useSSEChat', () => {
     })
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(fetchSpy).toHaveBeenCalledTimes(2)
@@ -348,39 +240,6 @@ describe('useSSEChat', () => {
 
   // ── 原有事件解析 ──────────────────────────────────────────────
 
-  it('成功流式解析多个 token 事件，内容累加到 currentContent', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        'event: token\ndata: Hello\n\n',
-        'event: token\ndata:  world\n\n',
-        'event: done\ndata: [DONE]\n\n',
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { currentContent, isStreaming, error, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(currentContent.value).toBe('Hello world')
-    expect(isStreaming.value).toBe(false)
-    expect(error.value).toBeNull()
-  })
-
-  it('解析 references 事件（JSON 数组）', async () => {
-    const refs = [{ chunk_id: 'c1', article_id: 'a1', article_title: 't', content: 'x', score: 0.9 }]
-    const fetchSpy = vi.fn().mockResolvedValue(
-      makeOkResponse(makeSSEStream([
-        `event: references\ndata: ${JSON.stringify(refs)}\n\n`,
-      ])),
-    )
-    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
-
-    const { references, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
-    await sendQuestion('hi')
-
-    expect(references.value).toEqual(refs)
-  })
-
   it('解析 crisis 事件（answer）', async () => {
     const crisisData = { answer: '请拨打热线 400-161-9995' }
     const fetchSpy = vi.fn().mockResolvedValue(
@@ -390,7 +249,7 @@ describe('useSSEChat', () => {
     )
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { crisis, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { crisis, sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(crisis.value).toEqual(crisisData)
@@ -404,7 +263,7 @@ describe('useSSEChat', () => {
     )
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { error, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { error, sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(error.value).toBe('流式错误')
@@ -417,7 +276,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([])))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined
@@ -429,7 +288,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeOkResponse(makeSSEStream([])))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined
@@ -443,7 +302,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(makeErrorResponse(500, '内部错误'))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { error, isStreaming, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { error, isStreaming, sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(error.value).toBe('内部错误')
@@ -454,7 +313,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockResolvedValue(new Response('plain text', { status: 502 }))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { error, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { error, sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(error.value).toContain('502')
@@ -465,7 +324,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockRejectedValue(abortErr)
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { error, aborted, isStreaming, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { error, aborted, isStreaming, sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(error.value).toBeNull()
@@ -477,7 +336,7 @@ describe('useSSEChat', () => {
     const fetchSpy = vi.fn().mockRejectedValue(new Error('network down'))
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { error, sendQuestion } = useSSEChat({ conversationId: 'conv-1' })
+    const { error, sendQuestion } = mountChat({ conversationId: 'conv-1' })
     await sendQuestion('hi')
 
     expect(error.value).toBe('network down')
@@ -493,7 +352,7 @@ describe('useSSEChat', () => {
     })
     globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch
 
-    const { aborted, sendQuestion, abort } = useSSEChat({ conversationId: 'conv-1' })
+    const { aborted, sendQuestion, abort } = mountChat({ conversationId: 'conv-1' })
     const promise = sendQuestion('hi')
     abort()
     await promise
@@ -503,7 +362,7 @@ describe('useSSEChat', () => {
 
   // ── 会话失效降级 ──────────────────────────────────────────────
 
-  it('401 + refresh 失败 → 降级匿名端点继续，不跳转 /login', async () => {
+  it('401 + refresh 失败 → 停止续聊，禁止匿名转发', async () => {
     localStorage.setItem('hn_access_token', 'expired-access')
     localStorage.setItem('hn_refresh_token', 'invalid-refresh')
     // ofetch 在模块加载时捕获 globalThis.fetch，需在 mock 之后重新加载被测模块
@@ -526,17 +385,12 @@ describe('useSSEChat', () => {
     })
 
     const { useSSEChat: freshUseSSEChat } = await import('@/chat/composables/useSSEChat')
-    const { sendQuestion } = freshUseSSEChat({ conversationId: 'conv-1' })
+    const { sendQuestion, error } = mountChat({ conversationId: 'conv-1' }, freshUseSSEChat)
     await sendQuestion('hi')
 
-    // 首轮走鉴权端点被拒（1 次）→ 刷新失败 → 改走匿名端点
     expect(router.callsFor((u) => u.includes('/api/chat/stream'))).toBe(1)
-    const anonCall = router.callLog.find((c) => c.url.includes('/api/public/chat/stream'))
-    expect(anonCall).toBeTruthy()
-    // 匿名端点不携带 Authorization
-    const headers = anonCall?.init?.headers as Record<string, string> | undefined
-    expect(headers?.Authorization).toBeUndefined()
-    // 登录态被清空（降级匿名），而非跳登录
+    expect(router.callsFor((u) => u.includes('/api/public/chat/stream'))).toBe(0)
+    expect(error.value).toContain('重新登录')
     expect(localStorage.getItem('hn_access_token')).toBeNull()
     expect(localStorage.getItem('hn_refresh_token')).toBeNull()
   })

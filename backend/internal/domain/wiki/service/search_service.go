@@ -16,6 +16,7 @@ import (
 // ChunkSearcher 切片检索能力（消费者定义，ISP）。由 repository.ChunkRepo 实现。
 // 纯向量检索：仅依赖向量路（pgvector ANN）。
 type ChunkSearcher interface {
+	rag.SourceChecker
 	SearchByVector(
 		ctx context.Context, embedding []float32, topK int, deptIDs []int64,
 		similarityThreshold float64, embeddingModel string,
@@ -58,27 +59,11 @@ func NewSearchService(
 	return &SearchService{chunks: chunks, embed: embed, rerank: rerank, cfgProv: cfgProv}
 }
 
-// 配置兜底默认值（与 config/entity.DefaultRAGConfig 对齐）。
-const (
-	defaultTopK                = 5
-	defaultSimilarityThreshold = 0.5
-	defaultRerankThreshold     = 0.5
-	defaultMaxChunks           = 10
-	defaultChunkSize           = 500
-	defaultChunkOverlap        = 50
-)
-
-// defaultRAGSearchConfig 配置不可用时的兜底默认值。
-// RerankEnabled 默认 true：提升检索质量；rerank 为 nil 时 SearchSimilarChunks 安全降级跳过。
-var defaultRAGSearchConfig = RAGSearchConfig{
-	TopK:                defaultTopK,
-	SimilarityThreshold: defaultSimilarityThreshold,
-	RerankEnabled:       true,
-	RerankThreshold:     defaultRerankThreshold,
-	MaxChunks:           defaultMaxChunks,
-	ChunkSize:           defaultChunkSize,
-	ChunkOverlap:        defaultChunkOverlap,
+func (s *SearchService) CurrentVersions(ctx context.Context, ids []string, deptID int64) (map[string]int, error) {
+	return s.chunks.CurrentVersions(ctx, ids, deptID)
 }
+
+const defaultSimilarityThreshold = 0.5
 
 // topKMax 配置范围上限，与 config/entity.TopKMax 对齐。
 const topKMax = 50
@@ -89,7 +74,7 @@ const topKMax = 50
 //  2. 调用 SearchByVector 获取 topK 候选（仅向量路，无 BM25）
 //  3. similarity_threshold 强制过滤（唯一相关性闸门，低于阈值一律裁剪）
 //  4. 向量相似度降序排序
-//  5. 若 RAGConfig.RerankEnabled=true 且结果数 > 1，对全部候选调用 LLM Rerank 重排（失败降级原顺序），
+//  5. 若 RAGConfig.RerankEnabled=true ，对全部候选调用 LLM Rerank 重排（失败停止），
 //     再由重排结果截取最终 top_k（先重排后截断，多召回的候选才有机会被选中）
 //
 // Embedding 失败、或向量检索本身失败（DB/索引异常）时直接向上返回 error
@@ -101,7 +86,10 @@ func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQue
 		return []rag.Chunk{}, nil
 	}
 
-	cfg, topK, candidateK := s.resolveSearchParams(ctx, q)
+	cfg, topK, candidateK, err := s.resolveSearchParams(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 
 	// 步骤 1：生成查询向量（同时取得生成它的模型名，同一客户端快照，P2）。
 	// 失败时直接向上返回 error（严禁静默降级）。
@@ -127,7 +115,10 @@ func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQue
 	}
 
 	// 步骤 3~5：相似度过滤 → 排序截断 → 可选 Rerank。
-	hits = s.applyFiltersAndRerank(ctx, q.Query, hits, cfg, topK)
+	hits, err = s.applyFiltersAndRerank(ctx, q.Query, hits, cfg, topK)
+	if err != nil {
+		return nil, err
+	}
 	if len(hits) == 0 {
 		return []rag.Chunk{}, nil
 	}
@@ -137,12 +128,12 @@ func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQue
 // applyFiltersAndRerank 检索后处理：similarity_threshold 过滤 → 排序截断 → 可选 Rerank/MMR。
 func (s *SearchService) applyFiltersAndRerank(
 	ctx context.Context, query string, hits []repository.ChunkSearchHit, cfg *RAGSearchConfig, topK int,
-) []repository.ChunkSearchHit {
+) ([]repository.ChunkSearchHit, error) {
 	// 步骤 3：similarity_threshold 过滤（唯一相关性闸门，恒生效）。
 	threshold := cfg.SimilarityThreshold
 	hits = filterBySimilarity(hits, threshold)
 	if len(hits) == 0 {
-		return hits
+		return hits, nil
 	}
 
 	slog.InfoContext(ctx, "wiki: RAG search detail",
@@ -170,8 +161,15 @@ func (s *SearchService) applyFiltersAndRerank(
 	}
 
 	// 步骤 4：可选 Rerank。先对全部候选重排，再由重排结果截取最终 topK。
-	if cfg.RerankEnabled && s.rerank != nil && len(hits) > 1 {
-		hits = s.applyRerank(ctx, query, hits, topK, cfg.RerankThreshold)
+	if cfg.RerankEnabled {
+		if s.rerank == nil {
+			return nil, fmt.Errorf("reranker unavailable")
+		}
+		var err error
+		hits, err = s.applyRerank(ctx, query, hits, topK, cfg.RerankThreshold)
+		if err != nil {
+			return nil, err
+		}
 	} else if len(hits) > topK {
 		hits = hits[:topK]
 	}
@@ -185,21 +183,23 @@ func (s *SearchService) applyFiltersAndRerank(
 			"content_len", len(c.Content),
 		)
 	}
-	return hits
+	return hits, nil
 }
 
-// resolveSearchParams 解析检索参数：配置不可用时用默认值兜底。
+// resolveSearchParams 解析检索参数。
 // topK 取查询参数 → 配置 → 全局默认；检索候选数取 topK * 2，给重排留余量，
 // 若配置了 MaxChunks 则以其为候选上限，上限与配置范围一致。
 // 纯向量单闸：SimilarityThreshold 必须生效——配置 <=0（关闭过滤）时回退默认阈值，
 // 避免"过滤被关闭"导致无关切片泄漏（医疗场景宁可不答也不给低质候选）。
 func (s *SearchService) resolveSearchParams(
 	ctx context.Context, q rag.SearchQuery,
-) (cfg *RAGSearchConfig, topK, candidateK int) {
-	cfg, err := s.cfgProv.GetRAGConfig(ctx)
-	if err != nil || cfg == nil {
-		def := defaultRAGSearchConfig
-		cfg = &def
+) (cfg *RAGSearchConfig, topK, candidateK int, err error) {
+	cfg, err = s.cfgProv.GetRAGConfig(ctx)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("get RAG config: %w", err)
+	}
+	if cfg == nil {
+		return nil, 0, 0, fmt.Errorf("empty RAG config")
 	}
 	if cfg.SimilarityThreshold <= 0 {
 		cfg.SimilarityThreshold = defaultSimilarityThreshold
@@ -218,7 +218,7 @@ func (s *SearchService) resolveSearchParams(
 	if candidateK > topKMax {
 		candidateK = topKMax
 	}
-	return cfg, topK, candidateK
+	return cfg, topK, candidateK, nil
 }
 
 // embeddingModel 返回当前查询向量所用模型名；实现未暴露时返回空串（检索侧不做模型过滤）。
@@ -273,11 +273,11 @@ func toRAGChunks(hits []repository.ChunkSearchHit) []rag.Chunk {
 		out = append(out, rag.Chunk{
 			ChunkID:      fmt.Sprintf("%d", h.ID),
 			ArticleID:    fmt.Sprintf("%d", h.ArticleID),
-			ArticleTitle: h.ArticleTitle,
-			Content:      h.Content,
-			Score:        h.Score,
-			VecScore:     h.Score,
-			ContentRisk:  h.ContentRisk,
+			ArticleTitle: h.ArticleTitle, ArticleVersion: h.Version, ApplicablePopulation: h.ApplicablePopulation,
+			Content:     h.Content,
+			Score:       h.Score,
+			VecScore:    h.Score,
+			ContentRisk: h.ContentRisk,
 		})
 	}
 	return out
@@ -309,6 +309,7 @@ func dedupHits(hits []repository.ChunkSearchHit) []repository.ChunkSearchHit {
 			out = append(out, h)
 			continue
 		}
+		key = fmt.Sprintf("%d:%s", h.ArticleID, key)
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -369,27 +370,29 @@ func diversifyHits(
 }
 
 // applyRerank 调用 LLM Rerank 对 hits 重排，并按 threshold 过滤低分结果，最终截断到 topK。
-// Rerank 失败或返回空时降级为原相似度顺序（同样截断到 topK）。
+// 重排不可用或返回无效结果时禁止降级。
 // threshold<=0 时不过滤。
 func (s *SearchService) applyRerank(
 	ctx context.Context, query string, hits []repository.ChunkSearchHit, topK int, threshold float64,
-) []repository.ChunkSearchHit {
+) ([]repository.ChunkSearchHit, error) {
+	if len(hits) == 0 {
+		return nil, nil
+	}
 	docs := make([]string, len(hits))
 	for i, h := range hits {
 		docs[i] = h.Content
 	}
 	results, err := s.rerank.Rerank(ctx, query, docs, topK)
 	if err != nil {
-		slog.WarnContext(ctx, "wiki: rerank failed, fallback to similarity order", "err", err)
-		return truncateHits(hits, topK)
+		return nil, fmt.Errorf("rerank: %w", err)
 	}
 	if len(results) == 0 {
-		return truncateHits(hits, topK)
+		return nil, fmt.Errorf("empty rerank results")
 	}
 	out := make([]repository.ChunkSearchHit, 0, len(results))
 	for _, r := range results {
 		if r.Index < 0 || r.Index >= len(hits) {
-			continue
+			return nil, fmt.Errorf("invalid rerank index")
 		}
 		if threshold > 0 && r.Score < threshold {
 			continue
@@ -402,9 +405,9 @@ func (s *SearchService) applyRerank(
 	if len(out) == 0 && len(hits) > 0 {
 		slog.WarnContext(ctx, "wiki: rerank filtered all candidates below threshold, abort generation",
 			"threshold", threshold, "candidates", len(hits))
-		return nil
+		return nil, nil
 	}
-	return truncateHits(out, topK)
+	return truncateHits(out, topK), nil
 }
 
 // truncateHits 截断到 topK（topK<=0 时原样返回）。

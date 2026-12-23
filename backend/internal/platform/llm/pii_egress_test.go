@@ -102,7 +102,7 @@ func TestCompleteJSON_SanitizesUserContent(t *testing.T) {
 			t.Errorf("解析出站请求体失败: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{}"}}]}`))
 	}))
 	defer server.Close()
 

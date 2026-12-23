@@ -31,18 +31,18 @@ owner: backend-team
 |---|---|---|---|---|
 | BE-BUILD | 制品无法编译 | 合并 | P0-1 `go build ./...` | 失败即阻断 |
 | BE-VET | 可疑构造（如 printf 类型不匹配） | 合并 | P0-2 `go vet ./...` | 失败即阻断 |
-| AC-ARCH-01..17 | 分层依赖倒置、跨域耦合、未落入已定义层的文件 | 合并 | P0-3 `go test ./internal/harness/arch/` | 任一违规即阻断；存量按规则逐条排除，不做全库豁免 |
-| BE-CONTRACT | 路由 / 鉴权 / 角色门禁漂移 | 合并 | P0-4 `TestRouteIntegrity` `TestAuthGate` `TestRoleGate` | 失败即阻断 |
-| BE-UNIT | 功能回归 | 合并 | P0-5 `go test ./internal/...` | 失败即阻断 |
-| BE-RACE | 数据竞争 | 合并 | P0-6 `go test -race ./internal/...` | 失败即阻断；无 cgo/gcc 时本地降级告警、CI/发布阻断 |
+| AC-ARCH-01..17 | 分层依赖倒置、跨域耦合、未落入已定义层的文件 | 合并 | P0 全量测试包含 `./internal/harness/arch` | 任一违规即阻断；存量按规则逐条排除，不做全库豁免 |
+| BE-CONTRACT | 路由 / 鉴权 / 角色门禁漂移 | 合并 | P0 `TestRouteIntegrity` `TestAuthGate` `TestRoleGate` | 失败即阻断 |
+| BE-UNIT | 功能回归 | 合并 | P0 `go test -json -race -cover ./internal/... ./tests ./tests/eval` | 失败即阻断 |
+| BE-RACE | 数据竞争 | 合并 | P0 `-race` | 失败即阻断；无 cgo/gcc 时本地降级告警、CI/发布阻断 |
 | BE-LINT | 死代码、魔法值、错误未处理、安全缺陷、超长函数、禁用依赖 | 合并 | P0-7 `golangci-lint run ./...` | 失败即阻断；例外写在 `.golangci.yml` 的 `exclusions` 并注明理由 |
-| BE-DEADCODE | 仅被未用导出间接引用的死函数 | 合并 | P0-7b `deadcode ./...` | 发现即阻断 |
+| BE-DEADCODE | 仅被未用导出间接引用的死函数 | 合并 | P0-7b `deadcode -test ./...` | 发现即阻断 |
 | BE-DB-IDEMPOTENT | 库结构与种子非单一真源、DDL 不可安全重放 | 合并 | P0-8 `internal/di/{schema,seed}.sql` 存在性 + 幂等关键字 | 缺失或非幂等即阻断 |
 | BE-VULN | 已知依赖漏洞 | 合并 | P1-1 `govulncheck ./...` | 命中即阻断；无修复版本时登记带期限的例外（写明风险、期限与处置人） |
-| BE-FMT | 未格式化代码入库 | 合并 | P1-2 `gofmt -l` / P1-3 `goimports -l` | 有文件即阻断；goimports 缺失由 golangci-lint 的 goimports 覆盖 |
-| BE-E2E | 关键用户流程失效 | 发布 | P1-5 Playwright（需前后端已启动） | 失败即阻断；服务未起时本地告警、发布阻断 |
-| BE-EVAL | 高风险漏判 / 误拦超标 | 发布 | P1-6 `go test -tags eval ./tests/eval/...` | 未达标即阻断；无 API Key 时本地告警、发布阻断（评测集通过≠产品安全） |
-| BE-COV-FLOOR | 未验证区域扩大 | 定期 | P2-1 service 层覆盖率 < 60% | 仅告警（ratchet floor）；不作为合并阻断，也不追求单一覆盖率数字 |
+| BE-FMT | 未格式化代码入库 | 合并 | P1 `gofmt -l`、P0 golangci-lint 的 goimports | 格式错误或工具执行失败即阻断 |
+| BE-INTEGRATION | 结构漂移、事务、失效资料、历史版本错误 | 合并 | `integration` 使用 `SCHEMA_TEST_DSN` 和独立测试库 | 缺少测试库或用例跳过时严格模式阻断 |
+| BE-EVAL | 高风险漏判、证据审核错误、误拦超标 | 发布 | `make verify-clinical` | 模型降级、缺配置或不达标均阻断 |
+| BE-COV-FLOOR | 未验证区域扩大 | 合并 | P0 同次收集 service 层覆盖率 | 低于 60% 告警 |
 | BE-HYGIENE | TODO 进生产、外网 CDN、敏感文件或大文件入库 | 合并 | P2-2..P2-6 | CDN 与敏感文件阻断；TODO、大文件、过期设计文档告警 |
 | BE-DUP | 近似代码片段（克隆） | 审查 | P0-7 `dupl`（作用域经 exclusions 收窄到 service/platform/shared） | 当前阻断；克隆检测无法可靠判定"不同写法的相同业务含义"，本应只作审查信号——收敛方向见下 |
 

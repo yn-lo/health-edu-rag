@@ -18,6 +18,7 @@ type Message struct {
 	Role           string
 	Content        string
 	ResultCode     string
+	SafetyChecked  bool
 	// RejectReason 结构化拒答/未作答原因（取值见 constants.RejectReason*，正常回答为空串）。
 	// 匿名会话走 Redis 环 JSON 序列化，omitempty 保证正常回答不额外携带空字段。
 	RejectReason     string `json:"reject_reason,omitempty"`
@@ -40,9 +41,10 @@ type Message struct {
 // Reference 引用切片，存储在 messages.referenced_chunks JSONB。
 // 对应契约 GET /api/chat/conversations/{id}/messages 响应中的 references 字段。
 type Reference struct {
-	ChunkID      string  `json:"chunk_id"`
-	ArticleID    string  `json:"article_id"`
-	ArticleTitle string  `json:"article_title"`
-	Content      string  `json:"content"`
-	Score        float64 `json:"score"`
+	ChunkID        string  `json:"chunk_id"`
+	ArticleVersion int     `json:"article_version"`
+	ArticleID      string  `json:"article_id"`
+	ArticleTitle   string  `json:"article_title"`
+	Content        string  `json:"content"`
+	Score          float64 `json:"score"`
 }

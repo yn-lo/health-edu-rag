@@ -14,7 +14,7 @@ import { isAuthenticated } from '@/shared/api/client'
 import { DisclaimerFooter } from '@/shared/components'
 import { useDsToast, useDsDialog } from '@/shared/composables'
 import { type MessageFeedback } from '@/shared/constants/feedback'
-import type { Message } from '@/shared/types/chat'
+import type { Message, Reference } from '@/shared/types/chat'
 import ChatHeader from '@/chat/components/ChatHeader.vue'
 import ChatModeSwitcher from '@/chat/components/ChatModeSwitcher.vue'
 import ChatInputBar from '@/chat/components/ChatInputBar.vue'
@@ -51,12 +51,13 @@ const sseOptions = { conversationId: (route.params.id as string) ?? '', selected
 // 保证新建会话携带的 selected_dept_id 与 UI 展示一致。
 watch(selectedDepartmentId, (id) => { sseOptions.selectedDeptId = id })
 const {
-  isStreaming, currentContent, references, notices, crisis, error, result, stage, aborted,
+  isStreaming, currentContent, notices, crisis, error, result, stage, aborted,
   conversationId: sseConversationId, sendQuestion, abort, dismissNotice,
 } = useSSEChat(sseOptions)
 
 const conversationId = computed(() => (route.params.id as string) ?? '')
-const isThinking = computed(() => isStreaming.value && !currentContent.value)
+const sessionEnded = ref(false)
+const startedAuthenticated = isAuthenticated.value
 
 /** 后端 stage 事件 → 思考态状态文案；未知/尚未到达任一阶段时回退为"正在思考"。 */
 const STAGE_LABELS: Record<string, string> = {
@@ -68,11 +69,11 @@ const STAGE_LABELS: Record<string, string> = {
 const thinkingLabel = computed(() => STAGE_LABELS[stage.value] ?? '正在思考')
 
 // 匿名用户（无 access token）：走 /api/public/chat/stream，上下文存服务端 Redis 12h，
-// 前端无公开消息拉取/反馈端点——消息本地回显（localStorage），隐藏反馈入口，避免 401 与无效反馈。
+// 前端无公开消息拉取/反馈端点——消息本地回显（sessionStorage），隐藏反馈入口，避免 401 与无效反馈。
 const isAnon = computed(() => !isAuthenticated.value)
 const { feedbackMap, canFeedback, syncFromMessages, submit: submitFeedback } = useMessageFeedback(isAnon)
 
-/** 匿名会话：将当前消息列表持久化到 localStorage（key 绑定会话 id），刷新后回显 */
+/** 匿名会话：将当前消息列表持久化到 sessionStorage（key 绑定会话 id），刷新后回显 */
 function persistAnonMessages() {
   if (!isAnon.value) return
   const convId = sseConversationId.value || conversationId.value
@@ -159,7 +160,11 @@ function isGroupedWithNext(idx: number): boolean {
 
 function sendMessage(text: string) {
   // 会话历史未就位时禁止发送：否则消息会被追加到上一条会话的残列表，且新会话历史返回后被整体丢弃（P1）
-  if (!text || isStreaming.value || chatStore.messagesLoading) return
+  if (!text || isStreaming.value || chatStore.messagesLoading || sessionEnded.value) return
+  if (isAuthenticated.value !== startedAuthenticated || (isAnon.value && conversationId.value && !loadAnonMessages(conversationId.value).length)) {
+    showFailToast('咨询上下文已失效，请重新登录或新建咨询')
+    return
+  }
 
   pendingUserLocalId = `local-${crypto.randomUUID()}`
   chatStore.addMessage({
@@ -191,8 +196,8 @@ async function copyMessage(content: string) {
 }
 
 /** 跳转到文章详情页 */
-function goToArticle(articleId: number) {
-  router.push({ name: 'wiki-article', params: { id: articleId } })
+function goToArticle(source: Reference) {
+  router.push({ name: 'wiki-article', params: { id: source.article_id }, query: { version: String(source.article_version) } })
 }
 
 function onFeedback(msg: Message, value: MessageFeedback) {
@@ -235,11 +240,13 @@ watch(conversationId, (newId) => {
     abort()
     currentContent.value = ''
   }
+  sessionEnded.value = false
+  notices.value = []
   sseConversationId.value = newId
   sseOptions.conversationId = newId
   if (!newId) return
   if (isAnon.value) {
-    // 匿名：无公开拉取端点，从 localStorage 回显本地缓存（服务端 Redis 上下文此时不展示给用户）
+    // 匿名：无公开拉取端点，从 sessionStorage 回显本地缓存（服务端 Redis 上下文此时不展示给用户）
     chatStore.messages = loadAnonMessages(newId)
     scrollToBottom()
     return
@@ -254,69 +261,45 @@ watch(sseConversationId, (id) => {
   }
 })
 
-/**
- * 固化本轮回答：优先采用 result 事件的权威结果（真实消息 ID / 最终结果码 / 最终引用），
- * 不再按内容猜测 ID、也不再整页回拉（回拉会覆盖用户在此期间发送的新消息）。
- * result 缺失（异常中断）时退回本地 ID 与推断结果码，此时该消息暂不支持反馈。
- */
-function addTurnMessage(content: string, fallbackCode: string) {
-  const res = result.value
+// 固定危机指引独立展示，即使随后断流也不得撤销或写入匿名缓存。
+watch(crisis, (event) => {
+  if (!event || aborted.value) return
+  if (isAnon.value) sessionEnded.value = true
+  showDialog({ title: '心理援助', message: event.answer, confirmButtonText: '我已了解' })
   chatStore.addMessage({
-    id: res?.assistant_message_id || `local-assistant-${crypto.randomUUID()}`,
-    conversation_id: conversationId.value,
+    id: `local-assistant-${crypto.randomUUID()}`,
+    conversation_id: sseConversationId.value,
     role: 'assistant',
-    content,
-    result_code: res?.result_code ?? fallbackCode,
-    references: res?.references?.length ? res.references : references.value,
+    content: event.answer,
+    result_code: 'CRISIS',
+    references: [],
     created_at: new Date().toISOString(),
   })
-  // 本轮用户消息改用服务端权威 ID（反馈等后续操作据此定位真实消息）
-  if (res?.user_message_id && pendingUserLocalId) {
-    chatStore.remapMessageId(pendingUserLocalId, res.user_message_id)
-    pendingUserLocalId = ''
-  }
-}
+  scrollToBottom(true)
+}, { flush: 'sync' })
 
-// SSE 结束：将累积内容固化为 AI 消息
 watch(isStreaming, (streaming, prev) => {
-  if (!prev || streaming) return
+  if (!prev || streaming || aborted.value || crisis.value) return
   if (error.value) {
     showFailToast(error.value)
-    // error 事件时仍将已累积的部分内容固化为消息，避免用户已看到的流式片段丢失。
-    // 无权威 result 时用 PARTIAL（"回答不完整"），与后端中断语义一致；INTERCEPTED 仅表示安全拦截。
-    if (currentContent.value) addTurnMessage(currentContent.value, 'PARTIAL')
-    persistAnonMessages()
     return
   }
-  if (crisis.value) {
-    showDialog({
-      title: '心理援助',
-      message: crisis.value.answer,
-      confirmButtonText: '我已了解',
-    })
-    chatStore.addMessage({
-      id: result.value?.assistant_message_id || `local-assistant-${crypto.randomUUID()}`,
-      conversation_id: conversationId.value,
-      role: 'assistant',
-      content: crisis.value.answer,
-      result_code: result.value?.result_code ?? 'CRISIS',
-      references: [],
-      created_at: new Date().toISOString(),
-    })
-    scrollToBottom()
-    persistAnonMessages()
-    return
-  }
-  if (currentContent.value) {
-    // 主动停止/无完成证据：保留片段同样按 PARTIAL 标注"回答不完整"（result 存在时以服务端结果为准）
-    addTurnMessage(currentContent.value, aborted.value ? 'PARTIAL' : 'ANSWERED')
-  }
+  const res = result.value
+  if (!res || !currentContent.value) return
+  chatStore.addMessage({
+    id: res.assistant_message_id,
+    conversation_id: sseConversationId.value,
+    role: 'assistant',
+    content: currentContent.value,
+    result_code: res.result_code,
+    references: res.references,
+    created_at: new Date().toISOString(),
+  })
+  chatStore.remapMessageId(pendingUserLocalId, res.user_message_id)
+  pendingUserLocalId = ''
   scrollToBottom()
   persistAnonMessages()
 })
-
-// 流式输出时自动滚动
-watch(currentContent, () => scrollToBottom())
 
 onMounted(async () => {
   const barEl = inputBarRef.value?.$el as HTMLElement | undefined
@@ -340,7 +323,7 @@ onMounted(async () => {
 
   if (!conversationId.value) return
   if (isAnon.value) {
-    // 匿名：无公开拉取端点，从 localStorage 回显本地缓存
+    // 匿名：无公开拉取端点，从 sessionStorage 回显本地缓存
     chatStore.messages = loadAnonMessages(conversationId.value)
     scrollToBottom(true)
     return
@@ -350,6 +333,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   inputBarObserver?.disconnect()
+  if (isAnon.value) chatStore.messages = []
 })
 </script>
 
@@ -389,23 +373,7 @@ onUnmounted(() => {
           @open-article="goToArticle"
         />
 
-        <!-- 思考中 / 流式输出 -->
-        <ChatStreamingMessage
-          v-if="isThinking"
-          thinking
-          content=""
-          :label="thinkingLabel"
-          @copy="copyMessage"
-          @open-article="goToArticle"
-        />
-        <ChatStreamingMessage
-          v-else-if="isStreaming && currentContent"
-          :content="currentContent"
-          :references="references"
-          label="正在生成"
-          @copy="copyMessage"
-          @open-article="goToArticle"
-        />
+        <ChatStreamingMessage v-if="isStreaming && !crisis" :label="thinkingLabel" />
 
         <!-- 免责声明 -->
         <DisclaimerFooter />
@@ -435,7 +403,7 @@ onUnmounted(() => {
       class="chat-conversation-input-bar"
       :department-name="activeDepartment?.name"
       :loading="isStreaming"
-      :disabled="chatStore.messagesLoading"
+      :disabled="chatStore.messagesLoading || sessionEnded"
       placeholder="输入您的健康问题..."
       @send="sendMessage"
       @stop="abort"

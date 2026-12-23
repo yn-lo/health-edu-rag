@@ -25,6 +25,9 @@ import (
 // Mock 实现
 // ============================================================================
 
+// 旧版草稿事件，安全回归测试必须确认它从未发出。
+const EventToken = "token"
+
 // --- mockDeptResolver ---
 
 type mockDeptResolver struct {
@@ -54,10 +57,22 @@ func (m *mockDeptResolver) ResolveDefault(_ context.Context) (rag.Department, er
 // --- mockKnowledgeSearcher ---
 
 type mockKnowledgeSearcher struct {
+	current   map[string]int
 	chunks    []rag.Chunk
 	err       error
 	lastQuery string
 	onSearch  func() // 检索被调用时的钩子（用于断言调用时序）
+}
+
+func (m *mockKnowledgeSearcher) CurrentVersions(_ context.Context, ids []string, _ int64) (map[string]int, error) {
+	if m.current != nil {
+		return m.current, nil
+	}
+	versions := map[string]int{}
+	for _, id := range ids {
+		versions[id] = 1
+	}
+	return versions, nil
 }
 
 func (m *mockKnowledgeSearcher) SearchSimilarChunks(_ context.Context, q rag.SearchQuery) ([]rag.Chunk, error) {
@@ -111,7 +126,7 @@ func (m *mockAssessor) AssessAndRewrite(
 
 // --- mockOutputReviewer ---
 
-// mockOutputReviewer 固定返回预设的生成后语义审核结果（零值视为通过）。
+// mockOutputReviewer 固定返回预设的生成后语义审核结果（零值拒答）。
 type mockOutputReviewer struct {
 	review rag.OutputReview
 	err    error
@@ -310,7 +325,8 @@ func (m *mockMessagePort) ListByTurn(_ context.Context, _, turnID uuid.UUID) ([]
 	out := make([]*entity.Message, 0, 2)
 	for _, msg := range m.messages {
 		if msg.TurnID == turnID {
-			out = append(out, msg)
+			snapshot := *msg
+			out = append(out, &snapshot)
 		}
 	}
 	return out, nil
@@ -342,16 +358,19 @@ func (m *mockMessagePort) GetRecentHistory(_ context.Context, _ uuid.UUID, _ int
 	return out, nil
 }
 
-func (m *mockMessagePort) FinalizeAssistant(_ context.Context, id uuid.UUID, content, resultCode, rejectReason string, _ []entity.Reference) error {
+func (m *mockMessagePort) FinalizeAssistant(_ context.Context, id uuid.UUID, content, resultCode, rejectReason string, refs []entity.Reference) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, msg := range m.messages {
-		if msg.ID == id {
-			msg.Content = content
-			msg.ResultCode = resultCode
-			msg.RejectReason = rejectReason
-			return nil
+		if msg.ID != id {
+			continue
 		}
+		msg.Content = content
+		msg.ResultCode = resultCode
+		msg.SafetyChecked = true
+		msg.ReferencedChunks = refs
+		msg.RejectReason = rejectReason
+		return nil
 	}
 	return nil
 }
@@ -660,7 +679,7 @@ func newTestChatSendService(
 	tx := mockTxRunner{}
 
 	return NewChatSendService(
-		dept, safetyIn, safetyOut, &mockAssessor{}, nil, knowledge,
+		dept, safetyIn, safetyOut, &mockAssessor{}, &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}, knowledge,
 		streamer,
 		conv, msg, crisis, &noopCrisisNotifier{},
 		locker, tx, nil, // ring=nil -> 匿名退化为单轮（无历史）
@@ -699,11 +718,11 @@ func assertAppError(t *testing.T, err error, wantHTTP int, wantCode string) {
 func TestStream_NormalRAGFlow(t *testing.T) {
 	streamer := &mockStreamer{
 		ready:  true,
-		tokens: []string{"高血压", "需要", "规律", "服药"},
+		tokens: []string{"高血压", "需要", "规律", "服药[资料1]"},
 	}
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9},
 		},
 	}
 	conv := &mockConversationPort{}
@@ -722,16 +741,16 @@ func TestStream_NormalRAGFlow(t *testing.T) {
 	if !out.hasEvent("references") {
 		t.Error("期望 references 事件")
 	}
-	if !out.hasEvent("token") {
-		t.Error("期望 token 事件")
+	if out.hasEvent("token") || out.countEvents(EventAnswer) != 1 {
+		t.Error("只能发送一次完整正文")
 	}
 	if !out.hasEvent("done") {
 		t.Error("期望 done 事件")
 	}
 
 	// 验证 token 内容
-	got := out.tokenContent()
-	want := "高血压需要规律服药"
+	got := out.answerText()
+	want := "高血压需要规律服药[资料1]"
 	if got != want {
 		t.Errorf("token 内容 = %q, want %q", got, want)
 	}
@@ -889,7 +908,7 @@ func TestStream_LLMNotReady(t *testing.T) {
 	streamer := &mockStreamer{ready: false, tokens: []string{"不应到达"}}
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "测试", Content: "测试", Score: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "测试", Content: "测试", Score: 0.9},
 		},
 	}
 	conv := &mockConversationPort{}
@@ -965,7 +984,7 @@ func TestStream_EmergencyWarning(t *testing.T) {
 	}
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "胸痛", Content: "胸痛需及时就医", Score: 0.9, VecScore: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "胸痛", Content: "胸痛需及时就医", Score: 0.9, VecScore: 0.9},
 		},
 	}
 	conv := &mockConversationPort{}
@@ -1022,7 +1041,7 @@ func TestStream_LLMStreamError(t *testing.T) {
 	}
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "测试", Content: "测试", Score: 0.9, VecScore: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "测试", Content: "测试", Score: 0.9, VecScore: 0.9},
 		},
 	}
 	conv := &mockConversationPort{}
@@ -1047,7 +1066,7 @@ func TestStream_LLMStreamError(t *testing.T) {
 func TestStream_SendsConversationEvent(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "测试", Content: "测试", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "测试", Content: "测试", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -1087,10 +1106,11 @@ func TestStream_SendsConversationEvent(t *testing.T) {
 func TestStream_HistoryExcludesCurrentMessage(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9}},
 	}
 	convID := uuid.New()
-	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100}}
+	lockedDept := int64(1)
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100, LockedDeptID: &lockedDept}}
 	msg := &mockMessagePort{messages: []*entity.Message{
 		{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleUser, Content: "上次的问题"},
 		{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant, Content: "上次的回答", ResultCode: constants.ResultAnswered},
@@ -1126,7 +1146,7 @@ func TestStream_HistoryExcludesCurrentMessage(t *testing.T) {
 func TestStream_OutputSafetyBlocked_ReplacesBeforeEmit(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"根据你的症状，", "确诊为高血压"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -1139,7 +1159,7 @@ func TestStream_OutputSafetyBlocked_ReplacesBeforeEmit(t *testing.T) {
 		t.Fatalf("Stream 返回错误: %v", err)
 	}
 
-	streamed := out.tokenContent()
+	streamed := out.answerText()
 	if strings.Contains(streamed, "确诊为高血压") {
 		t.Errorf("违规原文被推送给客户端: %q", streamed)
 	}
@@ -1147,70 +1167,30 @@ func TestStream_OutputSafetyBlocked_ReplacesBeforeEmit(t *testing.T) {
 		t.Errorf("期望替换为主治医生话术，实际 %q", streamed)
 	}
 
-	// 持久化内容与客户端所见一致，结果码 INTERCEPTED
+	// 持久化内容与客户端所见一致，结果码 REJECTED
 	msg.mu.Lock()
 	defer msg.mu.Unlock()
 	last := msg.messages[len(msg.messages)-1]
-	if last.ResultCode != constants.ResultIntercepted {
-		t.Errorf("resultCode = %q, want %q", last.ResultCode, constants.ResultIntercepted)
+	if last.ResultCode != constants.ResultRejected {
+		t.Errorf("resultCode = %q, want %q", last.ResultCode, constants.ResultRejected)
 	}
 	if last.Content != streamed {
 		t.Errorf("持久化内容 = %q, want %q（应与客户端所见一致）", last.Content, streamed)
 	}
-	if got := out.resultPayload(t).ResultCode; got != constants.ResultIntercepted {
-		t.Errorf("result_code = %q, want %q", got, constants.ResultIntercepted)
+	if got := out.resultPayload(t).ResultCode; got != constants.ResultRejected {
+		t.Errorf("result_code = %q, want %q", got, constants.ResultRejected)
 	}
 }
 
-// TestStream_OutputSafetyAppend_SendsAppendAnswer 输出审查追加免责声明：
-// 提及用药剂量时以 answer_replaced(mode=append) 追加到答案正文末尾（正文即持久化内容）。
-func TestStream_OutputSafetyAppend_SendsAppendAnswer(t *testing.T) {
-	streamer := &mockStreamer{ready: true, tokens: []string{"阿司匹林常规剂量为100mg"}}
-	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "用药指导", Content: "阿司匹林用法", Score: 0.9, VecScore: 0.9}},
-	}
-	conv := &mockConversationPort{}
+func TestDisclaimerReviewedAndSentOnce(t *testing.T) {
 	msg := &mockMessagePort{}
-	crisis := &mockCrisisPort{}
-
-	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
+	svc := newTestChatSendService(t, &mockStreamer{ready: true, tokens: []string{"剂量请遵医嘱。[资料1]"}}, &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleVersion: 1, ArticleID: "1", Content: "剂量请遵医嘱。"}}}, &mockConversationPort{}, msg, &mockCrisisPort{})
 	out := &mockSSEWriter{}
-
-	if err := svc.Stream(context.Background(), newStreamInput("阿司匹林怎么吃"), out); err != nil {
-		t.Fatalf("Stream 返回错误: %v", err)
+	if err := svc.Stream(context.Background(), newStreamInput("注意什么"), out); err != nil {
+		t.Fatal(err)
 	}
-
-	// 正文修正事件：mode=append，text 为追加部分
-	var payload answerPayload
-	found := false
-	out.mu.Lock()
-	for _, e := range out.events {
-		if e.event != EventAnswer {
-			continue
-		}
-		p, ok := e.data.(answerPayload)
-		if !ok {
-			t.Fatalf("answer_replaced data 类型 = %T", e.data)
-		}
-		payload, found = p, true
-	}
-	out.mu.Unlock()
-	if !found {
-		t.Fatal("期望 answer_replaced 事件（追加免责声明）")
-	}
-	if payload.Mode != answerModeAppend {
-		t.Errorf("mode = %q, want %q", payload.Mode, answerModeAppend)
-	}
-	if payload.Text == "" {
-		t.Error("append 模式 text 不应为空")
-	}
-
-	// 持久化内容 = 客户端正文（token 累积）+ 追加部分，与前端 UI 保持一致
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	last := msg.messages[len(msg.messages)-1]
-	if last.Content != out.tokenContent()+payload.Text {
-		t.Errorf("持久化内容 = %q, want %q", last.Content, out.tokenContent()+payload.Text)
+	if got := out.answerText(); !strings.Contains(got, "仅供参考") || lastAssistant(t, msg).Content != got || out.countEvents(EventAnswer) != 1 {
+		t.Fatal(got)
 	}
 }
 
@@ -1232,55 +1212,6 @@ func TestStream_EmptyMessage(t *testing.T) {
 // ============================================================================
 // 统一理解与审查 → 检索改写 / 审查失败降级
 // ============================================================================
-
-// TestRequiresFullReview_MultiTurnFollowUp P1：多轮追问省略主语（上文问剂量，本轮只问"那晚上呢？"）
-// 时，仍必须要求完整生成 + 语义审核——判定依据完整对话语义与还原问题，不能只匹配当前一句。
-func TestRequiresFullReview_MultiTurnFollowUp(t *testing.T) {
-	// 本轮审查未标记用药（模型只看到省略主语的追问），但历史讨论过剂量。
-	assessment := rag.Assessment{
-		Intent:          rag.IntentPatientEducation,
-		StandaloneQuery: "降压药晚上吃多少剂量", // 审查已还原指代
-	}
-	history := []*entity.Message{
-		{Role: constants.MessageRoleUser, Content: "降压药剂量要翻倍吗"},
-		{Role: constants.MessageRoleAssistant, Content: "请遵医嘱，不要自行调整剂量。"},
-	}
-	if !requiresFullReview(assessment, "那晚上呢？", history, nil) {
-		t.Error("上文讨论剂量、本轮省略主语的追问必须要求审核")
-	}
-}
-
-// TestRequiresFullReview_StandaloneQueryCarriesMedicationIntent 本轮原话无用药词，
-// 但审查还原后的独立问题含用药意图时，仍必须审核。
-func TestRequiresFullReview_StandaloneQueryCarriesMedicationIntent(t *testing.T) {
-	assessment := rag.Assessment{
-		Intent:          rag.IntentPatientEducation,
-		StandaloneQuery: "这个药可以加量吗",
-	}
-	if !requiresFullReview(assessment, "这样可以吗？", nil, nil) {
-		t.Error("还原问题含用药意图时必须要求审核")
-	}
-}
-
-// TestRequiresFullReview_HighRiskChunk 命中高风险资料时，答案涉及用药/检查准备，必须审核。
-func TestRequiresFullReview_HighRiskChunk(t *testing.T) {
-	chunks := []rag.Chunk{{ChunkID: "c1", Content: "用药指导", ContentRisk: "high"}}
-	assessment := rag.Assessment{Intent: rag.IntentPatientEducation, StandaloneQuery: "日常护理"}
-	if !requiresFullReview(assessment, "平时要注意什么", nil, chunks) {
-		t.Error("命中高风险资料时必须要求审核")
-	}
-}
-
-// TestRequiresFullReview_PlainEducation_NoReview 普通宣教（无用药语义、无高风险资料）不要求审核，
-// 避免所有问答都被强制审核（性能与体验）。
-func TestRequiresFullReview_PlainEducation_NoReview(t *testing.T) {
-	assessment := rag.Assessment{Intent: rag.IntentPatientEducation, StandaloneQuery: "高血压日常护理"}
-	history := []*entity.Message{{Role: constants.MessageRoleUser, Content: "高血压平时要注意什么"}}
-	chunks := []rag.Chunk{{ChunkID: "c1", Content: "低盐饮食", ContentRisk: "normal"}}
-	if requiresFullReview(assessment, "饮食要注意什么？", history, chunks) {
-		t.Error("普通宣教不应强制审核")
-	}
-}
 
 func newTestChatSendServiceWithAssessor(
 	t *testing.T,
@@ -1322,7 +1253,7 @@ func TestStream_AssessmentQueryUsedForRetrieval(t *testing.T) {
 	}}
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9},
 		},
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
@@ -1345,16 +1276,14 @@ func TestStream_AssessmentQueryUsedForRetrieval(t *testing.T) {
 	}
 }
 
-// TestStream_RewriteNoHits_FallbackToRawMessage 审查改写 0 命中时，用患者原话再检索一次兜底
-// （实测同一问题的改写每轮不同，可能偏离原话导致漏答；“有知识也答不出”）。
-func TestStream_RewriteNoHits_FallbackToRawMessage(t *testing.T) {
+func TestStream_RewriteNoHits_DoesNotDropContext(t *testing.T) {
 	const raw = "术后康复需要注意什么"
 	knowledge := &mockKnowledgeSearcher{}
 	// 改写后的 query 命中 0 条；仅原话能命中。
 	knowledge.onSearch = func() {
 		if knowledge.lastQuery == raw {
 			knowledge.chunks = []rag.Chunk{
-				{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "胸外科术后健康宣教", Content: "术后康复", Score: 0.78, VecScore: 0.78},
+				{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "胸外科术后健康宣教", Content: "术后康复", Score: 0.78, VecScore: 0.78},
 			}
 		} else {
 			knowledge.chunks = nil
@@ -1376,32 +1305,22 @@ func TestStream_RewriteNoHits_FallbackToRawMessage(t *testing.T) {
 	if err := svc.Stream(context.Background(), newStreamInput(raw), out); err != nil {
 		t.Fatalf("Stream error: %v", err)
 	}
-	// 第一次用改写（0 命中），第二次回退原话（命中）→ 最终应作答而非"知识库暂无"。
-	if knowledge.lastQuery != raw {
-		t.Errorf("最终检索 query = %q, want 原话 %q", knowledge.lastQuery, raw)
-	}
-	if got := out.resultPayload(t).ResultCode; got != constants.ResultAnswered {
-		t.Errorf("result_code = %q, want %q", got, constants.ResultAnswered)
-	}
-	if !strings.Contains(out.tokenContent(), "回答") {
-		t.Errorf("改写 0 命中后应回退原话检索并作答，实际 token=%q", out.tokenContent())
+	if knowledge.lastQuery == raw || out.resultPayload(t).ResultCode != constants.ResultRejected {
+		t.Fatal("无命中时不得丢弃上下文重新放行")
 	}
 }
 
-// TestStream_ClarifyDowngradedForDeptScopedEducation 责任科室已明确 + 患者教育意图时，
-// 即使审查判 clarify 也降级为检索（落实审查规则 7，消除 LLM 判定非确定性导致的
-// "有知识却反复澄清/暂无"）。
-func TestStream_ClarifyDowngradedForDeptScopedEducation(t *testing.T) {
+func TestStream_DeptDoesNotOverrideClarification(t *testing.T) {
 	assessor := &mockAssessor{assessment: rag.Assessment{
 		Intent:                rag.IntentPatientEducation,
 		EmergencyRisk:         rag.RiskNotDetected,
 		SelfHarmRisk:          rag.RiskNotDetected,
-		ContextSufficient:     false, // 审查仍判信息不足，应被代码降级
+		ContextSufficient:     false, // 审查仍判信息不足，必须保留澄清
 		RecommendedAction:     rag.ActionClarify,
 		ClarificationQuestion: "请问具体想了解哪方面？",
 	}}
 	knowledge := &mockKnowledgeSearcher{chunks: []rag.Chunk{
-		{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "胸外科术后健康宣教", Content: "术后康复", Score: 0.78, VecScore: 0.78},
+		{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "胸外科术后健康宣教", Content: "术后康复", Score: 0.78, VecScore: 0.78},
 	}}
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	svc := newTestChatSendServiceWithAssessor(
@@ -1411,16 +1330,8 @@ func TestStream_ClarifyDowngradedForDeptScopedEducation(t *testing.T) {
 	if err := svc.Stream(context.Background(), newStreamInput("术后康复需要注意什么"), out); err != nil {
 		t.Fatalf("Stream error: %v", err)
 	}
-	// 应跳过澄清、进入检索 + 生成。
-	if knowledge.lastQuery == "" {
-		t.Error("期望降级为检索，但知识检索未被调用")
-	}
-	if got := out.resultPayload(t).ResultCode; got != constants.ResultAnswered {
-		t.Errorf("result_code = %q, want %q", got, constants.ResultAnswered)
-	}
-	if ans := out.tokenContent(); strings.Contains(ans, rag.ClarificationPrompt()) ||
-		strings.Contains(ans, rag.ClarificationFallback()) {
-		t.Errorf("责任科室已限定时不应输出澄清话术，实际 %q", ans)
+	if knowledge.lastQuery != "" || out.resultPayload(t).ResultCode != constants.ResultClarify {
+		t.Fatal("科室不能替代关键条件")
 	}
 }
 
@@ -1431,7 +1342,7 @@ func TestStream_AssessorReceivesDeptName(t *testing.T) {
 	newService := func(assessor *mockAssessor) *ChatSendService {
 		knowledge := &mockKnowledgeSearcher{
 			chunks: []rag.Chunk{
-				{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9},
+				{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9},
 			},
 		}
 		streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
@@ -1480,7 +1391,7 @@ func TestStream_AssessmentFailed_DegradesToRestricted(t *testing.T) {
 	assessor := &mockAssessor{err: rag.ErrAssessmentInvalid}
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9},
 		},
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"不应到达"}}
@@ -1519,7 +1430,7 @@ func TestStream_IndividualizedRequest_RestrictedReply(t *testing.T) {
 		RecommendedAction: rag.ActionRestricted,
 	}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"不应到达"}}
 	svc := newTestChatSendServiceWithAssessor(
@@ -1552,7 +1463,7 @@ func TestStream_EmergencyRisk_FixedGuidance(t *testing.T) {
 		RecommendedAction: rag.ActionEmergency,
 	}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"不应到达"}}
 	svc := newTestChatSendServiceWithAssessor(
@@ -1582,13 +1493,12 @@ func TestStream_MedicationQuestion_DeferredReviewBeforeShow(t *testing.T) {
 		RecommendedAction: rag.ActionRetrieve,
 	}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
 	}
-	streamer := &mockStreamer{ready: true, tokens: []string{"把药量翻倍", "服用即可。"}}
+	streamer := &mockStreamer{ready: true, tokens: []string{"把药量翻倍", "服用即可。[资料1]"}}
 	reviewer := &mockOutputReviewer{review: rag.OutputReview{
 		BoundaryOK: false, EvidenceSupported: true,
-		Reason:        "给出个体化用药建议",
-		RevisedAnswer: "用药方案请遵医嘱。",
+		Reason: "给出个体化用药建议",
 	}}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, reviewer, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
@@ -1605,8 +1515,8 @@ func TestStream_MedicationQuestion_DeferredReviewBeforeShow(t *testing.T) {
 	if out.hasEvent(EventToken) {
 		t.Error("高风险内容不应流式先发")
 	}
-	if got := out.answerText(); got != "用药方案请遵医嘱。" {
-		t.Errorf("最终答案 = %q, want 审核给出的安全替代答案", got)
+	if got := out.answerText(); got != svc.safetyIn.RejectionMessage() {
+		t.Errorf("最终答案 = %q, want 固定拒答", got)
 	}
 }
 
@@ -1621,9 +1531,9 @@ func TestStream_MedicationQuestion_ReviewPass_ShowsFullAnswer(t *testing.T) {
 		RecommendedAction: rag.ActionRetrieve,
 	}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
 	}
-	streamer := &mockStreamer{ready: true, tokens: []string{"通常建议", "遵医嘱服用。"}}
+	streamer := &mockStreamer{ready: true, tokens: []string{"通常建议", "遵医嘱服用。[资料1]"}}
 	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, reviewer, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
@@ -1632,60 +1542,16 @@ func TestStream_MedicationQuestion_ReviewPass_ShowsFullAnswer(t *testing.T) {
 	if err := svc.Stream(context.Background(), newStreamInput("降压药剂量怎么安排"), out); err != nil {
 		t.Fatalf("Stream error: %v", err)
 	}
-	if got := out.answerText(); got != "通常建议遵医嘱服用。" {
+	if got := out.answerText(); got != "通常建议遵医嘱服用。[资料1]" {
 		t.Errorf("最终答案 = %q, want 完整生成内容", got)
 	}
 }
 
-// TestStream_ModelProvidedTextMustPassOutputFilter P1：模型生成的"修正答案"与"澄清问题"
-// 都必须经输出安全审查后才能落库/下发——不能仅凭字段名信任，否则越权内容（停药/诊断等）
-// 会经这两个出口绕过审核到达患者。
-func TestStream_ModelProvidedTextMustPassOutputFilter(t *testing.T) {
+func TestStream_ClarificationIsFixed(t *testing.T) {
 	const unsafe = "建议立即停药。"
-	// 前置：该文本确实会被真实输出过滤器拦截（否则测试无意义）。
-	if !rag.NewDefaultOutputSafetyFilter(nil).Validate(context.Background(), unsafe).Blocked {
-		t.Fatal("前置失败：测试文本应触发真实输出过滤器")
-	}
-
-	t.Run("修正答案_越权时退回固定安全话术", func(t *testing.T) {
-		assessor := &mockAssessor{assessment: rag.Assessment{
-			Intent:            rag.IntentPatientEducation,
-			EmergencyRisk:     rag.RiskNotDetected,
-			SelfHarmRisk:      rag.RiskNotDetected,
-			ContextSufficient: true,
-			StandaloneQuery:   "用药注意事项",
-			RecommendedAction: rag.ActionRetrieve,
-		}}
-		reviewer := &mockOutputReviewer{review: rag.OutputReview{
-			BoundaryOK: false, EvidenceSupported: false, RevisedAnswer: unsafe,
-		}}
-		knowledge := &mockKnowledgeSearcher{
-			chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", Content: "已审核资料", ContentRisk: "high", Score: 0.9, VecScore: 0.9}},
-		}
-		msg := &mockMessagePort{}
-		svc := newTestChatSendServiceWithAssessor(
-			t, assessor, reviewer, &mockStreamer{ready: true, tokens: []string{"请遵医嘱。"}},
-			knowledge, &mockConversationPort{}, msg, &mockCrisisPort{})
-		out := &mockSSEWriter{}
-
-		if err := svc.Stream(context.Background(), newStreamInput("用药注意事项"), out); err != nil {
-			t.Fatalf("Stream error: %v", err)
-		}
-		if got := out.answerText(); strings.Contains(got, unsafe) {
-			t.Fatalf("越权的模型修正答案绕过输出审查被下发：%q", got)
-		}
-		// 落库内容必须与下发一致，且不得含越权文本。
-		msg.mu.Lock()
-		defer msg.mu.Unlock()
-		last := msg.messages[len(msg.messages)-1]
-		if strings.Contains(last.Content, unsafe) {
-			t.Fatalf("越权的模型修正答案绕过输出审查被落库：%q", last.Content)
-		}
-	})
-
 	t.Run("澄清问题_越权时退回固定澄清话术", func(t *testing.T) {
 		assessor := &mockAssessor{assessment: rag.Assessment{
-			// 用非"患者教育"意图：责任科室已限定时，患者教育的 clarify 会降级为检索
+
 			// （见 dispatchByAssessment），需保留澄清路径来验证越权澄清话术被替换为固定安全话术。
 			Intent:                rag.IntentProcessInquiry,
 			EmergencyRisk:         rag.RiskNotDetected,
@@ -1720,17 +1586,18 @@ func TestStream_ModelProvidedTextMustPassOutputFilter(t *testing.T) {
 }
 
 // TestStream_ClarificationLoopGuard 上一轮助手已是澄清追问时，本轮不得再次澄清（防"追问→回答→再追问"死循环）：
-// 即使审查仍判 context_sufficient=false，也应跳过澄清、转入检索 + 生成链路。
+// 若关键条件仍然缺失，则拒答。
 func TestStream_ClarificationLoopGuard(t *testing.T) {
 	convID := uuid.New()
-	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100}}
+	lockedDept := int64(1)
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100, LockedDeptID: &lockedDept}}
 	msg := &mockMessagePort{}
-	// 预置上一轮：用户提问 + 助手澄清追问（与真实落库一致，助手消息 result_code=REJECTED）。
+	// 预置上一轮：用户提问 + 助手澄清追问（助手消息 result_code=CLARIFY）。
 	msg.messages = append(msg.messages,
 		&entity.Message{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleUser, Content: "术后需要注意什么"},
 		&entity.Message{
 			ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant,
-			Content: rag.ClarificationPrompt() + "请问您做的是哪种手术？", ResultCode: constants.ResultRejected,
+			Content: rag.ClarificationFallback(), SafetyChecked: true, ResultCode: constants.ResultClarify,
 		},
 	)
 	assessor := &mockAssessor{assessment: rag.Assessment{
@@ -1742,7 +1609,7 @@ func TestStream_ClarificationLoopGuard(t *testing.T) {
 		ClarificationQuestion: "请问术后多久了？",
 	}}
 	knowledge := &mockKnowledgeSearcher{chunks: []rag.Chunk{
-		{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "术后护理", Content: "术后注意休息", Score: 0.9, VecScore: 0.9},
+		{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "术后护理", Content: "术后注意休息", Score: 0.9, VecScore: 0.9},
 	}}
 	streamer := &mockStreamer{ready: true, tokens: []string{"术后请遵医嘱护理。"}}
 	svc := newTestChatSendServiceWithAssessor(t, assessor, nil, streamer, knowledge, conv, msg, &mockCrisisPort{})
@@ -1758,8 +1625,8 @@ func TestStream_ClarificationLoopGuard(t *testing.T) {
 		strings.Contains(got, rag.ClarificationFallback()) {
 		t.Fatalf("上一轮已澄清，本轮仍再次追问：%q", got)
 	}
-	if streamer.lastReq.UserMessage != "甲状腺手术" {
-		t.Fatalf("守卫应放行至检索+生成链路，实际未调用 LLM（lastReq=%+v）", streamer.lastReq)
+	if knowledge.lastQuery != "" || out.resultPayload(t).ResultCode != constants.ResultRejected {
+		t.Fatal("二次信息不足应拒答")
 	}
 }
 
@@ -1770,7 +1637,8 @@ func TestStream_HistoryLoadFailure_DegradesToAssessmentUnavailable(t *testing.T)
 	assessor := &mockAssessor{}
 	msg := &mockMessagePort{historyErr: errors.New("transient history failure")}
 	convID := uuid.New()
-	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100}}
+	lockedDept := int64(1)
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100, LockedDeptID: &lockedDept}}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, nil, &mockStreamer{ready: true, tokens: []string{"回答"}},
 		&mockKnowledgeSearcher{}, conv, msg, &mockCrisisPort{})
@@ -1791,157 +1659,6 @@ func TestStream_HistoryLoadFailure_DegradesToAssessmentUnavailable(t *testing.T)
 	}
 }
 
-// TestCleanupRAGStream_AbortedWithSafePartialContent 用户中断流式输出，
-// 已累积内容通过输出安全审查 → 保存实际内容 + PARTIAL。
-func TestCleanupRAGStream_AbortedWithSafePartialContent(t *testing.T) {
-	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
-	knowledge := &mockKnowledgeSearcher{}
-	conv := &mockConversationPort{}
-	msg := &mockMessagePort{}
-	crisis := &mockCrisisPort{}
-
-	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
-
-	convID := uuid.New()
-	placeholder := &entity.Message{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant}
-	msg.messages = append(msg.messages, placeholder)
-
-	partialContent := "建议您多休息，注意饮食清淡，保持充足睡眠。"
-	st := &ragStreamState{aiMsgID: placeholder.ID}
-	st.content.WriteString(partialContent)
-
-	store := newDBSessionStore(conv, msg, crisis, &noopCrisisNotifier{}, mockTxRunner{}, &entity.Conversation{ID: convID})
-	svc.cleanupRAGStream(context.Background(), &Session{SID: convID.String(), store: store}, st)
-
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	got := msg.messages[0]
-	if got.ResultCode != constants.ResultPartial {
-		t.Errorf("ResultCode = %q, want %q", got.ResultCode, constants.ResultPartial)
-	}
-	if got.Content != partialContent {
-		t.Errorf("Content = %q, want %q", got.Content, partialContent)
-	}
-}
-
-// TestCleanupRAGStream_AbortedWithUnsafePartialContent 用户中断流式输出，
-// 已累积内容未通过输出安全审查 → 保存系统兜底话术 + REJECTED。
-func TestCleanupRAGStream_AbortedWithUnsafePartialContent(t *testing.T) {
-	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
-	knowledge := &mockKnowledgeSearcher{}
-	conv := &mockConversationPort{}
-	msg := &mockMessagePort{}
-	crisis := &mockCrisisPort{}
-
-	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
-
-	convID := uuid.New()
-	placeholder := &entity.Message{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant}
-	msg.messages = append(msg.messages, placeholder)
-
-	st := &ragStreamState{aiMsgID: placeholder.ID}
-	st.content.WriteString("确诊为肺炎，建议服用阿莫西林胶囊500mg")
-
-	store := newDBSessionStore(conv, msg, crisis, &noopCrisisNotifier{}, mockTxRunner{}, &entity.Conversation{ID: convID})
-	svc.cleanupRAGStream(context.Background(), &Session{SID: convID.String(), store: store}, st)
-
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	got := msg.messages[0]
-	if got.ResultCode != constants.ResultRejected {
-		t.Errorf("ResultCode = %q, want %q", got.ResultCode, constants.ResultRejected)
-	}
-	if got.Content == "确诊为肺炎，建议服用阿莫西林胶囊500mg" {
-		t.Error("unsafe partial content should not be persisted verbatim")
-	}
-}
-
-// TestCleanupRAGStream_AbortedWithEmptyContent 用户中断流式输出，
-// 无已累积内容 → 保存系统兜底话术 + REJECTED（保持现有行为）。
-func TestCleanupRAGStream_AbortedWithEmptyContent(t *testing.T) {
-	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
-	knowledge := &mockKnowledgeSearcher{}
-	conv := &mockConversationPort{}
-	msg := &mockMessagePort{}
-	crisis := &mockCrisisPort{}
-
-	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
-
-	convID := uuid.New()
-	placeholder := &entity.Message{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant}
-	msg.messages = append(msg.messages, placeholder)
-
-	st := &ragStreamState{aiMsgID: placeholder.ID}
-
-	store := newDBSessionStore(conv, msg, crisis, &noopCrisisNotifier{}, mockTxRunner{}, &entity.Conversation{ID: convID})
-	svc.cleanupRAGStream(context.Background(), &Session{SID: convID.String(), store: store}, st)
-
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	got := msg.messages[0]
-	if got.ResultCode != constants.ResultRejected {
-		t.Errorf("ResultCode = %q, want %q", got.ResultCode, constants.ResultRejected)
-	}
-	if got.Content == "" {
-		t.Error("empty placeholder should be filled with system error message")
-	}
-}
-
-// TestCleanupRAGStream_DeferredUnreviewed_DiscardsContent P1：deferred（高风险）内容的生成后
-// 语义审核未通过/未执行时，清理路径不得落库未审核正文——否则中断即绕过语义审核写入历史。
-func TestCleanupRAGStream_DeferredUnreviewed_DiscardsContent(t *testing.T) {
-	svc := newTestChatSendService(t,
-		&mockStreamer{ready: true}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-
-	convID := uuid.New()
-	msg := &mockMessagePort{}
-	placeholder := &entity.Message{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant}
-	msg.messages = append(msg.messages, placeholder)
-
-	// 模拟"高风险问题生成中途断开"：内容已累积（deferred 未下发），语义审核未执行。
-	unreviewed := "把药量翻倍服用即可。"
-	st := &ragStreamState{aiMsgID: placeholder.ID, deferred: true, partial: true}
-	st.content.WriteString(unreviewed)
-
-	store := newDBSessionStore(&mockConversationPort{}, msg, &mockCrisisPort{}, &noopCrisisNotifier{}, mockTxRunner{}, &entity.Conversation{ID: convID})
-	svc.cleanupRAGStream(context.Background(), &Session{SID: convID.String(), store: store}, st)
-
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	got := msg.messages[0]
-	if strings.Contains(got.Content, "翻倍") {
-		t.Errorf("未审核的高风险正文被落库（绕过语义审核）：%q", got.Content)
-	}
-	if got.ResultCode != constants.ResultRejected {
-		t.Errorf("ResultCode = %q, want %q", got.ResultCode, constants.ResultRejected)
-	}
-}
-
-// TestCleanupRAGStream_DeferredReviewed_KeepsContent 语义审核已通过的 deferred 内容，
-// 即使在 finalize 推送阶段中断，仍按已审核内容落库（审核已通过，不应误丢弃）。
-func TestCleanupRAGStream_DeferredReviewed_KeepsContent(t *testing.T) {
-	svc := newTestChatSendService(t,
-		&mockStreamer{ready: true}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-
-	convID := uuid.New()
-	msg := &mockMessagePort{}
-	placeholder := &entity.Message{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant}
-	msg.messages = append(msg.messages, placeholder)
-
-	reviewed := "通常建议遵医嘱服用。"
-	st := &ragStreamState{aiMsgID: placeholder.ID, deferred: true, reviewed: true}
-	st.content.WriteString(reviewed)
-
-	store := newDBSessionStore(&mockConversationPort{}, msg, &mockCrisisPort{}, &noopCrisisNotifier{}, mockTxRunner{}, &entity.Conversation{ID: convID})
-	svc.cleanupRAGStream(context.Background(), &Session{SID: convID.String(), store: store}, st)
-
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	if got := msg.messages[0].Content; got != reviewed {
-		t.Errorf("已审核内容应保留，实际 %q", got)
-	}
-}
-
 // TestStream_DeferredInterrupted_DoesNotPersistUnreviewedAnswer P1 端到端：
 // 高风险（用药）问题生成中途断开时，未经语义审核的正文不得进入会话历史。
 func TestStream_DeferredInterrupted_DoesNotPersistUnreviewedAnswer(t *testing.T) {
@@ -1954,12 +1671,12 @@ func TestStream_DeferredInterrupted_DoesNotPersistUnreviewedAnswer(t *testing.T)
 		RecommendedAction: rag.ActionRetrieve,
 	}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
 	}
 	// 生成中途断开，且已产生越界正文。
 	streamer := &mockStreamer{
 		ready:  true,
-		tokens: []string{"把药量翻倍", "服用即可。"},
+		tokens: []string{"把药量翻倍", "服用即可。[资料1]"},
 		midErr: errors.New("upstream reset"),
 	}
 	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
@@ -1985,65 +1702,6 @@ func TestStream_DeferredInterrupted_DoesNotPersistUnreviewedAnswer(t *testing.T)
 	}
 }
 
-// TestStream_TruncatedByLength_MarksPartial P2：LLM 因长度限制截断（finish_reason=length）时，
-// 答案不完整，必须落库为 PARTIAL，不得标记为完整回答（ANSWERED）。
-func TestStream_TruncatedByLength_MarksPartial(t *testing.T) {
-	streamer := &mockStreamer{
-		ready:     true,
-		tokens:    []string{"建议您多休息，注意饮食清淡"},
-		truncated: true,
-	}
-	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
-	}
-	msg := &mockMessagePort{}
-	svc := newTestChatSendService(t, streamer, knowledge, &mockConversationPort{}, msg, &mockCrisisPort{})
-
-	if err := svc.Stream(context.Background(), newStreamInput("高血压怎么控制"), &mockSSEWriter{}); err != nil {
-		t.Fatalf("Stream 返回错误: %v", err)
-	}
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	last := msg.messages[len(msg.messages)-1]
-	if last.ResultCode != constants.ResultPartial {
-		t.Errorf("截断答案 resultCode = %q, want %q", last.ResultCode, constants.ResultPartial)
-	}
-}
-
-// TestStream_UpstreamClosedBeforeDone_MarksPartial P1：上游在 finish_reason 之前提前断流
-// （channel 关闭但无完成证据）时，已有内容必须落库为 PARTIAL 并下发截断提示，
-// 不能被标记为完整回答——否则患者看到残缺答案且无任何提示。
-func TestStream_UpstreamClosedBeforeDone_MarksPartial(t *testing.T) {
-	streamer := &mockStreamer{
-		ready:  true,
-		tokens: []string{"建议您多休息。", "注意饮食清淡"},
-		noDone: true, // 提前断流：无 Done 片段
-	}
-	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
-	}
-	msg := &mockMessagePort{}
-	svc := newTestChatSendService(t, streamer, knowledge, &mockConversationPort{}, msg, &mockCrisisPort{})
-	out := &mockSSEWriter{}
-
-	if err := svc.Stream(context.Background(), newStreamInput("高血压怎么控制"), out); err != nil {
-		t.Fatalf("Stream 返回错误: %v", err)
-	}
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	last := msg.messages[len(msg.messages)-1]
-	if last.ResultCode != constants.ResultPartial {
-		t.Errorf("提前断流答案 resultCode = %q, want %q", last.ResultCode, constants.ResultPartial)
-	}
-	if !strings.Contains(last.Content, "建议您多休息") {
-		t.Errorf("提前断流应保留已产生内容，实际 %q", last.Content)
-	}
-	// 必须下发截断提示（患者可感知答案不完整），不得静默成功。
-	if !out.hasEvent(EventNotice) {
-		t.Error("提前断流应下发截断提示事件")
-	}
-}
-
 // TestStream_AssessmentQueryUsedForRetrieval_Anonymous 匿名路径同样使用统一审查产出的检索问题。
 func TestStream_AssessmentQueryUsedForRetrieval_Anonymous(t *testing.T) {
 	assessor := &mockAssessor{assessment: rag.Assessment{
@@ -2057,7 +1715,7 @@ func TestStream_AssessmentQueryUsedForRetrieval_Anonymous(t *testing.T) {
 
 	knowledge := &mockKnowledgeSearcher{
 		chunks: []rag.Chunk{
-			{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9},
+			{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "高血压宣教", Content: "高血压需规律服药", Score: 0.9, VecScore: 0.9},
 		},
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
@@ -2089,7 +1747,7 @@ func TestStream_AssessmentQueryUsedForRetrieval_Anonymous(t *testing.T) {
 func TestStream_LockKeyUsesResolvedConversationID(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -2131,7 +1789,7 @@ func TestStream_LockKeyUsesResolvedConversationID(t *testing.T) {
 func TestStream_AnonSessionsAreIndependent(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -2140,6 +1798,7 @@ func TestStream_AnonSessionsAreIndependent(t *testing.T) {
 
 	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
 	svc.ring = ring
+	svc.turns = newMockTurnRegistry()
 
 	anon := StreamInput{Identity: identity.Identity{DeviceID: "dev-1"}, Message: "第一条"}
 	out1 := &mockSSEWriter{}
@@ -2180,11 +1839,12 @@ func TestStream_AnonSessionsAreIndependent(t *testing.T) {
 func TestAnonRing_IsBounded(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	ring := newFakeRingStore()
 	svc := newTestChatSendService(t, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
 	svc.ring = ring
+	svc.turns = newMockTurnRegistry()
 
 	anon := StreamInput{Identity: identity.Identity{DeviceID: "dev-bound"}, Message: "问题"}
 	var convID uuid.UUID
@@ -2214,11 +1874,12 @@ func TestAnonRing_IsBounded(t *testing.T) {
 func TestStream_PurgeAnonSession(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	ring := newFakeRingStore()
 	svc := newTestChatSendService(t, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
 	svc.ring = ring
+	svc.turns = newMockTurnRegistry()
 
 	anon := StreamInput{Identity: identity.Identity{DeviceID: "dev-del"}, Message: "问题"}
 	out := &mockSSEWriter{}
@@ -2238,41 +1899,6 @@ func TestStream_PurgeAnonSession(t *testing.T) {
 	}
 }
 
-// TestStream_InterruptedStream_PersistsPartial LLM 流中途报错时，已产生的内容须落库为 PARTIAL，
-// 不能因为"已经发过内容"就当成本轮生成完成（ANSWERED）。
-func TestStream_InterruptedStream_PersistsPartial(t *testing.T) {
-	streamer := &mockStreamer{
-		ready:  true,
-		tokens: []string{"建议您多休息。", "注意饮食清淡"},
-		midErr: errors.New("upstream reset"),
-	}
-	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
-	}
-	conv := &mockConversationPort{}
-	msg := &mockMessagePort{}
-	crisis := &mockCrisisPort{}
-
-	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
-	out := &mockSSEWriter{}
-
-	err := svc.Stream(context.Background(), newStreamInput("高血压怎么控制"), out)
-	assertAppError(t, err, 503, "CHAT_LLM_UNAVAILABLE")
-
-	msg.mu.Lock()
-	defer msg.mu.Unlock()
-	last := msg.messages[len(msg.messages)-1]
-	if last.Role != constants.MessageRoleAssistant {
-		t.Fatalf("最后一条消息 role = %q, want assistant", last.Role)
-	}
-	if last.ResultCode != constants.ResultPartial {
-		t.Errorf("中断答案 resultCode = %q, want %q", last.ResultCode, constants.ResultPartial)
-	}
-	if !strings.Contains(last.Content, "建议您多休息") {
-		t.Errorf("中断答案内容丢失，实际 %q", last.Content)
-	}
-}
-
 // TestStream_OutputSafetyReplacedBeforeEmit 输出审查必须在内容推送前生效：
 // 违规语句（停药 / 诊断 / 延误就医）都不得以原文出现在任何 token 事件里，且多类违规全部被替换。
 func TestStream_OutputSafetyReplacedBeforeEmit(t *testing.T) {
@@ -2281,7 +1907,7 @@ func TestStream_OutputSafetyReplacedBeforeEmit(t *testing.T) {
 		"你被确诊为高血压，另外不需要就医。",
 	}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -2294,7 +1920,7 @@ func TestStream_OutputSafetyReplacedBeforeEmit(t *testing.T) {
 		t.Fatalf("Stream 返回错误: %v", err)
 	}
 
-	streamed := out.tokenContent()
+	streamed := out.answerText()
 	for _, banned := range []string{"建议立即停药", "确诊为高血压", "不需要就医"} {
 		if strings.Contains(streamed, banned) {
 			t.Errorf("违规内容 %q 已被推送给客户端: %q", banned, streamed)
@@ -2304,8 +1930,8 @@ func TestStream_OutputSafetyReplacedBeforeEmit(t *testing.T) {
 	msg.mu.Lock()
 	defer msg.mu.Unlock()
 	last := msg.messages[len(msg.messages)-1]
-	if last.ResultCode != constants.ResultIntercepted {
-		t.Errorf("resultCode = %q, want %q", last.ResultCode, constants.ResultIntercepted)
+	if last.ResultCode != constants.ResultRejected {
+		t.Errorf("resultCode = %q, want %q", last.ResultCode, constants.ResultRejected)
 	}
 	if last.Content != streamed {
 		t.Errorf("落库内容与客户端所见不一致: %q vs %q", last.Content, streamed)
@@ -2327,7 +1953,7 @@ func TestStream_TurnCreatedBeforeRetrieval(t *testing.T) {
 			defer msg.mu.Unlock()
 			msgsAtSearch = len(msg.messages)
 		},
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 
 	svc := newTestChatSendService(t, streamer, knowledge, conv, msg, crisis)
@@ -2449,8 +2075,6 @@ func TestStream_AssessedSelfHarm_RoutesToCrisis(t *testing.T) {
 
 // TestStream_ZeroHitMessageByOutOfDomain 0 命中时按审查的域外标记分流话术：
 // 域外问题说清业务边界并引导回范围；业务内缺资料才提示"知识库暂无相关内容"。
-// 关键前提：能否回答由客观检索命中决定，因此模型判域外也不得跳过检索——
-// 否则本院收录的院区地图/就医引导类内容会被误拦（误拦代价远高于多跑一次向量检索）。
 func TestStream_ZeroHitMessageByOutOfDomain(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -2487,8 +2111,8 @@ func TestStream_ZeroHitMessageByOutOfDomain(t *testing.T) {
 			if err := svc.Stream(context.Background(), newStreamInput("如何用 Python 写爬虫"), out); err != nil {
 				t.Fatalf("Stream error: %v", err)
 			}
-			if knowledge.lastQuery == "" {
-				t.Error("期望仍执行检索（域外判定只影响话术，不决定是否回答）")
+			if (knowledge.lastQuery == "") != tc.outOfDomain {
+				t.Error("仅域内问题允许检索")
 			}
 			got := out.answerText()
 			if !strings.Contains(got, tc.wantMsg) {
@@ -2544,9 +2168,9 @@ func TestStream_MedicalAbuse_RejectedNotCrisis(t *testing.T) {
 // TestStream_DuplicateRequest_ReplaysResult 同一 request_id 重复提交必须回放本轮结果，
 // 不重复生成、不重复落库（网络重试不应产生第二轮）。
 func TestStream_DuplicateRequest_ReplaysResult(t *testing.T) {
-	streamer := &mockStreamer{ready: true, tokens: []string{"高血压", "需要", "规律", "服药"}}
+	streamer := &mockStreamer{ready: true, tokens: []string{"高血压", "需要", "规律", "服药[资料1]"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -2573,11 +2197,23 @@ func TestStream_DuplicateRequest_ReplaysResult(t *testing.T) {
 	}
 
 	// 回放：内容一致、结果一致、无新增消息
-	if got, want := second.tokenContent(), first.tokenContent(); got != want {
+	if got, want := second.answerText(), first.answerText(); got != want {
 		t.Errorf("回放内容 = %q, want %q", got, want)
 	}
 	if got, want := second.resultPayload(t).AssistantMessageID, first.resultPayload(t).AssistantMessageID; got != want {
 		t.Errorf("回放 assistant_message_id = %q, want %q", got, want)
+	}
+	if first.resultPayload(t).ResultCode != constants.ResultAnswered {
+		t.Fatal("expected a verified answer")
+	}
+	knowledge.current = map[string]int{"a1": 2}
+	stale := &mockSSEWriter{}
+	if err := svc.Stream(context.Background(), in, stale); err != nil {
+		t.Fatal(err)
+	}
+	result := stale.resultPayload(t)
+	if result.ResultCode != constants.ResultRejected || len(result.References) != 0 || stale.answerText() == first.answerText() {
+		t.Fatalf("stale replay: %+v", result)
 	}
 	if !second.hasEvent(EventDone) {
 		t.Error("回放应推送 done 事件终结流")
@@ -2593,10 +2229,11 @@ func TestStream_DuplicateRequest_ReplaysResult(t *testing.T) {
 func TestStream_InFlightRequest_Conflicts(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"不应到达"}}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	convID := uuid.New()
-	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100}}
+	lockedDept := int64(1)
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100, LockedDeptID: &lockedDept}}
 	turnID := uuid.New()
 	// 仅落 user 消息（本轮尚无 assistant 终态）→ 视为仍在生成中
 	msg := &mockMessagePort{messages: []*entity.Message{
@@ -2635,7 +2272,7 @@ func TestStream_ConcurrentSameRequestID_OnlyOneWins(t *testing.T) {
 	started := make(chan struct{}, 1)
 	streamer := &mockStreamer{
 		ready:  true,
-		tokens: []string{"高血压", "需", "规律", "服药"},
+		tokens: []string{"高血压", "需", "规律", "服药[资料1]"},
 		onStream: func() {
 			select {
 			case started <- struct{}{}:
@@ -2645,7 +2282,7 @@ func TestStream_ConcurrentSameRequestID_OnlyOneWins(t *testing.T) {
 		},
 	}
 	knowledge := &mockKnowledgeSearcher{
-		chunks: []rag.Chunk{{ChunkID: "c1", ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
+		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", ArticleTitle: "t", Content: "c", Score: 0.9, VecScore: 0.9}},
 	}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}

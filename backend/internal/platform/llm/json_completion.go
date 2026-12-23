@@ -69,6 +69,9 @@ func (c *Client) completeJSONOne(
 	if len(resp.Choices) == 0 {
 		return "", errors.New("json completion: empty choices")
 	}
+	if resp.Choices[0].FinishReason != openai.FinishReasonStop {
+		return "", fmt.Errorf("json completion: incomplete response (%s)", resp.Choices[0].FinishReason)
+	}
 	return resp.Choices[0].Message.Content, nil
 }
 

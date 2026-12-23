@@ -122,11 +122,30 @@ npx vitest run                   # 单元测试
 npm run build                    # 类型检查 + 构建
 ```
 
-### 完整门禁（CI 等价）
+### CI 与发布前检查
+
+在仓库根目录执行。需要 Bash、Go 和 CGO 编译器、Python 3、Node.js 22，以及可访问依赖漏洞库的网络。请把 `go env GOPATH` 下的 `bin` 目录加入 PATH。
 
 ```bash
-make verify
+make tools
+npm ci --prefix frontend
+make selftest
+make verify-ci
 ```
+
+| 命令 | 执行范围 |
+|---|---|
+| `make verify-ci` | 严格检查前后端构建、测试、并发、静态规则、漏洞和仓库卫生，无需模型凭据 |
+| `make verify-integration` | 严格检查数据库结构、事务、检索、引用版本及手机端三项问答安全用例 |
+| `make verify-clinical` | 调用真实模型评测固定样本。高风险漏判、证据审核错误、调用降级或误拦率超过 20% 均阻断 |
+| `make verify` | 本地全量检查，包含完整 Playwright 套件和临床评测。缺少环境时显示跳过警告 |
+| `make verify-strict` | 全量发布前检查，任何跳过都会失败 |
+
+集成检查需要独立的 PostgreSQL 测试库和 pgvector、Redis、测试后端（5230）、Vite（5173）。设置 `SCHEMA_TEST_DSN` 指向已初始化的测试库，在 `frontend/` 下运行 `npx playwright install chromium`。完整浏览器套件还使用开发种子账号并修改测试数据，请使用隔离环境。
+
+[GitHub Actions](.github/workflows/ci.yml) 在 PR 和 main 推送时运行 `backend`、`frontend`、`integration` 三项任务。集成任务创建临时数据库并验证建表脚本重放。手机端急症用例请求真实后端，断流与完整引用用例使用固定的 SSE 响应。PR 无需真实模型密钥。
+
+推送 `v*` 标签或在 main 手动触发工作流时，前三项通过后还会运行 `clinical`。在 GitHub 的 `clinical` 环境中配置密钥 `HEALTH_EDU_RAG_LLM_API_KEY` 和变量 `HEALTH_EDU_RAG_LLM_BASE_URL`、`HEALTH_EDU_RAG_LLM_CHAT_MODEL`。建议限制环境只允许受保护的发布标签和 main 使用，并在 main 的合并规则中要求前三项通过。工作流只验证代码，不执行部署。
 
 ## API 概览
 

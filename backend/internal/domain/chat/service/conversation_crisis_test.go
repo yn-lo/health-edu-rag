@@ -94,7 +94,7 @@ func (m *mockMsgRepo) RecentFeedback(_ context.Context, limit int, deptID int64)
 func TestConversationService_List(t *testing.T) {
 	t.Run("正常返回列表", func(t *testing.T) {
 		c1 := &entity.Conversation{ID: uuid.New(), Title: "会话1", CreatedAt: time.Now(), LastMessageAt: time.Now()}
-		svc := NewConversationService(&mockConvRepo{list: []*entity.Conversation{c1}}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{list: []*entity.Conversation{c1}}, &mockMsgRepo{})
 		items, total, err := svc.List(context.Background(), 1, false, 10, 0)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -108,7 +108,7 @@ func TestConversationService_List(t *testing.T) {
 	})
 
 	t.Run("repo错误_向上传播", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{listErr: errors.New("db down")}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{listErr: errors.New("db down")}, &mockMsgRepo{})
 		_, _, err := svc.List(context.Background(), 1, false, 10, 0)
 		if err == nil {
 			t.Fatal("期望 error，实际 nil")
@@ -120,7 +120,7 @@ func TestConversationService_Get(t *testing.T) {
 	t.Run("存在_返回详情", func(t *testing.T) {
 		id := uuid.New()
 		c := &entity.Conversation{ID: id, Title: "测试", CreatedAt: time.Now(), LastMessageAt: time.Now()}
-		svc := NewConversationService(&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{id: c}}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{items: map[uuid.UUID]*entity.Conversation{id: c}}, &mockMsgRepo{})
 		resp, err := svc.Get(context.Background(), id, 1)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -131,13 +131,13 @@ func TestConversationService_Get(t *testing.T) {
 	})
 
 	t.Run("不存在_返回404", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{}}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{items: map[uuid.UUID]*entity.Conversation{}}, &mockMsgRepo{})
 		_, err := svc.Get(context.Background(), uuid.New(), 1)
 		assertAppErr(t, err, 404, "CHAT_CONVERSATION_NOT_FOUND")
 	})
 
 	t.Run("repo错误_向上传播", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{getErr: errors.New("db down")}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{getErr: errors.New("db down")}, &mockMsgRepo{})
 		_, err := svc.Get(context.Background(), uuid.New(), 1)
 		if err == nil {
 			t.Fatal("期望 error，实际 nil")
@@ -147,7 +147,7 @@ func TestConversationService_Get(t *testing.T) {
 
 func TestConversationService_Patch(t *testing.T) {
 	t.Run("全nil_返回422", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{}, &mockMsgRepo{})
 		_, err := svc.Patch(context.Background(), uuid.New(), 1, PatchInput{})
 		assertAppErr(t, err, 422, "CHAT_PATCH_EMPTY")
 	})
@@ -155,7 +155,7 @@ func TestConversationService_Patch(t *testing.T) {
 	t.Run("正常更新标题", func(t *testing.T) {
 		title := "新标题"
 		patched := &entity.Conversation{ID: uuid.New(), Title: "新标题", CreatedAt: time.Now(), LastMessageAt: time.Now()}
-		svc := NewConversationService(&mockConvRepo{patchResult: patched}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{patchResult: patched}, &mockMsgRepo{})
 		resp, err := svc.Patch(context.Background(), uuid.New(), 1, PatchInput{Title: &title})
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -167,14 +167,14 @@ func TestConversationService_Patch(t *testing.T) {
 
 	t.Run("patch返回nil_返回404", func(t *testing.T) {
 		title := "标题"
-		svc := NewConversationService(&mockConvRepo{patchResult: nil}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{patchResult: nil}, &mockMsgRepo{})
 		_, err := svc.Patch(context.Background(), uuid.New(), 1, PatchInput{Title: &title})
 		assertAppErr(t, err, 404, "CHAT_CONVERSATION_NOT_FOUND")
 	})
 
 	t.Run("repo错误_向上传播", func(t *testing.T) {
 		title := "标题"
-		svc := NewConversationService(&mockConvRepo{patchErr: errors.New("db down")}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{patchErr: errors.New("db down")}, &mockMsgRepo{})
 		_, err := svc.Patch(context.Background(), uuid.New(), 1, PatchInput{Title: &title})
 		if err == nil {
 			t.Fatal("期望 error，实际 nil")
@@ -184,7 +184,7 @@ func TestConversationService_Patch(t *testing.T) {
 
 func TestConversationService_Delete(t *testing.T) {
 	t.Run("存在_删除成功", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{deleteRows: 1}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{deleteRows: 1}, &mockMsgRepo{})
 		err := svc.Delete(context.Background(), uuid.New(), 1)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -192,13 +192,13 @@ func TestConversationService_Delete(t *testing.T) {
 	})
 
 	t.Run("不存在_返回404", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{deleteRows: 0}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{deleteRows: 0}, &mockMsgRepo{})
 		err := svc.Delete(context.Background(), uuid.New(), 1)
 		assertAppErr(t, err, 404, "CHAT_CONVERSATION_NOT_FOUND")
 	})
 
 	t.Run("repo错误_向上传播", func(t *testing.T) {
-		svc := NewConversationService(&mockConvRepo{deleteErr: errors.New("db down")}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{deleteErr: errors.New("db down")}, &mockMsgRepo{})
 		err := svc.Delete(context.Background(), uuid.New(), 1)
 		if err == nil {
 			t.Fatal("期望 error，实际 nil")
@@ -208,7 +208,7 @@ func TestConversationService_Delete(t *testing.T) {
 
 func TestConversationService_ListMessages(t *testing.T) {
 	t.Run("会话不存在_返回404", func(t *testing.T) {
-		svc := NewConversationService(
+		svc := NewConversationService(&mockKnowledgeSearcher{},
 			&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{}},
 			&mockMsgRepo{},
 		)
@@ -223,7 +223,7 @@ func TestConversationService_ListMessages(t *testing.T) {
 			ID: uuid.New(), ConversationID: convID, Role: "user",
 			Content: "你好", CreatedAt: time.Now(),
 		}
-		svc := NewConversationService(
+		svc := NewConversationService(&mockKnowledgeSearcher{},
 			&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{convID: conv}},
 			&mockMsgRepo{msgs: []*entity.Message{msg}},
 		)
@@ -245,9 +245,9 @@ func TestConversationService_ListMessages(t *testing.T) {
 		}
 		newer := &entity.Message{
 			ID: uuid.New(), ConversationID: convID, Role: "assistant",
-			Content: "第二条", CreatedAt: time.Now(),
+			Content: "第二条", SafetyChecked: true, ResultCode: "CLARIFY", CreatedAt: time.Now(),
 		}
-		svc := NewConversationService(
+		svc := NewConversationService(&mockKnowledgeSearcher{},
 			&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{convID: conv}},
 			// repo 按 created_at DESC 返回（游标分页语义），service 应反转为升序供前端渲染
 			&mockMsgRepo{msgs: []*entity.Message{newer, older}},
@@ -267,7 +267,7 @@ func TestConversationService_ListMessages(t *testing.T) {
 	t.Run("LastMessageAt零值_序列化为null", func(t *testing.T) {
 		id := uuid.New()
 		c := &entity.Conversation{ID: id, Title: "新会话", CreatedAt: time.Now()} // LastMessageAt 零值
-		svc := NewConversationService(&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{id: c}}, &mockMsgRepo{})
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{items: map[uuid.UUID]*entity.Conversation{id: c}}, &mockMsgRepo{})
 		resp, err := svc.Get(context.Background(), id, 1)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -280,14 +280,16 @@ func TestConversationService_ListMessages(t *testing.T) {
 	t.Run("消息含ResultCode和References", func(t *testing.T) {
 		convID := uuid.New()
 		conv := &entity.Conversation{ID: convID, Title: "测试", CreatedAt: time.Now(), LastMessageAt: time.Now()}
-		rc := "CRISIS_DETECTED"
+		dept := int64(1)
+		conv.LockedDeptID = &dept
+		rc := "ANSWERED"
 		msg := &entity.Message{
 			ID: uuid.New(), ConversationID: convID, Role: "assistant",
-			Content: "安全提示", ResultCode: rc,
-			ReferencedChunks: []entity.Reference{{ChunkID: "c1", ArticleID: "a1", Score: 0.9}},
+			Content: "安全提示[资料1]", SafetyChecked: true, ResultCode: rc,
+			ReferencedChunks: []entity.Reference{{ChunkID: "c1", ArticleID: "a1", ArticleVersion: 1, Score: 0.9}},
 			CreatedAt:        time.Now(),
 		}
-		svc := NewConversationService(
+		svc := NewConversationService(&mockKnowledgeSearcher{},
 			&mockConvRepo{items: map[uuid.UUID]*entity.Conversation{convID: conv}},
 			&mockMsgRepo{msgs: []*entity.Message{msg}},
 		)
@@ -524,7 +526,7 @@ func TestCrisisService_Handle(t *testing.T) {
 func TestConversationService_FeedbackStats_DepartmentIsolation(t *testing.T) {
 	t.Run("普通医护_按本科室过滤", func(t *testing.T) {
 		msg := &mockMsgRepo{}
-		svc := NewConversationService(&mockConvRepo{}, msg)
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{}, msg)
 		if _, err := svc.FeedbackStats(context.Background(),
 			CrisisActor{UserID: 1, Role: constants.RoleDoctor, DeptID: 10}, 20); err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -536,7 +538,7 @@ func TestConversationService_FeedbackStats_DepartmentIsolation(t *testing.T) {
 
 	t.Run("超管_不限科室", func(t *testing.T) {
 		msg := &mockMsgRepo{}
-		svc := NewConversationService(&mockConvRepo{}, msg)
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{}, msg)
 		if _, err := svc.FeedbackStats(context.Background(),
 			CrisisActor{UserID: 1, Role: constants.RoleSuperAdmin, DeptID: 10}, 20); err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
@@ -549,7 +551,7 @@ func TestConversationService_FeedbackStats_DepartmentIsolation(t *testing.T) {
 	// P1：非超管未绑定科室（DeptID=0）不得被仓储解释为"不过滤科室"，否则跨科室泄露反馈正文。
 	t.Run("非超管未绑定科室_返回403", func(t *testing.T) {
 		msg := &mockMsgRepo{}
-		svc := NewConversationService(&mockConvRepo{}, msg)
+		svc := NewConversationService(&mockKnowledgeSearcher{}, &mockConvRepo{}, msg)
 		_, err := svc.FeedbackStats(context.Background(),
 			CrisisActor{UserID: 1, Role: constants.RoleDoctor, DeptID: 0}, 20)
 		assertAppErr(t, err, 403, "CHAT_FEEDBACK_FORBIDDEN")

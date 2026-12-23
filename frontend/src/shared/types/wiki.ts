@@ -25,6 +25,7 @@ export interface ArticlePublic {
 
 /** 文章详情（对齐后端 ArticleDetailDTO） */
 export interface ArticleDetail {
+  applicable_population: string;
   id: number;
   title: string;
   content: string;

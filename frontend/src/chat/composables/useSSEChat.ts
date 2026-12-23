@@ -1,6 +1,7 @@
 import { onUnmounted, ref, shallowRef } from 'vue'
 import { openChatStream, type ChatStreamRequest } from '@/shared/api/chat'
 import { type NoticeKind, type Reference, type SSEEvent, type TurnResult } from '@/shared/types/chat'
+import { getAccessToken } from '@/shared/api/client'
 import { parseSSELine } from './sseParse'
 
 interface UseSSEChatOptions {
@@ -8,19 +9,26 @@ interface UseSSEChatOptions {
   selectedDeptId?: number
 }
 
-/**
- * SSE 流式问答 — POST + JSON body，解析后端标准 SSE 帧（event: <type>\ndata: <payload>\n\n）。
- * 后端事件：conversation / token / references / answer_replaced / notice / crisis / result / error / done。
- *
- * 语义约定：
- *   - token + answer_replaced 构成**答案正文**（与持久化内容一致）；
- *   - notice 是面向用户的独立提示（紧急就医 / 超时），不混入正文；
- *   - result 是本轮权威结果（真实消息 ID / 最终 result_code / 最终引用），
- *     前端据此替换本地乐观消息，无需按内容猜测或整页回拉。
- *
- * token 刷新复用 shared/api/client 的全局刷新锁：SSE 与普通 API 并发 401 时共享同一次
- * refresh 请求，避免两处各自携带同一 refresh token 触发后端轮换竞态（败者被误判会话失效）。
- */
+// 只有本轮完整、可追溯的终态可以展示。危机和急症固定提示独立于正文。
+function validResult(turn: TurnResult, text: string, hasCrisis: boolean) {
+  const refs = turn.references
+  if (typeof turn.turn_id !== 'string' || !turn.turn_id.trim() || !Array.isArray(refs)) return false
+  if (hasCrisis) return turn.result_code === 'CRISIS' && !text && refs.length === 0
+  if (!text.trim() || typeof turn.user_message_id !== 'string' || !turn.user_message_id ||
+    typeof turn.assistant_message_id !== 'string' || !turn.assistant_message_id) return false
+  if (turn.result_code !== 'ANSWERED') {
+    return ['REJECTED', 'INTERCEPTED', 'CLARIFY'].includes(turn.result_code) && refs.length === 0 && !text.includes('[资料')
+  }
+  const markers = Array.from(text.matchAll(/\[资料(\d+)\]/g), m => m[1])
+  const numbers = Array.from(new Set(markers))
+  return refs.length > 0 && markers.length === text.split('[资料').length - 1 &&
+    numbers.length === refs.length && new Set(refs.map(r => r.article_id)).size === refs.length &&
+    refs.every((r, i) => numbers[i] === String(i + 1) &&
+      typeof r.article_id === 'string' && /^[1-9]\d*$/.test(r.article_id) &&
+      Number.isSafeInteger(r.article_version) && r.article_version > 0 &&
+      typeof r.article_title === 'string' && r.article_title.trim() &&
+      typeof r.content === 'string' && r.content.trim())
+}
 
 /** 最大重连次数（仅限连接建立前的网络错误） */
 const MAX_RETRIES = 2
@@ -77,6 +85,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
     retryCount = MAX_RETRIES
     // 幂等标识：一次发送的多次自动重试复用同一值，服务端据此回放而非重复生成。
     const requestId = crypto.randomUUID()
+    const authenticated = !!getAccessToken()
 
     let idleTimer: ReturnType<typeof setTimeout> | null = null
     let totalTimer: ReturnType<typeof setTimeout> | null = null
@@ -104,6 +113,10 @@ export function useSSEChat(options: UseSSEChatOptions) {
         const signal = controller.value.signal
         let receivedAnyEvent = false
         let receivedDone = false
+        let answer = ''
+        const pending: { turn?: TurnResult } = {}
+        let receivedConversation = false
+        const invalid = new Error('未能核验完整回答，请重新提问')
 
         try {
           const body: ChatStreamRequest = {
@@ -119,8 +132,16 @@ export function useSSEChat(options: UseSSEChatOptions) {
             body.selected_dept_id = options.selectedDeptId
           }
 
+          if (authenticated !== !!getAccessToken()) {
+            error.value = '登录状态已变化，请重新登录或新建咨询'
+            return
+          }
           const response = await openChatStream(body, signal)
 
+          if (response.status === 401) {
+            error.value = '登录已失效，请重新登录或新建咨询'
+            return
+          }
           if (!response.ok) {
             let msg = `请求失败 (${response.status})`
             try {
@@ -137,7 +158,8 @@ export function useSSEChat(options: UseSSEChatOptions) {
           resetIdleTimer()
           startTotalTimer()
 
-          const decoder = new TextDecoder()
+          receivedAnyEvent = true
+          const decoder = new TextDecoder('utf-8', { fatal: true })
           let buffer = ''
           let currentEvent = 'message'
           let dataLines: string[] = []
@@ -145,87 +167,63 @@ export function useSSEChat(options: UseSSEChatOptions) {
           const dispatch = () => {
             const eventName = currentEvent
             currentEvent = 'message'
+            if (!dataLines.length && eventName === 'message') return
+            const raw = dataLines.join('\n')
+            dataLines = []
+            if (eventName === 'ping') return
+            if (receivedDone) throw invalid
             if (eventName === 'done') {
-              dataLines = []
-              receivedAnyEvent = true
+              if (raw !== '[DONE]' || !pending.turn || !receivedConversation || !validResult(pending.turn, answer, !!crisis.value)) throw invalid
               receivedDone = true
               return
             }
-            if (dataLines.length === 0) return
-            const raw = dataLines.join('\n')
-            dataLines = []
-
-            let evt: SSEEvent | null = null
-            if (eventName === 'token') evt = { type: 'token', data: raw }
-            else if (eventName === 'conversation') {
-              try { evt = { type: 'conversation', data: JSON.parse(raw) as { conversation_id: string } } } catch { /* ignore */ }
-            } else if (eventName === 'stage') {
-              try { evt = { type: 'stage', data: JSON.parse(raw) as { stage: string } } } catch { /* ignore */ }
-            } else if (eventName === 'answer_replaced') {
-              try { evt = { type: 'answer_replaced', data: JSON.parse(raw) as { mode: 'replace' | 'append'; text: string } } } catch { /* ignore */ }
-            } else if (eventName === 'notice') {
-              try { evt = { type: 'notice', data: JSON.parse(raw) as ChatNotice } } catch { /* ignore */ }
-            } else if (eventName === 'references') {
-              try { evt = { type: 'references', data: JSON.parse(raw) as Reference[] } } catch { /* ignore */ }
-            } else if (eventName === 'crisis') {
-              try { evt = { type: 'crisis', data: JSON.parse(raw) as { answer: string } } } catch { /* ignore */ }
-            } else if (eventName === 'result') {
-              try { evt = { type: 'result', data: JSON.parse(raw) as TurnResult } } catch { /* ignore */ }
-            } else if (eventName === 'error') {
-              try { evt = { type: 'error', data: JSON.parse(raw) as { message: string } } } catch { /* ignore */ }
-            } else if (eventName === 'ping') {
-              evt = { type: 'ping', data: raw }
+            let e: SSEEvent
+            try {
+              e = { type: eventName, data: JSON.parse(raw) } as SSEEvent
+            } catch {
+              throw invalid
             }
-
-            if (!evt) return
-            receivedAnyEvent = true
-            applyEvent(evt)
-          }
-
-          const applyEvent = (e: SSEEvent) => {
+            if (!e.data || pending.turn) throw invalid
             switch (e.type) {
-              case 'conversation':
-                conversationId.value = e.data.conversation_id
+              case 'conversation': {
+                const id = e.data.conversation_id
+                if (receivedConversation || typeof id !== 'string' || !id ||
+                    (conversationId.value && conversationId.value !== id)) throw invalid
+                receivedConversation = true
+                conversationId.value = id
                 break
+              }
               case 'stage':
-                // 阶段进度：仅用于状态文案，不改动正文
                 stage.value = e.data.stage
                 break
-              case 'token':
-                currentContent.value += e.data
-                break
               case 'references':
-                references.value = e.data
-                break
+                if (!Array.isArray(e.data)) throw invalid
+                break // 仅以 result 中的最终引用为准
               case 'answer_replaced':
-                // 正文修正：与持久化内容保持一致
-                if (e.data.mode === 'replace') currentContent.value = e.data.text
-                else currentContent.value += e.data.text
+                if (answer || e.data.mode !== 'replace' || typeof e.data.text !== 'string' || !e.data.text.trim()) throw invalid
+                answer = e.data.text
                 break
               case 'notice':
-                // 独立提示：不进入答案正文
+                if (typeof e.data.text !== 'string' || !e.data.text.trim() || e.data.kind !== 'emergency') throw invalid
                 notices.value = [...notices.value, e.data]
                 break
               case 'crisis':
+                if (crisis.value || typeof e.data.answer !== 'string' || !e.data.answer.trim()) throw invalid
                 crisis.value = e.data
                 break
               case 'result':
-                result.value = e.data
-                // result 是本轮权威结果：引用以它为准（为空也要覆盖），
-                // 否则"先推 references、后生成失败"的回合会残留引用卡片（与落库 refs=0 不一致）。
-                references.value = e.data.references ?? []
+                pending.turn = e.data
                 break
               case 'error':
-                error.value = e.data.message
-                break
-              case 'ping':
-                // 心跳：仅用于刷新空闲计时（在读取循环中已完成），不改动任何展示状态。
-                break
+                throw new Error(typeof e.data.message === 'string' ? e.data.message : invalid.message)
+              default:
+                throw invalid
             }
           }
 
           while (true) {
             const { done, value } = await reader.read()
+            if (signal.aborted) return
             if (done) break
 
             resetIdleTimer()
@@ -247,22 +245,14 @@ export function useSSEChat(options: UseSSEChatOptions) {
             }
           }
           buffer += decoder.decode()
-          if (buffer.trim()) {
-            const residualLines = buffer.split('\n')
-            for (const line of residualLines) {
-              const parsed = parseSSELine(line)
-              if (parsed?.event !== undefined) {
-                currentEvent = parsed.event
-              } else if (parsed?.data !== undefined) {
-                dataLines.push(parsed.data)
-              }
-            }
-            dispatch()
+          if (!pending.turn || !receivedDone || buffer.trim() || dataLines.length || currentEvent !== 'message') {
+            error.value = '连接中断，未收到完整回答，请重新提问'
+            return
           }
-
-          if (!receivedDone && !error.value && !aborted.value) {
-            error.value = '连接中断，回答可能不完整'
-          }
+          if (aborted.value || error.value) return
+          result.value = pending.turn
+          references.value = pending.turn.references
+          currentContent.value = answer
           return
         } catch (err) {
           if ((err as Error).name === 'AbortError') {
@@ -283,6 +273,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
             }
           }
           if (!aborted.value) {
+            controller.value.abort()
             error.value = (err as Error).message
           }
           return

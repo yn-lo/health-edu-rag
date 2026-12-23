@@ -16,8 +16,8 @@ type ReviewNotifyEnqueuer interface {
 // ArticleOverdueMarker 复审逾期批量标记能力（消费者定义，ISP）。由 ArticleRepo 实现。
 type ArticleOverdueMarker interface {
 	MarkOverdue(ctx context.Context) ([]int64, error)
-	// UnmarkOverdue 回滚单篇文章的逾期标记（通知入队失败时调用，下次扫描可重试）。
-	UnmarkOverdue(ctx context.Context, id int64) error
+	// RetryReviewNotice 安排重新通知，保留逾期标记。
+	RetryReviewNotice(ctx context.Context, id int64) error
 }
 
 // ReviewService 知识库复审服务：扫描 180 天复审逾期文章 + 入队通知（REQ-WIKI-017/018）。
@@ -51,14 +51,9 @@ func (s *ReviewService) MarkOverdueArticles(ctx context.Context) error {
 		// 通知系统接入后，TaskReviewNotify handler 应在此处真正下发通知（站内信/邮件/推送），临时
 		if s.notify != nil {
 			if enqErr := s.notify.Enqueue(ctx, id); enqErr != nil {
-				// REQ-WIKI-018 "必须发送"——入队失败时回滚 review_overdue 标志，下次扫描可重新选中并重试。
-				// ponytail: 不引入 outbox 表——回滚标志让下次扫描兜底，覆盖 Redis 瞬时故障，折中；
-				// 升级路径：outbox 表 + worker 兜底重试可同时支持更复杂的最终一致性场景。
-				slog.ErrorContext(ctx, "wiki: enqueue review notify failed, reverting overdue flag",
-					"article_id", id, "err", enqErr)
-				if unmarkErr := s.repo.UnmarkOverdue(ctx, id); unmarkErr != nil {
-					slog.ErrorContext(ctx, "wiki: unmark overdue failed, article will be skipped next scan",
-						"article_id", id, "err", unmarkErr)
+				slog.ErrorContext(ctx, "wiki: enqueue review notice failed", "article_id", id, "err", enqErr)
+				if err := s.repo.RetryReviewNotice(ctx, id); err != nil {
+					slog.ErrorContext(ctx, "wiki: schedule review notice retry failed", "article_id", id, "err", err)
 				}
 				continue
 			}

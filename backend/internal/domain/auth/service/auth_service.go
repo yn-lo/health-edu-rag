@@ -631,26 +631,8 @@ func (s *AuthService) ListAccounts(ctx context.Context, actorRole string,
 func (s *AuthService) CreateAccount(
 	ctx context.Context, actorRole string, actorDeptID int64, username, password, role string, deptID int64,
 ) (*AccountDTO, error) {
-	if !validRole(role) {
-		return nil, apperrors.BadRequest("AUTH_ROLE_INVALID", "角色无效")
-	}
-	if constants.IsAdmin(role) && actorRole != constants.RoleSuperAdmin {
-		return nil, apperrors.Forbidden("AUTH_FORBIDDEN_ROLE", "无权创建管理员账户")
-	}
-	if err := validateUsername(username); err != nil {
+	if err := validateAccountCreation(actorRole, actorDeptID, username, password, role, deptID); err != nil {
 		return nil, err
-	}
-	if err := validatePasswordStrength(password); err != nil {
-		return nil, err
-	}
-	// 医护/科室管理员必须绑定具体科室：deptID=0 会生成无科室账户，
-	// 其数据隔离与科室检索范围失效（P2：无科室账户曾导致跨科室越权）。
-	if deptID <= 0 && (role == constants.RoleDeptAdmin || role == constants.RoleDoctor || role == constants.RoleNurse) {
-		return nil, apperrors.Validation("AUTH_DEPT_REQUIRED", "该角色必须绑定科室")
-	}
-	// 非超管只能给本科室绑定科室（防跨科室越权）；0 不再视为合法绕过。
-	if actorRole != constants.RoleSuperAdmin && deptID != actorDeptID {
-		return nil, apperrors.Forbidden("AUTH_FORBIDDEN_DEPT", "只能绑定本科室")
 	}
 	hash, err := crypto.HashPassword(password, s.cfg.Argon2)
 	if err != nil {
@@ -975,6 +957,31 @@ func validatePasswordStrength(password string) error {
 	}
 	if !hasLetter || !hasDigit {
 		return apperrors.Validation("AUTH_PASSWORD_WEAK", "密码至少 8 位，需含字母和数字")
+	}
+	return nil
+}
+
+func validateAccountCreation(actorRole string, actorDeptID int64, username, password, role string, deptID int64) error {
+	if !validRole(role) {
+		return apperrors.BadRequest("AUTH_ROLE_INVALID", "角色无效")
+	}
+	if constants.IsAdmin(role) && actorRole != constants.RoleSuperAdmin {
+		return apperrors.Forbidden("AUTH_FORBIDDEN_ROLE", "无权创建管理员账户")
+	}
+	if err := validateUsername(username); err != nil {
+		return err
+	}
+	if err := validatePasswordStrength(password); err != nil {
+		return err
+	}
+	// 医护/科室管理员必须绑定具体科室：deptID=0 会生成无科室账户，
+	// 其数据隔离与科室检索范围失效（P2：无科室账户曾导致跨科室越权）。
+	if deptID <= 0 && (role == constants.RoleDeptAdmin || role == constants.RoleDoctor || role == constants.RoleNurse) {
+		return apperrors.Validation("AUTH_DEPT_REQUIRED", "该角色必须绑定科室")
+	}
+	// 非超管只能给本科室绑定科室（防跨科室越权）；0 不再视为合法绕过。
+	if actorRole != constants.RoleSuperAdmin && deptID != actorDeptID {
+		return apperrors.Forbidden("AUTH_FORBIDDEN_DEPT", "只能绑定本科室")
 	}
 	return nil
 }

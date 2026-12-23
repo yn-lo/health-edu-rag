@@ -1690,6 +1690,9 @@
 }
 
 .ds-dialog__body {
+  max-height: 55dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: var(--spacer-12) var(--spacer-24);
   font-size: var(--body-base-font-size);
   line-height: var(--body-base-line-height);

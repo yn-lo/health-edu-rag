@@ -33,7 +33,8 @@ export interface ConversationListParams {
 /** 引用切片 — 对齐后端 Reference（契约 §3.6 references 字段） */
 export interface Reference {
   chunk_id: string;
-  article_id: number;
+  article_id: string;
+  article_version: number;
   article_title: string;
   content: string;
   score: number;
@@ -85,10 +86,9 @@ export type SSEEvent =
   | { type: 'conversation'; data: { conversation_id: string } }
   /** 阶段进度：understanding/retrieving/composing/reviewing，仅用于展示"正在做什么" */
   | { type: 'stage'; data: { stage: string } }
-  | { type: 'token'; data: string }
   | { type: 'references'; data: Reference[] }
-  /** 正文修正：replace 覆盖已累积正文；append 追加到正文末尾（修正后即持久化内容） */
-  | { type: 'answer_replaced'; data: { mode: 'replace' | 'append'; text: string } }
+  /** 完整正文，等 result 和 done 后才可展示 */
+  | { type: 'answer_replaced'; data: { mode: 'replace'; text: string } }
   /** 独立提示：不进入答案正文，仅作 UI 提示 */
   | { type: 'notice'; data: { kind: NoticeKind; text: string } }
   | { type: 'crisis'; data: { answer: string } }

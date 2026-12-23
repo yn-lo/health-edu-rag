@@ -13,8 +13,10 @@ import (
 
 // 已知开发占位密钥（config.yaml dev 默认值）。生产环境必须用环境变量覆盖。
 const (
-	DevJWTSecret     = "dev-jwt-secret-change-in-production"     // #nosec G101 -- 开发占位密钥，生产用 env 覆盖
-	DevEncryptionKey = "dev-encryption-key-change-in-production" // #nosec G101 -- 开发占位密钥，生产用 env 覆盖
+	minJWTSecretLength     = 32
+	minEncryptionKeyLength = 16
+	DevJWTSecret           = "dev-jwt-secret-change-in-production"     // #nosec G101 -- 开发占位密钥，生产用 env 覆盖
+	DevEncryptionKey       = "dev-encryption-key-change-in-production" // #nosec G101 -- 开发占位密钥，生产用 env 覆盖
 )
 
 // EnvDevelopment / EnvProduction 运行环境取值（config.env / HEALTH_EDU_RAG_ENV）。
@@ -36,15 +38,18 @@ func ValidateSecrets(cfg *Config) error {
 			slog.Error("SECURITY: jwt.secret 为空或仍是开发占位值，生产环境必须通过 HEALTH_EDU_RAG_JWT_SECRET 覆盖（否则可被离线伪造任意身份令牌）")
 		}
 		if cfg.Security.EncryptionKey == "" || cfg.Security.EncryptionKey == DevEncryptionKey {
-			slog.Error("SECURITY: security.encryption_key 为空或仍是开发占位值，生产环境必须通过 HEALTH_EDU_RAG_SECURITY_ENCRYPTION_KEY 覆盖")
+			slog.Error("SECURITY: security.encryption_key 为空或仍是开发占位值，" +
+				"生产环境必须通过 HEALTH_EDU_RAG_SECURITY_ENCRYPTION_KEY 覆盖")
 		}
 		return nil
 	}
-	if weakSecret(cfg.JWT.Secret, DevJWTSecret, 32) {
-		return fmt.Errorf("SECURITY: production requires HEALTH_EDU_RAG_JWT_SECRET with at least 32 chars and no known placeholder")
+	if weakSecret(cfg.JWT.Secret, DevJWTSecret, minJWTSecretLength) {
+		return fmt.Errorf("SECURITY: production requires HEALTH_EDU_RAG_JWT_SECRET "+
+			"with at least %d chars and no known placeholder", minJWTSecretLength)
 	}
-	if weakSecret(cfg.Security.EncryptionKey, DevEncryptionKey, 16) {
-		return fmt.Errorf("SECURITY: production requires HEALTH_EDU_RAG_SECURITY_ENCRYPTION_KEY with at least 16 chars and no known placeholder")
+	if weakSecret(cfg.Security.EncryptionKey, DevEncryptionKey, minEncryptionKeyLength) {
+		return fmt.Errorf("SECURITY: production requires HEALTH_EDU_RAG_SECURITY_ENCRYPTION_KEY "+
+			"with at least %d chars and no known placeholder", minEncryptionKeyLength)
 	}
 	return nil
 }

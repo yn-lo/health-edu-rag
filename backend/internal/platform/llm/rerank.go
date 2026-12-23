@@ -42,8 +42,8 @@ type rerankAPIResponse struct {
 
 // rerankAPIItem 单条重排结果。
 type rerankAPIItem struct {
-	Index          int     `json:"index"`
-	RelevanceScore float64 `json:"relevance_score"`
+	Index          *int     `json:"index"`
+	RelevanceScore *float64 `json:"relevance_score"`
 }
 
 // Rerank 调用 /v1/rerank 端点对文档按相关性重排，主 provider 失败时切换备用。
@@ -108,6 +108,10 @@ func (c *Client) rerankOne(ctx context.Context, query string, documents []string
 		return nil, &apiStatusError{Code: resp.StatusCode, Body: string(respBody)}
 	}
 
+	return parseRerankResults(respBody, len(documents))
+}
+
+func parseRerankResults(respBody []byte, count int) ([]RerankResult, error) {
 	var apiResp rerankAPIResponse
 	if err := json.Unmarshal(respBody, &apiResp); err != nil {
 		return nil, fmt.Errorf("rerank: parse response: %w", err)
@@ -115,12 +119,13 @@ func (c *Client) rerankOne(ctx context.Context, query string, documents []string
 
 	results := make([]RerankResult, 0, len(apiResp.Results))
 	for _, item := range apiResp.Results {
-		if item.Index < 0 || item.Index >= len(documents) {
-			continue
+		if item.Index == nil || item.RelevanceScore == nil || *item.Index < 0 ||
+			*item.Index >= count || *item.RelevanceScore < 0 || *item.RelevanceScore > 1 {
+			return nil, fmt.Errorf("rerank: invalid index or relevance score")
 		}
 		results = append(results, RerankResult{
-			Index: item.Index,
-			Score: item.RelevanceScore,
+			Index: *item.Index,
+			Score: *item.RelevanceScore,
 		})
 	}
 	return results, nil

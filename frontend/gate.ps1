@@ -1,12 +1,12 @@
 ﻿#!/usr/bin/env pwsh
 # 前端门禁入口（薄包装）
 #
-# 唯一实现见 .harness/constraints/ci/gate.sh（P0+P1+P2 全量）。
+# 唯一实现见 .harness/constraints/ci/gate.sh（checks 与浏览器测试）。
 # 本文件刻意不定义任何检查项，避免再次出现「多套范围不同的门禁」。
 # 注意：本文件含中文，必须保存为带 BOM 的 UTF-8，否则 Windows PowerShell 5.1 会按 GBK 解码导致语法错误。
 #
 # 用法同唯一实现：
-#   ./gate.ps1              # 全跑 P0+P1+P2
+#   ./gate.ps1              # 全跑 checks 和 Playwright
 #   ./gate.ps1 p0           # 仅 P0
 #   ./gate.ps1 selftest     # 门禁自身验证
 #   $env:GATE_STRICT=1; ./gate.ps1   # CI 模式：被跳过的检查视为失败

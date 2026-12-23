@@ -22,10 +22,10 @@ func TestGetSafetyPolicyReturnsActiveRulesAndSensitiveWordSources(t *testing.T) 
 	if err != nil {
 		t.Fatalf("GetSafetyPolicy: %v", err)
 	}
-	if got := policy.InputSensitiveWords.Suicide; got.Source != "database" || len(got.Words) != 1 || got.Words[0] != "自定义危机" {
-		t.Fatalf("输入敏感词应仅包含启用数据库值：%+v", got)
+	if got := policy.InputSensitiveWords.Suicide; got.Source != "database" || len(got.Words) < 2 || got.Words[0] != "自定义危机" {
+		t.Fatalf("自定义敏感词应与内置词同时生效：%+v", got)
 	}
-	if len(policy.OutputRules) != 1 || policy.OutputRules[0].Category != "diagnosis" {
+	if len(policy.OutputRules) < 2 || policy.OutputRules[1].Source != "hardcoded" || policy.OutputRules[0].Category != "diagnosis" {
 		t.Fatalf("输出规则应过滤 inactive：%+v", policy.OutputRules)
 	}
 	if policy.OutputRules[0].Source != "database" {

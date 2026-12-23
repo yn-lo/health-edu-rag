@@ -98,7 +98,7 @@ func (r *BaseDepartmentResolver) ResolveDefault(ctx context.Context) (rag.Depart
 		if err != nil {
 			return rag.Department{}, err
 		}
-		if d != nil && d.IsActive {
+		if d != nil && d.IsActive && d.IsPublic {
 			return rag.Department{ID: d.ID, Name: d.Name, IsActive: true}, nil
 		}
 	}

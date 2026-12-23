@@ -15,7 +15,9 @@
 唯一入口（完整实现，不要在别处重复定义检查范围）：
 
 ```bash
-.harness/constraints/ci/gate.sh             # 全跑 P0+P1+P2
+.harness/constraints/ci/gate.sh             # 全跑 P0+P1+P2 和完整 Playwright
+.harness/constraints/ci/gate.sh checks     # 只跑 P0+P1+P2
+.harness/constraints/ci/gate.sh integration # 手机端问答安全回归
 .harness/constraints/ci/gate.sh p0          # P0 静态分析/类型/测试/构建/死代码
 .harness/constraints/ci/gate.sh p1          # P1 npm audit 安全
 .harness/constraints/ci/gate.sh p2          # P2 jscpd 工程债
@@ -25,7 +27,7 @@ GATE_STRICT=1 .harness/constraints/ci/gate.sh   # CI：被跳过的检查视为�
 
 仓库根 `frontend/gate.sh`、`frontend/gate.ps1` 是同一入口的薄包装。
 
-门禁分层：P0 阻塞（lint / type-check / test:arch / test / build / lint:style / dead-code）、P1 阻塞（npm audit）、P2 非阻塞告警（jscpd 代码克隆）。
+门禁分层：P0 阻塞（lint / test（含架构）/ build（含类型检查）/ lint:style / dead-code）、P1 阻塞（npm audit）、P2 非阻塞告警（jscpd 代码克隆）。
 
 ## 门禁规则索引
 
@@ -39,9 +41,10 @@ GATE_STRICT=1 .harness/constraints/ci/gate.sh   # CI：被跳过的检查视为�
 | 规则 ID | 守护的风险 | 阶段 | 验证入口 | 判定 / 例外策略 |
 |---|---|---|---|---|
 | FE-LINT | 调试输出残留（no-console）、未用变量等 | 合并 | P0-1 `npm run lint` | 失败即阻断 |
-| FE-TYPE | 类型错误（strict 模式） | 合并 | P0-2 `npm run type-check` | 失败即阻断 |
-| AC-ARCH-FE-01..22 | 双端跨端 import、视图层直连 fetch、角色字面量、CDN 引用、shared 反向依赖、死代码等 | 合并 | P0-3 `npm run test:arch` | 任一违规即阻断 |
+| FE-TYPE | 类型错误（strict 模式） | 合并 | P0-5 `npm run build` 包含类型检查 | 失败即阻断 |
+| AC-ARCH-FE-01..22 | 双端跨端 import、视图层直连 fetch、角色字面量、CDN 引用、shared 反向依赖、死代码等 | 合并 | P0-4 `npm test` 包含架构测试 | 任一违规即阻断 |
 | FE-UNIT | 功能回归 | 合并 | P0-4 `npm test` | 失败即阻断 |
+| FE-E2E | 急症、断流、引用展示 | 合并 | `integration` 执行 Playwright 手机端用例 | 失败、跳过或必测用例缺失即阻断 |
 | FE-BUILD | 构建失败（MPA 多入口产物不可用） | 合并 | P0-5 `npm run build` | 失败即阻断 |
 | FE-STYLE R1-R5 | 硬编码色值 / 控件尺寸、原始色板、单边主题边框、scoped 控件样式 | 合并 | P0-6 `npm run lint:style` | R1/R3/R4 为 error 级阻断；R2/R5 为 warning 级仅告警 |
 | FE-DEADCODE | 未使用导出 / 未使用依赖 | 合并 | P0-7 `npm run dead-code`（knip） | 发现即阻断；误报写进 `knip.json` 并注明理由 |

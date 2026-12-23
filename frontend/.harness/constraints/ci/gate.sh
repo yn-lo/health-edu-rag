@@ -9,7 +9,7 @@
 # （CI/发布流水线必须设，否则「没有运行」会被记成「通过」）。
 #
 # 用法：
-#   .harness/constraints/ci/gate.sh           # 默认全跑 P0+P1+P2
+#   .harness/constraints/ci/gate.sh           # 默认全跑 checks + Playwright
 #   .harness/constraints/ci/gate.sh p0        # 仅跑 P0
 #   .harness/constraints/ci/gate.sh p1        # 仅跑 P1
 #   .harness/constraints/ci/gate.sh p2        # 仅跑 P2
@@ -91,26 +91,15 @@ run_p0() {
     "eslint.config.js" \
     -- npm run lint --silent
 
-  # P0-2 vue-tsc 类型检查（strict）
-  capture_fail \
-    "type-check 失败（vue-tsc）" \
-    "修复类型错误" \
-    "tsconfig.json" \
-    -- npm run type-check --silent
-
-  # P0-3 架构约束测试（AC-ARCH-FE-* 20 条规则）
-  capture_fail \
-    "架构约束测试失败（AC-ARCH-FE-* 违规）" \
-    "按违规信息解除反向/跨层依赖" \
-    "tests/arch/governance.test.ts, .harness/specs/architecture/boundaries.md" \
-    -- npm run test:arch --silent
-
-  # P0-4 全量单元测试
-  capture_fail \
-    "单元测试失败" \
-    "修复失败用例或补回归测试" \
-    "tests/unit/" \
-    -- npm test --silent
+  # npm test 同时覆盖架构和问答安全，build 已包含类型检查。
+  local report
+  report="$(mktemp)" || { fail "无法创建测试报告"; return; }
+  if ! npm test --silent -- --reporter=dot --reporter=json --outputFile.json="$report"; then
+    fail "Vitest 执行失败"
+  elif ! node "$SCRIPT_DIR/check-tests.mjs" vitest "$report"; then
+    fail "Vitest 测试报告校验失败"
+  fi
+  rm -f "$report"
 
   # P0-5 构建（vue-tsc + vite build）
   capture_fail \
@@ -139,14 +128,31 @@ run_p0() {
 # ============================================================================
 # P1 — 安全（阻塞主干）
 # ============================================================================
+run_browser() {
+  require_tool curl "Playwright 服务健康检查" || return
+  if ! curl -fsS --max-time 5 -H "Accept: text/html" http://localhost:5173/chat >/dev/null ||
+     ! curl -fsS --max-time 5 http://localhost:5230/healthz >/dev/null; then
+    skipped "Playwright 服务未就绪" "启动测试后端和 Vite"
+    return
+  fi
+  local report
+  report="$(mktemp)" || { fail "无法创建浏览器测试报告"; return; }
+  if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$report" ./node_modules/.bin/playwright test --reporter=line,json "$@"; then
+    fail "手机端 Playwright 测试失败"
+  elif ! node "$SCRIPT_DIR/check-tests.mjs" playwright "$report"; then
+    fail "Playwright 测试报告校验失败"
+  fi
+  rm -f "$report"
+}
+
 run_p1() {
   echo "==> P1: 安全"
 
   # P1-1 npm audit（依赖漏洞；audit-level=high 阻断）
   if require_tool npm "P1-1 依赖漏洞扫描（npm audit）" "安装 Node.js/npm 并执行 npm install"; then
     capture_fail \
-      "npm audit 发现 high/critical 漏洞" \
-      "运行 npm audit fix 或升级受影响依赖" \
+      "npm audit 漏洞检查未通过" \
+      "检查 npm 服务连接或升级报告中的受影响依赖" \
       "https://github.com/advisories" \
       -- npm audit --audit-level=high
   fi
@@ -159,12 +165,15 @@ run_p2() {
   echo "==> P2: 工程债 / 卫生"
 
   # P2-1 代码克隆检测（jscpd）
-  # 策略：疑似语义重复属「需判断事项」，只告警供 review 参考，不阻断——与后端 gate.sh 一致。
+  # 策略：疑似语义重复属「需判断事项」，只告警供 review 参考，不阻断。
   require_tool npm "P2-1 代码克隆检测（jscpd）" "安装 Node.js/npm 并执行 npm install" || return 0
   local dup_out dup_rc n
   dup_out="$(npm run dup-check --silent 2>&1)"; dup_rc=$?
   n="$(printf '%s\n' "$dup_out" | grep -oE 'Found [0-9]+ clones' | grep -oE '[0-9]+' | head -n1)"
-  if [ -n "$n" ] && [ "$n" -gt 0 ]; then
+  if [ "$dup_rc" -ne 0 ]; then
+    fail "jscpd 执行失败（退出码 $dup_rc）"
+    printf '%s\n' "$dup_out" | tail -10
+  elif [ -n "$n" ] && [ "$n" -gt 0 ]; then
     warn "jscpd 发现 ${n} 个代码克隆（P2 工程债，建议提取公共组件/工具）"
     printf '%s\n' "$dup_out" | grep -E 'Clone found|Found [0-9]+ clones' | head -n 5 | sed 's/^/    /'
   elif [ -z "$n" ]; then
@@ -233,9 +242,25 @@ run_selftest() {
 
   # S4 架构测试探针：注入 shared → staff 反向依赖（AC-ARCH-FE-22）
   printf "import type { X } from '@/staff/router'\nexport type GateSelftestProbe = X\n" > "$probe_arch"
-  if npx vitest run tests/arch/ -t 'AC-ARCH-FE-22' >/dev/null 2>&1; then
+  local arch_output
+  if arch_output="$(npx vitest run tests/arch/ -t 'AC-ARCH-FE-22' 2>&1)" ||
+      [[ "$arch_output" != *"__gate_selftest_probe__.ts"* ]]; then
     fail "selftest: 架构测试未检出 shared → staff 反向依赖" "检查 tests/arch/governance.test.ts 的 AC-ARCH-FE-22"
   fi
+
+  # 单项跳过时，即使整体状态为 success，也不能通过。
+  local fixture
+  fixture="$(mktemp)" || { fail "selftest: 无法创建报告"; return; }
+  printf '%s\n' '{"success":true,"numPassedTests":3,"numTotalTests":3,"testResults":[
+    {"name":"/chatSafety.test.ts","assertionResults":[{"status":"passed"}]},
+    {"name":"/useSSEChat.test.ts","assertionResults":[{"status":"passed"}]},
+    {"name":"/governance.test.ts","assertionResults":[{"status":"passed"}]}]}' > "$fixture"
+  node "$SCRIPT_DIR/check-tests.mjs" vitest "$fixture" >/dev/null || fail "selftest: 有效报告被拒绝"
+  if sed 's/"numTotalTests":3/"numTotalTests":4/' "$fixture" |
+      node "$SCRIPT_DIR/check-tests.mjs" vitest - >/dev/null 2>&1; then
+    fail "selftest: 未拦截跳过用例"
+  fi
+  rm -f "$fixture"
 
   # S5 降级语义探针：同一个「被跳过」在本地只能告警，在 GATE_STRICT 下必须失败。
   # 直接断言 skipped()/require_tool() 的分支，不嵌套跑整层——避免依赖服务是否已启动。
@@ -279,13 +304,15 @@ case "$TIER" in
   p1) run_p1 ;;
   p2) run_p2 ;;
   selftest) run_selftest ;;
-  all)
+  integration) run_browser tests/e2e/chat-safety.spec.ts ;;
+  checks|all)
     run_p0
     run_p1
     run_p2
+    if [ "$TIER" = all ]; then run_browser; fi
     ;;
   *)
-    echo "用法: $0 [p0|p1|p2|selftest|all]" >&2
+    echo "用法: $0 [p0|p1|p2|checks|integration|selftest|all]" >&2
     exit 2
     ;;
 esac

@@ -6,7 +6,7 @@ import ReferenceList from './ReferenceList.vue'
 import { fmtChatTime } from '@/shared/utils/format'
 import { useCiteScroll } from '@/chat/composables/useCiteScroll'
 import { FEEDBACK_OPTIONS, type MessageFeedback } from '@/shared/constants/feedback'
-import type { Message } from '@/shared/types/chat'
+import type { Message, Reference } from '@/shared/types/chat'
 
 defineProps<{
   message: Message
@@ -18,7 +18,7 @@ defineProps<{
 const emit = defineEmits<{
   feedback: [value: MessageFeedback]
   copy: [content: string]
-  openArticle: [articleId: number]
+  openArticle: [source: Reference]
 }>()
 
 const root = ref<HTMLElement | null>(null)

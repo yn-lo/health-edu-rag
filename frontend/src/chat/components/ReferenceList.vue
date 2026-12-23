@@ -10,7 +10,7 @@ const props = withDefaults(defineProps<{
   references: () => [],
 })
 
-const emit = defineEmits<{ open: [articleId: number] }>()
+const emit = defineEmits<{ open: [source: Reference] }>()
 
 /** 仅展示正文实际引用的文章；未引用的候选不展示 */
 const items = computed(() => citedRefs(props.content, props.references))
@@ -25,7 +25,7 @@ const items = computed(() => citedRefs(props.content, props.references))
         :key="ref.article_id"
         :data-article-id="String(ref.article_id)"
         class="ref-card group flex items-center gap-[var(--spacer-10)] rounded-[var(--radius-12)] bg-[var(--bg-overlay-l1)] px-[var(--spacer-12)] py-[var(--spacer-8)] ring-1 ring-[var(--border-neutral-l1)] transition-all active:scale-[0.98]"
-        @click="emit('open', ref.article_id)"
+        @click="emit('open', ref)"
       >
         <span class="ref-card__idx">{{ idx + 1 }}</span>
         <p class="flex-1 min-w-0 text-body-sm text-text-secondary m-0 leading-snug line-clamp-2">

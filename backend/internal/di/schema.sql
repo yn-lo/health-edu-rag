@@ -126,40 +126,23 @@ ALTER TABLE articles ADD CONSTRAINT articles_content_risk_chk CHECK (content_ris
 -- content 始终是编辑稿（作者最新提交，可能是未审核内容）；published_content 是最近一次
 -- 审核通过的正文快照。患者详情与 RAG 检索一律读 published_content——
 -- 否则已发布文章被编辑后（status=pending），待审核的新正文会直接对患者公开（绕过审核）。
---
--- 存量回填**仅限当前确为 published 的文章**：status='published' 表示当前 content 就是
--- 审核通过的正文。pending（已发布文章被编辑、待重新审核）的 content 已是**未审核的新稿**，
--- 其 published_at 仅代表"历史上发布过"，此时把 content 回填为快照 = 直接公开未审核草稿（P1）。
--- pending 的旧审核版本在本迁移前已被覆盖、无法从本表还原，故不做回填：
--- 快照保持空串 → 患者详情/检索读不到内容（安全失败），由管理员重新审核发布后建立快照。
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_content TEXT NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_content_hash CHAR(64) NOT NULL DEFAULT '';
 -- published_version：快照对应的文章版本号。切片携带写入时的 version，
 -- 检索据此只命中"与审核版本一致的切片"，避免并发重建产生的超前版本切片被检索命中（P1 绑定审核版本）。
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_version INT NOT NULL DEFAULT 0;
-UPDATE articles
-   SET published_content = content, published_content_hash = content_hash, published_version = version
- WHERE status = 'published' AND published_content = '' AND content <> '';
-
 -- P1 补全：快照不止正文。标题/摘要是患者详情页直接可见的内容，content_risk 决定检索可见性与
 -- 答案审核策略（high=用药/检查准备）。若这三者读当前编辑稿，作者改标题/摘要即可绕过审核立即生效，
 -- 降 risk 还会提前放宽审核。三者随 published_content 一起在审核通过时固化。
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_title VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_summary TEXT NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_content_risk VARCHAR(20) NOT NULL DEFAULT '';
--- 存量回填仅限当前确为 published 的文章（此时当前值就是已审核值）；published_content_risk 非空即已回填，幂等。
-UPDATE articles
-   SET published_title = title, published_summary = summary, published_content_risk = content_risk
- WHERE status = 'published' AND published_content_risk = '';
-
 -- 快照补全：封面与有效期同样影响患者所见与检索可见性。
 -- 若读当前编辑稿，作者改封面可绕过审核立即生效；延长 valid_until 可让过期资料继续被检索命中（P1）。
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_cover_image_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_valid_until TIMESTAMPTZ;
--- 以 published_content_risk 已回填作为"已完成快照迁移"的标记，避免每次 schema 变更重复覆盖快照。
-UPDATE articles
-   SET published_cover_image_url = cover_image_url, published_valid_until = valid_until
- WHERE status = 'published' AND published_content_risk <> '';
+-- NULL 表示旧版未留存经审核的适用人群。不能从可编辑字段推断，重新审核后才恢复可见。
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_applicable_population VARCHAR(255);
 
 CREATE TABLE IF NOT EXISTS article_chunks (
     id            BIGSERIAL   PRIMARY KEY,
@@ -603,3 +586,5 @@ CREATE TABLE IF NOT EXISTS invite_codes (
 -- code 已有 UNIQUE 约束索引，满足按 code 精确查找；无需额外的 now()-谓词部分索引
 --（now() 为 STABLE，不能用于索引谓词）。仅保留创建时间倒序索引供管理员列表排序。
 CREATE INDEX IF NOT EXISTS idx_invite_codes_created ON invite_codes (created_at DESC);
+-- 存量助手消息的审核状态未知，保留原记录但不得作为已审核正文使用。
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS safety_checked BOOLEAN NOT NULL DEFAULT FALSE;

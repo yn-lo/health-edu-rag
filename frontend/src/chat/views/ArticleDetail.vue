@@ -110,7 +110,12 @@ function scrollToTop() {
 onMounted(async () => {
  loading.value = true
  try {
- article.value = await wikiApi.getArticleDetail(articleId.value)
+ const detail = await wikiApi.getArticleDetail(articleId.value)
+ if (route.query.version !== undefined && String(detail.version) !== route.query.version) {
+   showFailToast('引用的资料版本已变更，请重新提问')
+   return
+ }
+ article.value = detail
  await nextTick()
  // 等待 DOM 渲染完成后注册滚动监听
  window.addEventListener('scroll', handleScroll, { passive: true })
@@ -214,6 +219,9 @@ onBeforeUnmount(() => {
  </h2>
 
  <!-- 摘要 — 编辑式导语，留白充足 -->
+ <p v-if="article.applicable_population" class="mt-[var(--spacer-12)] text-body-base text-text">
+ 适用人群为{{ article.applicable_population }}
+ </p>
  <p v-if="article.summary" class="mt-[var(--spacer-12)] text-body-base leading-[1.7] text-text-secondary">
  {{ article.summary }}
  </p>

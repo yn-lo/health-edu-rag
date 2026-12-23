@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sashabaranov/go-openai"
 
@@ -32,7 +33,7 @@ type ChatRequest struct {
 type StreamChunk struct {
 	Token string // LLM 生成的 token 片段
 	Err   error  // 错误（nil 表示正常）
-	// Done true 表示流**正常完成**（已确认模型给出完成信号 finish_reason=stop/tool_calls）。
+	// Done true 表示流**正常完成**（已确认模型给出完成信号 finish_reason=stop）。
 	// 上游提前断流（代理/网络在 finish_reason 之前关闭）不会发送 Done——
 	// 调用方据 channel 关闭且未收到 Done 判定为中断，避免把残缺答案标记为完整回答（P1）。
 	Done bool
@@ -56,6 +57,9 @@ func (c *Client) streamChatOne(ctx context.Context, req ChatRequest) (<-chan Str
 	if c.chat == nil {
 		return nil, ErrNotConfigured
 	}
+	if utf8.RuneCountInString(strings.Join(req.ContextChunks, "\n---\n")) > maxContextRunes {
+		return nil, errors.New("retrieved evidence exceeds context limit")
+	}
 	stream, err := c.chat.CreateChatCompletionStream(ctx,
 		c.chatRequest(c.cfg.ChatModel, buildChatMessages(sanitizeChatRequest(req))))
 	if err != nil {
@@ -76,7 +80,7 @@ func (c *Client) streamChatOne(ctx context.Context, req ChatRequest) (<-chan Str
 }
 
 // pumpStream 消费供应商流并转发为 StreamChunk，直至正常完成、出错或上游关闭。
-// 完成语义：仅当见到模型的完成信号（finish_reason=stop/tool_calls/function_call/content_filter）
+// 完成语义：仅当见到模型的完成信号（finish_reason=stop）
 // 或长度截断（length）时才发送 Done；否则（上游提前关闭，EOF 但无完成证据）不发 Done，
 // 由消费方据"channel 关闭且无 Done"判定为中断（P1）。
 func pumpStream(ctx context.Context, ch chan<- StreamChunk, stream *openai.ChatCompletionStream) {
@@ -114,21 +118,15 @@ func pumpStream(ctx context.Context, ch chan<- StreamChunk, stream *openai.ChatC
 	}
 }
 
-// classifyFinishReason 把模型的 finish_reason 归类为"正常完成"与"长度截断"。
-//   - stop/tool_calls/function_call：正常完成（模型主动收尾）；
-//   - length：模型因 max_tokens/上下文窗口截断——已给出完成信号但内容不完整；
-//   - content_filter：内容被供应商安全过滤终止，视为完成（不标记截断）；
-//   - 空/未知（含提前断流时的 null）：既非完成也非截断，由调用方按"无完成证据"处理。
+// 只有正常文本收尾才可放行，供应商拦截及工具调用均没有完整答案。
 func classifyFinishReason(reason openai.FinishReason) (completed, truncated bool) {
 	switch reason {
-	case openai.FinishReasonLength:
-		return false, true
-	case openai.FinishReasonStop, openai.FinishReasonToolCalls, openai.FinishReasonFunctionCall:
+	case openai.FinishReasonStop:
 		return true, false
-	case openai.FinishReasonContentFilter:
-		return true, false
-	default:
+	case "":
 		return false, false
+	default:
+		return false, true
 	}
 }
 
@@ -200,13 +198,6 @@ func buildChatMessages(req ChatRequest) []openai.ChatCompletionMessage {
 	})
 	if hasChunks {
 		body := strings.Join(req.ContextChunks, "\n---\n")
-		// 按 rune（而非字节）截断，避免切碎多字节字符（中文/emoji）产生无效 UTF-8，
-		// 否则 JSON 序列化会将其静默替换为 U+FFFD，损坏一个字符。
-		// 先截断正文再包裹边界，保证闭合标记 </资料 nonce> 不被截掉。
-		if runes := []rune(body); len(runes) > maxContextRunes {
-			body = string(runes[:maxContextRunes])
-			slog.Warn("llm: context chunks truncated, exceeded maxContextRunes", "max", maxContextRunes)
-		}
 		chunkText := retrievedDocsLabel(nonce) + body + dataBoundaryClose(nonce)
 		msgs = append(msgs, openai.ChatCompletionMessage{
 			Role:    openai.ChatMessageRoleUser,

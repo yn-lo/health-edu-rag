@@ -124,8 +124,9 @@ func (r *ChunkRepo) DeleteInactiveByArticle(ctx context.Context, articleID int64
 // ArticleTitle 由 JOIN articles 填充；Score 为向量相似度（1-cosine_distance）。
 type ChunkSearchHit struct {
 	entity.ArticleChunk
-	ArticleTitle string
-	Score        float64
+	ApplicablePopulation string
+	ArticleTitle         string
+	Score                float64
 	// ContentRisk 来源文章的内容风险等级（high=用药/检查准备/高风险护理），
 	// 供 chat 域判定本轮答案是否必须经生成后语义审核（P1）。
 	ContentRisk string
@@ -140,26 +141,26 @@ type ChunkSearchHit struct {
 // 标题与风险等级同样取已审核快照 published_*：待审核的标题/降级后的 risk 不得影响引用展示与答案审核策略（P1）。
 const chunkSearchColumns = `c.id, c.article_id, c.chunk_index, c.content, c.content_hash,
 	c.embedding, c.embedding_model, c.is_active, c.version, c.created_at,
-	a.published_title, a.published_content_risk`
+	a.published_title, a.published_content_risk, a.published_applicable_population`
 
 // deptVisibilitySQL 生成科室可见性子条件：deptIDs 为 nil/空时不限制，非空时
 // 允许文章所属科室命中 OR 文章被 approved 引用授权给该科室。
 // 占位符从 startArg 开始，append deptIDs + approved status 到 args。
-// 返回新增的 SQL 片段与下一个可用占位符序号。
-func deptVisibilitySQL(deptIDs []int64, startArg int, args *[]any) (sql string, nextArg int) {
+func deptVisibilitySQL(deptIDs []int64, args *[]any) string {
+	startArg := len(*args) + 1
 	if len(deptIDs) == 0 {
-		return "1=1", startArg
+		return "1=1"
 	}
 	// $N=deptIDs 数组（同一参数在 a.department_id 与 r.target_dept_id 复用），$N+1=approved 状态。
 	*args = append(*args, deptIDs, constants.ReferenceStatusApproved)
 	return fmt.Sprintf(
 		`(a.department_id = ANY($%d) OR EXISTS (
 			SELECT 1 FROM article_references r
-			WHERE r.article_id = c.article_id
+			WHERE r.article_id = a.id
 			  AND r.target_dept_id = ANY($%d)
 			  AND r.status = $%d))`,
 		startArg, startArg, startArg+1,
-	), startArg + 2
+	)
 }
 
 // SearchByVector HNSW 向量检索 topK 候选（REQ-WIKI-013）。
@@ -178,7 +179,7 @@ func (r *ChunkRepo) SearchByVector(
 	}
 	embeddingVector := pgvector.NewVector(embedding)
 	args := []any{embeddingVector, topK}
-	visSQL, _ := deptVisibilitySQL(deptIDs, len(args)+1, &args)
+	visSQL := deptVisibilitySQL(deptIDs, &args)
 
 	// similarityThreshold > 0 时在 SQL 层加阈值过滤，减少低质候选回传
 	thresholdSQL := ""
@@ -214,14 +215,12 @@ func (r *ChunkRepo) SearchByVector(
 		  AND a.published_version > 0
 		  AND c.version = a.published_version
 		  AND (a.status = '%s' OR (a.status = '%s' AND a.published_at IS NOT NULL))
-		  AND (a.published_valid_until IS NULL OR a.published_valid_until > now())
-		  AND NOT (a.published_content_risk = '%s' AND a.review_overdue = true)
 		  AND %s
 		  AND %s%s%s
 		ORDER BY c.embedding <=> $1
 		LIMIT $2`, chunkSearchColumns,
-		constants.ArticleStatusPublished, constants.ArticleStatusPending, entity.ContentRiskHigh,
-		onlineDepartmentSQL("a"), visSQL, thresholdSQL, modelSQL)
+		constants.ArticleStatusPublished, constants.ArticleStatusPending,
+		readableSnapshotSQL, visSQL, thresholdSQL, modelSQL)
 
 	rows, err := postgres.Q(ctx, r.pool).Query(ctx, sql, args...)
 	if err != nil {
@@ -239,7 +238,7 @@ func scanChunkSearchHits(rows pgx.Rows) ([]ChunkSearchHit, error) {
 		if err := rows.Scan(
 			&hit.ID, &hit.ArticleID, &hit.ChunkIndex, &hit.Content, &hit.ContentHash,
 			&hit.Embedding, &hit.EmbeddingModel, &hit.IsActive, &hit.Version, &hit.CreatedAt,
-			&hit.ArticleTitle, &hit.ContentRisk,
+			&hit.ArticleTitle, &hit.ContentRisk, &hit.ApplicablePopulation,
 			&hit.Score,
 		); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -250,4 +249,29 @@ func scanChunkSearchHits(rows pgx.Rows) ([]ChunkSearchHit, error) {
 		out = append(out, hit)
 	}
 	return out, rows.Err()
+}
+
+// CurrentVersions 仅返回当前科室仍可引用的已审核版本。
+func (r *ChunkRepo) CurrentVersions(ctx context.Context, ids []string, deptID int64) (map[string]int, error) {
+	args := []any{ids, constants.ArticleStatusPublished, constants.ArticleStatusPending}
+	visibility := deptVisibilitySQL([]int64{deptID}, &args)
+	sql := `SELECT a.id::text, a.published_version FROM articles a
+ WHERE a.id::text=ANY($1) AND NOT a.is_deleted AND a.status IN ($2,$3)
+ AND EXISTS(SELECT 1 FROM departments d WHERE d.id=ANY($4) AND d.is_active)
+ AND ` + readableSnapshotSQL + ` AND ` + visibility
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("check source versions: %w", err)
+	}
+	defer rows.Close()
+	versions := make(map[string]int)
+	for rows.Next() {
+		var id string
+		var v int
+		if err := rows.Scan(&id, &v); err != nil {
+			return nil, fmt.Errorf("scan source version: %w", err)
+		}
+		versions[id] = v
+	}
+	return versions, rows.Err()
 }

@@ -1,5 +1,5 @@
-# Health Edu RAG Go 后端 Makefile
-# 用途: 提供构建、测试、lint、迁移、wire、sqlc、验证门禁等命令
+# Health Edu RAG Makefile
+# 用途: 提供构建、测试、lint、前后端验证门禁等命令
 # 约束对应: backend/.harness/specs/conventions/README.md
 
 SHELL := /bin/bash
@@ -16,9 +16,9 @@ BACKEND_GO := $(ROOT_DIR)/backend
 
 # 工具版本（与 go.mod 对齐或固定）
 # golangci-lint 与 backend/.golangci.yml 的 version "2" 配置格式对齐（v1 无法加载 v2 配置）。
-GOLANGCI_VERSION := v2.14.0
-WIRE_VERSION := v0.6.0
-SQLC_VERSION := v1.27.0
+GOLANGCI_VERSION := v2.16.0
+DEADCODE_VERSION := v0.53.0
+GOVULNCHECK_VERSION := v1.10.0
 
 # ============================================================================
 # 帮助
@@ -52,8 +52,8 @@ test: ## 运行所有单元测试
 	cd $(BACKEND_GO) && $(GO) test -race -count=1 ./internal/...
 
 .PHONY: test-integration
-test-integration: ## 运行集成测试（需要 docker）
-	cd $(BACKEND_GO) && $(GO) test -race -count=1 -tags=integration ./tests/integration/...
+test-integration: ## 运行数据库集成测试（需 SCHEMA_TEST_DSN）
+	GATE_STRICT=1 bash backend/.harness/constraints/ci/gate.sh integration
 
 .PHONY: coverage
 coverage: ## 生成覆盖率报告
@@ -76,39 +76,37 @@ lint: ## golangci-lint 全量检查
 vet: ## go vet
 	cd $(BACKEND_GO) && $(GO) vet ./...
 
-# 完整验证门禁：委托给唯一实现 backend/.harness/constraints/ci/gate.sh（P0+P1+P2）。
-# 不再在本文件内重复定义检查范围，避免与 gate.sh 分叉成两套门禁。
-.PHONY: verify
-verify: ## 完整验证门禁（P0+P1+P2，委托 backend/.harness/constraints/ci/gate.sh）
-	bash backend/.harness/constraints/ci/gate.sh
+# 两端门禁各自定义检查内容。任一失败仍运行另一端，最终统一返回失败。
+.PHONY: verify verify-strict verify-ci verify-integration verify-clinical selftest
+verify: ## 前后端完整门禁，缺少环境时提示跳过
+verify-strict: ## 发布前完整门禁，任何跳过都失败
+verify-ci: ## 无需数据库和模型凭据的严格检查
+verify-integration: ## 数据库与手机端安全测试，需测试库和已启动的前后端
+selftest: ## 前后端门禁自测
+verify verify-strict: TIER := all
+verify-ci: TIER := checks
+verify-integration: TIER := integration
+selftest: TIER := selftest
+verify-strict verify-ci verify-integration selftest verify-clinical: export GATE_STRICT := 1
+verify verify-strict verify-ci verify-integration selftest:
+	@rc=0; bash backend/.harness/constraints/ci/gate.sh $(TIER) || rc=1; \
+	bash frontend/gate.sh $(TIER) || rc=1; exit $$rc
 
-.PHONY: verify-strict
-verify-strict: ## CI/发布门禁：被跳过的检查（缺工具/无 API Key）视为失败
-	GATE_STRICT=1 bash backend/.harness/constraints/ci/gate.sh
+verify-clinical: ## 真实模型评测，需专用凭据
+	bash backend/.harness/constraints/ci/gate.sh clinical
 
 .PHONY: govulncheck
 govulncheck: ## 依赖漏洞扫描（仅报告，不阻断）
 	cd $(BACKEND_GO) && govulncheck ./...
 
 # ============================================================================
-# 代码生成
-# ============================================================================
-.PHONY: wire
-wire: ## wire 生成依赖注入代码
-	cd $(BACKEND_GO) && wire ./internal/di/...
-
-.PHONY: sqlc
-sqlc: ## sqlc 生成类型安全 SQL 代码
-	cd $(BACKEND_GO) && sqlc generate
-
-# ============================================================================
 # 工具安装（一次性）
 # ============================================================================
 .PHONY: tools
-tools: ## 安装开发工具（golangci-lint / wire / sqlc）
+tools: ## 安装开发工具（golangci-lint / deadcode / govulncheck）
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
-	$(GO) install github.com/google/wire/cmd/wire@$(WIRE_VERSION)
-	$(GO) install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
+	$(GO) install golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION)
+	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 # ============================================================================
 # Docker

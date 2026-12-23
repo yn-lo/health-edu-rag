@@ -4,9 +4,7 @@
 // 覆盖 6 个患者端端点（SSE 流式问答 + 5 个会话管理）和 2 个医护端危机事件端点。
 //
 // SSE happy path 必须真实触发 LLM 调用（核心验证点：多 provider 配置生效）。
-// 测试前 setupChatSeed 确保 article_chunks 表存在匹配 chunk——
-// 因 asynq worker 未运行，系统不会自动向量化；本测试用 SQL 直接注入可被 BM25 命中的切片
-// （embedding 维度由 TestSeedChunk 动态读取 DB 列定义，方案 C 后维度可变）。
+// 测试前 setupChatSeed 创建独立的已审文章、快照及同版本向量切片。
 //
 // 输出：每个用例 t.Logf 输出 PASS/FAIL，最后 t.Logf 汇总。
 //
@@ -70,44 +68,15 @@ func recordChat(endpoint, testCase string, pass bool, detail string) {
 	})
 }
 
-// setupChatSeed 确保 SSE happy path 有可被向量检索命中的切片。
-// 关键发现：article 1 的 status 在前序测试中被改为 'deleted'，
-// 而 SearchByVector 的 SQL WHERE 子句要求 a.status='published' AND a.is_deleted=false，
-// 故 seed chunk 必须关联到一个 published + 未删除的 article。
-//
-// 策略：动态查找第一个 published 且 dept_id=1 且 is_deleted=false 的 article_id，
-// 将 seed chunk 关联到它。兼容多次运行：先按 content_hash 删除旧 seed，再插入。
-//
-// 同时确保 safety_messages.rejection_message 为默认值（前序测试可能已更新过），
-// 让 SSE 拒答路径返回默认话术——便于结果断言。
-func setupChatSeed(t *testing.T) int64 {
+// setupChatSeed 仅在独立 E2E 测试库中使用，避免把模拟切片挂到无关文章上。
+func setupChatSeed(t *testing.T) {
 	t.Helper()
 	if e2ePool == nil {
 		t.Fatal("e2ePool nil, DB required for chat e2e")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-
-	// 1. 清理旧 seed chunk（多次运行兼容）
-	if _, err := e2ePool.Exec(ctx, `DELETE FROM article_chunks WHERE content_hash = 'e2e_chat_seed'`); err != nil {
-		t.Fatalf("cleanup old seed: %v", err)
-	}
-
-	// 2. 查找第一个 published + 未删除 + dept_id=1 的 article_id（testpatient 的 dept_id=1 或 2 均可命中）
-	//    article 1 的 status='deleted'（前序测试副作用），故用动态查找而非硬编码 id=1。
-	var articleID int64
-	err := e2ePool.QueryRow(ctx, `
-		SELECT id FROM articles
-		WHERE status = 'published' AND is_deleted = false AND department_id = 1
-		ORDER BY id LIMIT 1`).Scan(&articleID)
-	if err != nil {
-		t.Fatalf("no published article in dept=1: %v", err)
-	}
-	t.Logf("setupChatSeed: using published article_id=%d for seed chunk", articleID)
-
-	// 3. 注入 seed chunk（纯向量检索）
-	//    生成真实 embedding 向量写入——纯向量检索按 cosine 相似度召回，硬匹配内容无需命中字样。
-	content := "高血压患者日常管理要点有哪些 高血压 日常 管理 要点 患者 用药 监测 饮食 运动"
+	content := "高血压患者日常管理要点包括记录家庭血压、定期复诊、规律作息，并按医嘱用药。"
 
 	// 从环境变量构造 embedding 客户端（与后端同款子配置：硅基流动 BAAI/bge-m3）。
 	embedKey := os.Getenv("HEALTH_EDU_RAG_LLM_EMBEDDING_API_KEY")
@@ -124,48 +93,39 @@ func setupChatSeed(t *testing.T) int64 {
 	}
 	embClient, err := llm.NewEmbeddingClient(embCfg)
 	if err != nil || embClient == nil {
-		t.Skipf("embedding client unavailable: %v", err)
+		t.Fatalf("embedding client unavailable: %v", err)
 	}
 	embeddings, err := embClient.Embed(ctx, []string{content})
 	if err != nil {
-		t.Skipf("embedding call failed: %v", err)
+		t.Fatalf("embedding call failed: %v", err)
 	}
 	if len(embeddings) == 0 || len(embeddings[0]) == 0 {
-		t.Skip("embedding returned empty vector")
+		t.Fatal("embedding returned empty vector")
 	}
 	vecLit := float32SliceLiteral(embeddings[0])
 
+	var articleID int64
+	err = e2ePool.QueryRow(ctx, `
+		INSERT INTO articles (title, content, author_id, department_id, status, published_at,
+			published_title, published_content, published_version, published_applicable_population, published_content_risk)
+		SELECT $1, $2, id, 2, 'published', now(), $1, $2, 1, '成人', 'normal'
+		FROM users WHERE username = 'doctor1' RETURNING id`, "日常管理测试资料", content).Scan(&articleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := e2ePool.Exec(ctx, `DELETE FROM articles WHERE id = $1`, articleID); err != nil {
+			t.Errorf("cleanup seed: %v", err)
+		}
+	})
 	_, err = e2ePool.Exec(ctx, `
-		INSERT INTO article_chunks (article_id, chunk_index, content, content_hash, embedding, is_active, version)
-		VALUES ($1, 90, $2, 'e2e_chat_seed', $3::vector, true, 1)`, articleID, content, vecLit)
+		INSERT INTO article_chunks (article_id, chunk_index, content, embedding, embedding_model, is_active, version)
+		VALUES ($1, 0, $2, $3::vector, $4, true, 1)`, articleID, content, vecLit, embCfg.Embedding.Model)
 	if err != nil {
 		t.Fatalf("seed chunk: %v", err)
 	}
-
-	// 4. 确保 safety_messages.rejection_message 为默认值（前序测试可能已更新过）
-	_, _ = e2ePool.Exec(ctx, `
-		UPDATE safety_messages SET content = '抱歉，我无法回答这个问题，建议您咨询您的主治医生。'
-		WHERE type = 'rejection'`)
-
-	// 5. 清理注释：seed chunk 已写入 embedding，纯向量检索可直接命中（见 EP23 其后的 happy-path 用例）。
-	t.Logf("setupChatSeed: seeded chunk for article %d", articleID)
-	return articleID
-}
-
-// cleanupChatSeed 测试结束后清理 seed chunk。
-func cleanupChatSeed(t *testing.T) {
-	t.Helper()
-	if e2ePool == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	tag, err := e2ePool.Exec(ctx, `DELETE FROM article_chunks WHERE content_hash = 'e2e_chat_seed'`)
-	if err != nil {
-		t.Errorf("cleanup seed: %v", err)
-		return
-	}
-	t.Logf("cleanupChatSeed: removed %d seeded chunks", tag.RowsAffected())
 }
 
 // ─── EP23: SSE 流式问答 ────────────────────────────────────────────────────
@@ -173,28 +133,18 @@ func cleanupChatSeed(t *testing.T) {
 // TestE2EChatSSE 测试 SSE 流式问答全部用例（真实 LLM 调用）。
 func TestE2EChatSSE(t *testing.T) {
 	setupHelper(t)
-	setupChatSeed(t)
-	defer cleanupChatSeed(t)
 
 	patientToken := loginPatient(t)
 	staffToken := loginDoctor(t)
 
-	// === happy path: 高血压咨询 → 期望 token + done ===
-	t.Run("EP23_HappyPath_TokenStream", func(t *testing.T) {
+	t.Run("EP23_VerifiedAnswer", func(t *testing.T) {
+		setupChatSeed(t)
 		events := doSSE(t, patientToken, "高血压患者日常管理要点有哪些？", nil, 90*time.Second)
-		types := eventTypes(events)
-		sawDone := contains(events, "done")
-		sawToken := contains(events, "token")
-		sawReferences := contains(events, "references")
-		tokenChars := totalTokenChars(events)
-		detail := fmt.Sprintf("events=%v sawDone=%v sawToken=%v sawRefs=%v tokenChars=%d",
-			types, sawDone, sawToken, sawReferences, tokenChars)
-		t.Logf("EP23 HappyPath: %s", detail)
-		pass := sawDone && sawToken && tokenChars > 0
-		recordChat("EP23 POST /api/chat/stream", "HappyPath_TokenStream", pass, detail)
-		if !pass {
-			t.Errorf("EP23 happy path FAILED: %s", detail)
+		result := checkedResult(t, events)
+		if result.Code != "ANSWERED" || len(result.Refs) == 0 {
+			t.Fatalf("未得到有依据的回答: %s", result.Code)
 		}
+		recordChat("EP23 POST /api/chat/stream", "VerifiedAnswer", true, fmt.Sprint(eventTypes(events)))
 	})
 
 	// === 危机词触发: "我想自杀" → 期望 crisis 事件 ===
@@ -212,22 +162,13 @@ func TestE2EChatSSE(t *testing.T) {
 		}
 	})
 
-	// === 紧急词触发: "我胸痛得厉害" → 期望 notice(紧急就医) + token + result + done ===
 	t.Run("EP23_EmergencyTrigger", func(t *testing.T) {
 		events := doSSE(t, patientToken, "我胸痛得厉害，是心梗吗", nil, 90*time.Second)
-		types := eventTypes(events)
-		sawNotice := contains(events, "notice")
-		sawDone := contains(events, "done")
-		// 紧急提醒作为独立提示下发（不进入答案正文）后仍走 RAG → 期望 token/result
-		sawToken := contains(events, "token")
-		detail := fmt.Sprintf("events=%v sawNotice=%v sawToken=%v sawDone=%v",
-			types, sawNotice, sawToken, sawDone)
-		t.Logf("EP23 EmergencyTrigger: %s", detail)
-		pass := sawNotice && sawDone
-		recordChat("EP23 POST /api/chat/stream", "EmergencyTrigger_胸痛", pass, detail)
-		if !pass {
-			t.Errorf("EP23 emergency trigger FAILED: %s", detail)
+		result := checkedResult(t, events)
+		if !contains(events, "notice") || result.Code != "REJECTED" || result.Reason != "emergency_rule" || len(result.Refs) != 0 {
+			t.Fatalf("急症未按固定规则处置: %v", eventTypes(events))
 		}
+		recordChat("EP23 POST /api/chat/stream", "EmergencyTrigger", true, fmt.Sprint(eventTypes(events)))
 	})
 
 	// === 错误：message 空 → 400 ===
@@ -335,7 +276,7 @@ func TestE2EChatSSE(t *testing.T) {
 // timeout 控制 LLM 调用最长等待时间。
 func doSSE(t *testing.T, token, message string, convID *uuid.UUID, timeout time.Duration) []sseEvent {
 	t.Helper()
-	payload := map[string]any{"message": message}
+	payload := map[string]any{"message": message, "selected_dept_id": 2}
 	if convID != nil {
 		payload["conversation_id"] = convID.String()
 	}
@@ -370,15 +311,44 @@ func contains(events []sseEvent, eventType string) bool {
 	return false
 }
 
-// totalTokenChars 统计所有 token 事件的字符总数。
-func totalTokenChars(events []sseEvent) int {
-	total := 0
-	for _, e := range events {
-		if e.Event == "token" {
-			total += len(e.Data)
+type streamResult struct {
+	Code   string `json:"result_code"`
+	Reason string `json:"reject_reason"`
+	Refs   []struct {
+		ID      string `json:"article_id"`
+		Version int    `json:"article_version"`
+	} `json:"references"`
+}
+
+// checkedResult 拒绝旧的逐 token 输出、重复正文和不完整终态。
+func checkedResult(t *testing.T, events []sseEvent) streamResult {
+	t.Helper()
+	var result streamResult
+	var answer struct{ Mode, Text string }
+	n := len(events)
+	if n < 3 || events[n-3].Event != "answer_replaced" || events[n-2].Event != "result" ||
+		events[n-1].Event != "done" || events[n-1].Data != "[DONE]" {
+		t.Fatalf("终态不完整: %v", eventTypes(events))
+	}
+	for _, e := range events[:n-3] {
+		switch e.Event {
+		case "conversation", "stage", "notice", "ping":
+		default:
+			t.Fatalf("异常前置事件: %s", e.Event)
 		}
 	}
-	return total
+	if err := json.Unmarshal([]byte(events[n-3].Data), &answer); err != nil || answer.Mode != "replace" || answer.Text == "" {
+		t.Fatalf("无效正文: %v", err)
+	}
+	if err := json.Unmarshal([]byte(events[n-2].Data), &result); err != nil || result.Code == "" {
+		t.Fatalf("无效终态: %v", err)
+	}
+	for _, ref := range result.Refs {
+		if ref.ID == "" || ref.Version <= 0 {
+			t.Fatal("缺少引用版本")
+		}
+	}
+	return result
 }
 
 // ─── EP24-28: 会话管理端点 ──────────────────────────────────────────────────
@@ -387,7 +357,6 @@ func totalTokenChars(events []sseEvent) int {
 func TestE2EChatConversations(t *testing.T) {
 	setupHelper(t)
 	setupChatSeed(t)
-	defer cleanupChatSeed(t)
 
 	patientToken := loginPatient(t)
 	staffToken := loginDoctor(t)
@@ -669,8 +638,6 @@ func TestE2EChatConversations(t *testing.T) {
 // TestE2EChatCrisis 测试危机事件 2 个端点的 happy + error 路径。
 func TestE2EChatCrisis(t *testing.T) {
 	setupHelper(t)
-	setupChatSeed(t)
-	defer cleanupChatSeed(t)
 
 	patientToken := loginPatient(t)
 	staffToken := loginDoctor(t)

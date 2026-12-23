@@ -310,7 +310,7 @@ func buildChatRouter(
 		conversationRepo, messageRepo, crisisRepo, crisisNotifier,
 		infra.Locker, infra.TxMgr, ring, turnRegistry, promptProvider,
 	)
-	convSvc := chatservice.NewConversationService(conversationRepo, messageRepo)
+	convSvc := chatservice.NewConversationService(chunkRepo, conversationRepo, messageRepo)
 	crisisSvc := chatservice.NewCrisisService(crisisRepo)
 	return chathandler.NewRouter(
 		infra.Auth,
