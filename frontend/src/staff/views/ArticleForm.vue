@@ -182,6 +182,11 @@ async function submitReview() {
 async function publishDirectly() {
   saving.value = true
   try {
+    await showConfirmDialog({
+      title: '确认直接发布',
+      message: `《${title.value}》将直接面向患者发布。请确认已核对全文、来源、适用人群及有效期。`,
+      confirmButtonText: '确认发布',
+    })
     const articleId = await ensureArticleSaved()
   const st = articleStatus.value
   // 直接发布 = 草稿/新建：先提交再审核通过；pending（含已发布改正文后回到 pending）：仅审核通过；
@@ -199,7 +204,7 @@ async function publishDirectly() {
   showSuccessToast(st === 'published' ? '已保存' : '发布成功')
   router.push({ name: 'staff-articles' })
   } catch (e) {
-    showFailToast(errmsg(e, '发布失败'))
+    if (e !== 'cancel') showFailToast(errmsg(e, '发布失败'))
   } finally {
     saving.value = false
   }
@@ -425,7 +430,7 @@ onMounted(async () => {
  v-if="canDelete"
  type="button"
  class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--danger shrink-0"
- :disabled="saving"
+ :disabled="saving || uploading || (isEditMode && !articleVersion)"
  aria-label="删除"
  @click="handleDelete"
  >
@@ -433,17 +438,17 @@ onMounted(async () => {
  </button>
  <button
  type="button"
- class="h-8 flex-1 rounded-[var(--ds-control-radius-md)] border border-[var(--border-neutral-l1)] bg-[var(--bg-overlay-l1)] font-heading text-body-base font-medium text-text transition-colors hover:bg-[var(--bg-overlay-l2)] disabled:opacity-50"
- :disabled="saving"
+ class="min-h-[var(--touch-target-min)] flex-1 rounded-[var(--ds-control-radius-md)] border border-[var(--border-neutral-l1)] bg-[var(--bg-overlay-l1)] font-heading text-body-base font-medium text-text transition-colors hover:bg-[var(--bg-overlay-l2)] disabled:opacity-50"
+ :disabled="saving || uploading || (isEditMode && !articleVersion)"
  @click="saveDraft"
  >
- 存为草稿
+ {{ isEditMode ? '保存修改' : '存为草稿' }}
  </button>
  <button
  v-if="!isAdmin"
  type="button"
- class="h-8 flex-1 rounded-[var(--ds-control-radius-md)] border border-transparent bg-[var(--bg-brand)] font-heading text-body-base font-medium text-white transition-colors hover:bg-[var(--bg-brand-hover)] disabled:opacity-50"
- :disabled="saving"
+ class="min-h-[var(--touch-target-min)] flex-1 rounded-[var(--ds-control-radius-md)] border border-transparent bg-[var(--bg-brand)] font-heading text-body-base font-medium text-white transition-colors hover:bg-[var(--bg-brand-hover)] disabled:opacity-50"
+ :disabled="saving || uploading || (isEditMode && !articleVersion)"
  @click="submitReview"
  >
  提交审核
@@ -451,8 +456,8 @@ onMounted(async () => {
  <button
  v-if="isAdmin"
  type="button"
- class="h-8 flex-1 rounded-[var(--ds-control-radius-md)] border border-transparent bg-[var(--bg-brand)] font-heading text-body-base font-medium text-white transition-colors hover:bg-[var(--bg-brand-hover)] disabled:opacity-50"
- :disabled="saving"
+ class="min-h-[var(--touch-target-min)] flex-1 rounded-[var(--ds-control-radius-md)] border border-transparent bg-[var(--bg-brand)] font-heading text-body-base font-medium text-white transition-colors hover:bg-[var(--bg-brand-hover)] disabled:opacity-50"
+ :disabled="saving || uploading || (isEditMode && !articleVersion)"
  @click="publishDirectly"
  >
  直接发布

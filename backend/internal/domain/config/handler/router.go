@@ -21,7 +21,7 @@ func (h *ConfigHandler) RegisterPublicRoutes(r chi.Router) {
 //   - 全局安全配置（AI Provider、敏感词、安全规则、安全话术、品牌配置、审计日志、
 //     **系统提示词**）影响全院，仅超级管理员可读写——科室管理员调用返回 403，
 //     不得只靠前端路由限制；
-//   - 科室级/运营配置（RAG 参数等）由科室管理员维护，保持 RequireAdmin。
+//   - 全院共用的 RAG 参数允许科室管理员读取，只有超级管理员可以修改。
 //
 // 系统提示词属于全局安全配置：全院唯一、无科室维度，改动直接影响每个患者的回答口径。
 func (h *ConfigHandler) RegisterRoutes(r chi.Router) {
@@ -64,6 +64,8 @@ func (h *ConfigHandler) RegisterRoutes(r chi.Router) {
 			r.Get("/brand", h.GetBrandConfig)
 			r.Put("/brand", h.UpdateBrandConfig)
 
+			r.Put("/rag", h.UpdateRAGConfig)
+
 			// 配置审计日志（1 个，REQ-CONFIG-010）
 			r.Get("/audit-logs", h.ListAuditLogs)
 
@@ -75,9 +77,7 @@ func (h *ConfigHandler) RegisterRoutes(r chi.Router) {
 			r.Delete("/prompts/{id}", h.DeletePromptTemplate)
 		})
 
-		// 科室级/运营配置：科室管理员可维护（RequireAdmin）。
-		// RAG 配置（2 个）
+		// 全院共用检索配置，科室管理员只读。
 		r.Get("/rag", h.GetRAGConfig)
-		r.Put("/rag", h.UpdateRAGConfig)
 	})
 }

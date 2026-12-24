@@ -4,17 +4,17 @@
  * 信息架构：搜索/科室筛选 → 状态 chips → 置顶组（可排序）→ 文章列表（滚动加载）
  * - 服务端列表同样置顶优先，因此 ↑↓ 调整后卡片位置会真实变化，操作反馈可见
  * - 行内操作统一收进 ⋮ 动作面板，破坏性操作（删除）与常用操作不再同权重
- * - 状态只编码两次：圆点表示状态，非已发布才补一个文字标签
  * API: wikiApi.listMyArticles() + 置顶/归档/删除接口
  */
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import ArticleReader from '@/staff/components/ArticleReader.vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   Plus, Trash2, Search, FileText, ChevronUp, ChevronDown,
   Archive, ArchiveRestore, PenLine, Pin, EllipsisVertical,
 } from '@lucide/vue'
 import { useDsToast, useDsDialog, useDepartmentOptions } from '@/shared/composables'
-import { AppHeader, DepartmentTabs, DsPopup } from '@/shared/components'
+import { DepartmentTabs, DsPopup } from '@/shared/components'
 import { wikiApi, fmtShortDate, fmtCompact } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import type { ArticleStaff, ArticleStatus } from '@/shared'
@@ -22,6 +22,7 @@ import { useAuthStore } from '@/stores/auth'
 import { ADMIN_ROLES, DEPT_ADMIN_ROLE, SUPER_ADMIN_ROLE } from '@/shared/constants/roles'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const { showSuccessToast, showFailToast } = useDsToast()
 const { showConfirmDialog } = useDsDialog()
@@ -35,7 +36,11 @@ const currentPage = ref(0)
 const loading = ref(false)
 const loadingMore = ref(false)
 const searchQuery = ref('')
-const activeTab = ref('all')
+const onlyMine = computed(() => route.query.only_mine === 'true')
+const activeTab = computed(() => tabItems.find(tab => tab.key === route.query.status)?.key ?? 'all')
+const preview = ref<ArticleStaff>()
+const failed = ref(false)
+const moreFailed = ref(false)
 
 const canManageFeatured = computed(() => Boolean(authStore.user && ADMIN_ROLES.includes(authStore.user.role)))
 const isSuperAdmin = computed(() => authStore.user?.role === SUPER_ADMIN_ROLE)
@@ -49,9 +54,8 @@ function canManage(article: ArticleStaff): boolean {
   return user.role === DEPT_ADMIN_ROLE && article.department_id === user.dept_id
 }
 
-/** 行点击：无权限的文章不进入编辑页（后端也会 403，避免把用户带到错误页）。 */
 function openArticle(article: ArticleStaff) {
-  if (canManage(article)) goEdit(article.id)
+  preview.value = article
 }
 
 /** 科室筛选仅超管可见；非超管由服务端按本科室隔离 */
@@ -65,7 +69,7 @@ const scopedDeptId = computed(() =>
   isSuperAdmin.value && typeof deptFilter.value === 'number' ? deptFilter.value : undefined,
 )
 
-/** 状态筛选（服务端仅提供单状态，chips 在前端本地过滤已加载数据） */
+/** 状态筛选与工作台链接共用路由参数 */
 const tabItems = [
   { key: 'all', label: '全部' },
   { key: 'published', label: '已发布' },
@@ -82,7 +86,6 @@ const statusConfig: Record<ArticleStatus, { label: string }> = {
   deleted: { label: '已删除' },
 }
 
-/** 非已发布状态才显示文字标签，已发布仅靠圆点区分，减少重复编码 */
 const statusTagType: Record<ArticleStatus, 'success' | 'primary' | 'default'> = {
   published: 'success',
   pending: 'primary',
@@ -118,6 +121,7 @@ async function fetchPage(target: number, replace: boolean, seq: number) {
     page: target,
     page_size: PAGE_SIZE,
     department_id: scopedDeptId.value,
+    only_mine: onlyMine.value || undefined,
     status: activeTab.value === 'all' ? undefined : (activeTab.value as ArticleStatus),
     search: searchQuery.value.trim() || undefined,
   })
@@ -131,12 +135,17 @@ async function fetchPage(target: number, replace: boolean, seq: number) {
 /** 首屏/筛选变化时重新加载 */
 async function reload() {
   const seq = ++requestSeq
+  failed.value = false
+  moreFailed.value = false
   loading.value = true
   loadingMore.value = false
   try {
     await fetchPage(1, true, seq)
   } catch (e) {
-    if (seq === requestSeq) showFailToast(errmsg(e, '加载失败'))
+    if (seq === requestSeq) {
+      failed.value = true
+      showFailToast(errmsg(e, '加载失败'))
+    }
   } finally {
     if (seq === requestSeq) loading.value = false
   }
@@ -145,11 +154,15 @@ async function reload() {
 async function loadMore() {
   if (loading.value || loadingMore.value || !hasMore.value) return
   const seq = requestSeq
+  moreFailed.value = false
   loadingMore.value = true
   try {
     await fetchPage(currentPage.value + 1, false, seq)
   } catch (e) {
-    if (seq === requestSeq) showFailToast(errmsg(e, '加载更多失败'))
+    if (seq === requestSeq) {
+      moreFailed.value = true
+      showFailToast(errmsg(e, '加载更多失败'))
+    }
   } finally {
     // reload 会重置序号并复位 loadingMore；这里只在本轮仍有效时复位，避免旧请求干扰新轮次。
     if (seq === requestSeq) loadingMore.value = false
@@ -177,7 +190,7 @@ onUnmounted(() => observer?.disconnect())
 /** 置顶组只在「全部 + 无搜索 + 已限定科室」时展示：跨科室置顶顺序没有可比性 */
 const showFeaturedGroup = computed(
   () =>
-    activeTab.value === 'all' &&
+    !onlyMine.value && activeTab.value === 'all' &&
     !searchQuery.value.trim() &&
     (!isSuperAdmin.value || typeof deptFilter.value === 'number'),
 )
@@ -345,7 +358,7 @@ watch(deptFilter, () => {
 })
 
 // 状态与搜索走后端过滤（搜索覆盖全部分页，而不是只过滤当前已加载页）
-watch(activeTab, () => {
+watch([activeTab, onlyMine], () => {
   void reload()
 })
 let searchTimer: number | undefined
@@ -365,18 +378,27 @@ onMounted(async () => {
 
 <template>
   <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
-    <AppHeader title="文章管理" @back="router.back">
-      <template #right>
-        <button
-          type="button"
-          class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--brand"
-          aria-label="新建文章"
-          @click="goCreate"
-        >
-          <Plus class="icon h-5 w-5" />
-        </button>
-      </template>
-    </AppHeader>
+    <header class="staff-heading staff-line">
+      <h1>知识库</h1>
+      <button class="ds-btn ds-btn--primary" @click="goCreate"><Plus :size="18" />新建文章</button>
+    </header>
+    <div class="staff-line px-4">
+      <label class="staff-link">
+        <input type="checkbox" :checked="onlyMine" @change="router.replace({ query: { ...route.query, only_mine: onlyMine ? undefined : 'true' } })">仅看我的
+      </label>
+      <RouterLink v-if="canManageFeatured" class="staff-link" :to="{ name: 'staff-article-review' }">文章审核</RouterLink>
+      <RouterLink class="staff-link" :to="{ name: 'staff-references' }">跨科引用</RouterLink>
+    </div>
+    <DsPopup v-if="preview" :show="true" height="88dvh" @update:show="preview = undefined">
+      <div class="h-full overflow-y-auto px-4 pb-8">
+        <div class="staff-line">
+          <button class="staff-link" @click="preview = undefined">关闭</button>
+          <span>{{ statusConfig[preview.status].label }}</span>
+          <button v-if="canManage(preview)" class="staff-link" @click="goEdit(preview.id)">编辑文章</button>
+        </div>
+        <ArticleReader :article="preview" />
+      </div>
+    </DsPopup>
 
     <!-- 搜索 + 科室筛选（超管）：一行内完成，不再叠加统计卡 -->
     <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)] pb-[var(--spacer-8)]">
@@ -387,7 +409,7 @@ onMounted(async () => {
             v-model="searchQuery"
             type="search"
             inputmode="search"
-            placeholder="搜索文章标题..."
+            placeholder="搜索标题或摘要"
             class="min-w-0 flex-1 border-none bg-transparent font-heading text-body-base text-text outline-none placeholder:text-text-tertiary"
           >
         </div>
@@ -405,7 +427,7 @@ onMounted(async () => {
           class="ds-pill ds-pill--sm shrink-0"
           :class="activeTab === tab.key ? 'ds-pill--selected' : 'ds-pill--unselected'"
           :aria-pressed="activeTab === tab.key"
-          @click="activeTab = tab.key"
+            @click="router.replace({ query: { ...route.query, status: tab.key } })"
         >
           {{ tab.label }}
         </button>
@@ -425,6 +447,10 @@ onMounted(async () => {
         </div>
       </div>
 
+      <div v-else-if="failed" role="alert" class="staff-state">
+        文章加载失败
+        <button class="ds-btn ds-btn--secondary" @click="reload">重新加载</button>
+      </div>
       <template v-else>
         <!-- 置顶组：序号 + 患者端顺序，↑↓ 调整后位置即时变化 -->
         <div v-if="featuredGroup.length" class="mb-[var(--spacer-16)]">
@@ -437,7 +463,7 @@ onMounted(async () => {
               v-for="(article, index) in featuredGroup"
               :key="article.id"
               class="ds-list-item ds-list-item--compact"
-              @click="openArticle(article)"
+              tabindex="0" @keydown.enter.self="openArticle(article)" @click="openArticle(article)"
             >
               <span class="w-5 shrink-0 text-center font-metric text-body-sm font-semibold text-text-brand tabular-nums">
                 {{ index + 1 }}
@@ -493,7 +519,7 @@ onMounted(async () => {
             v-for="article in plainArticles"
             :key="article.id"
             class="ds-list-item"
-            @click="openArticle(article)"
+            tabindex="0" @keydown.enter.self="openArticle(article)" @click="openArticle(article)"
           >
             <span
               class="h-2 w-2 shrink-0 rounded-[var(--radius-full)]"
@@ -518,7 +544,6 @@ onMounted(async () => {
               </p>
             </div>
             <span
-              v-if="article.status !== 'published'"
               class="ds-tag ds-tag--plain shrink-0"
               :class="'ds-tag--' + statusTagType[article.status]"
             >
@@ -566,6 +591,7 @@ onMounted(async () => {
         <p v-else-if="articles.length" class="m-0 py-[var(--spacer-12)] text-center text-body-xs text-text-tertiary">
           没有更多了
         </p>
+        <button v-if="moreFailed" class="staff-link" @click="loadMore">加载更多失败，点击重试</button>
         <p v-if="loadingMore" class="m-0 py-[var(--spacer-8)] text-center text-body-xs text-text-tertiary">
           加载中…
         </p>

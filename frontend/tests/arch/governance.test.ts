@@ -1042,6 +1042,7 @@ describe('AC-ARCH-FE-* 架构约束', () => {
 
     // 白名单：允许使用 v-html 的组件（markdown 渲染等已审计场景）
     const VHTML_ALLOWLIST = [
+      'staff/components/ArticleReader.vue', // 审核稿与发布快照均在 markdown-it 渲染后经 sanitizeHtml 过滤
       'chat/views/ArticleDetail.vue', // markdown-it 渲染文章正文
       'chat/components/MessageContent.vue', // markdown-it 渲染问答正文，输出经 sanitizeHtml 白名单过滤
     ]

@@ -84,7 +84,7 @@ test.describe('医护端 - 文章管理', () => {
   })
 
   test('文章审核页加载待审核文章', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
+    await injectAuth(page, ACCOUNTS.dept_admin)
     const calls = trackApi(page)
     await page.goto('/staff/articles/review')
     await page.waitForLoadState('networkidle')
@@ -114,6 +114,8 @@ test.describe('医护端 - 危机事件', () => {
     const resolveBtn = page.getByRole('button', { name: '标记已处理' }).first()
     if (await resolveBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       const calls = trackApi(page)
+      await expect(resolveBtn).toBeDisabled()
+      await page.getByLabel('处理记录').first().fill('测试环境模拟处理完成')
       await resolveBtn.click()
       // showConfirmDialog 弹出确认框
       const confirmBtn = page.getByRole('button', { name: '确认' }).first()
@@ -121,7 +123,7 @@ test.describe('医护端 - 危机事件', () => {
       await confirmBtn.click()
       // 应调用 handle API
       await expect.poll(
-        () => calls.filter((c) => c.url.includes('/api/staff/chat/crisis-events') && c.url.includes('handle')),
+        () => calls.filter((c) => c.url.includes('/api/staff/chat/crisis-events') && c.method === 'POST' && c.url.endsWith('/handle')),
         { timeout: 10000 }
       ).toHaveLength(1)
     }

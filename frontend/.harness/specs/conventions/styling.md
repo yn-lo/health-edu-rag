@@ -35,10 +35,10 @@
 
 ## 主题覆写层（staff-theme.css）
 
-医护端专属「高科技精品」（High-Tech Boutique）主题，仅在 `src/staff/main.ts` 中于 `main.css` 之后引入，chat 端不加载、零影响：
+医护端使用院务蓝，仅由 `src/staff/main.ts` 在 `main.css` 之后引入。患者端继续使用原主题。
 
-- **令牌覆写**：运行时覆写 `:root` 语义令牌——电光蓝品牌色、玻璃拟态半透明表面（`--bg-base-default`）、冷调边框与阴影、250ms 微交互；并新增主题专属令牌 `--ai-gradient`、`--ai-gradient-soft`、`--glass-blur`、`--ease-spring`
-- **组件增强**：对 `.ds-*` 组件做渐变 / 磨玻璃 / 光晕增强，业务组件不新增控件级样式
+- **颜色**以白色、浅灰为底，蓝色表示操作与选中，红色表示危机或错误，琥珀色表示警告。
+- **布局**以任务列表和分组菜单为主，详情页隐藏底部导航。状态必须同时提供文字，数据加载失败时显示重试入口。
 - **字体**：纯系统字体栈，不引入任何 webfont（禁止 CDN，也禁止自托管 CJK webfont——全量中文字体体积过大）。字体令牌统一定义在 `tokens.css` 的 `--font-family-*`
 - **豁免**：作为令牌定义文件列入 `scripts/style-guard.mjs` 的 `ALLOWED_HEX_FILES` 白名单
 

@@ -14,7 +14,8 @@ import { errmsg } from '@/shared/api/client'
 const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 
-const loading = ref(false)
+const loading = ref(true)
+const loaded = ref(false)
 const saving = ref(false)
 const updated_at = ref('')
 
@@ -48,6 +49,7 @@ const messageSideSections = [
 ]
 
 async function load() {
+ loaded.value = false
  loading.value = true
  try {
  const m = await configApi.getSafetyMessages()
@@ -58,6 +60,7 @@ async function load() {
  form.no_knowledge_message = m.no_knowledge_message
  form.system_error_message = m.system_error_message
  updated_at.value = m.updated_at
+ loaded.value = true
  } catch (e) {
  showFailToast(errmsg(e, '加载失败'))
  } finally {
@@ -88,6 +91,12 @@ onMounted(load)
 <template>
  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
  <AppHeader title="安全话术" @back="router.back" />
+ <div v-if="loading" class="staff-state">读取设置中…</div>
+ <div v-else-if="!loaded" role="alert" class="staff-state">
+   设置加载失败
+   <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
+ </div>
+ <template v-else>
 
  <section class="px-[var(--spacer-16)] py-[var(--spacer-16)]">
  <!-- 顶部说明：触发场景总览 -->
@@ -126,5 +135,6 @@ onMounted(load)
  <button type="button" class="ds-btn ds-btn--primary ml-auto" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
  </div>
  </section>
+ </template>
  </main>
 </template>

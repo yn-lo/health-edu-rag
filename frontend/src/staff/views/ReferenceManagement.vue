@@ -50,9 +50,7 @@ watch(search, () => {
 })
 onUnmounted(() => window.clearTimeout(searchTimer))
 
-// ===== 统计 =====
-const approvedCount = ref(0)
-const incomingCount = ref(0)
+const failed = ref(false)
 
 // ===== 状态胶囊 =====
 const statusChips: { value: 'pending' | 'approved' | 'rejected' | 'revoked' | 'all'; label: string }[] = [
@@ -93,6 +91,7 @@ function sourceArticleWarning(status: string): string {
 let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
+  failed.value = false
   loading.value = true
   try {
     const params: {
@@ -109,24 +108,12 @@ async function load() {
     references.value = res.items
     total.value = res.total
   } catch (e) {
-    if (seq === loadSeq) showFailToast(errmsg(e, '加载失败'))
+    if (seq === loadSeq) {
+      failed.value = true
+      showFailToast(errmsg(e, '加载失败'))
+    }
   } finally {
     if (seq === loadSeq) loading.value = false
-  }
-}
-
-/** 加载统计（超管无方向语义，跳过无效请求） */
-async function loadStats() {
-  if (isSuperAdmin.value) return
-  try {
-    const [outRes, inRes] = await Promise.all([
-      wikiApi.listReferences({ direction: 'outgoing', status: 'approved', page: 1, page_size: 1 }),
-      wikiApi.listReferences({ direction: 'incoming', status: 'approved', page: 1, page_size: 1 }),
-    ])
-    approvedCount.value = outRes.total
-    incomingCount.value = inRes.total
-  } catch {
-    // 统计加载失败不阻塞主流程
   }
 }
 
@@ -148,10 +135,14 @@ const showArticlePicker = ref(false)
 const articleSearch = ref('')
 const publicArticles = ref<ArticlePublic[]>([])
 const articlesLoading = ref(false)
+const pickerFailed = ref(false)
+const pickerPage = ref(1)
+const pickerTotal = ref(0)
 const applying = ref(false)
 
 function openArticlePicker() {
   articleSearch.value = ''
+  pickerPage.value = 1
   showArticlePicker.value = true
   loadPublicArticles()
 }
@@ -159,11 +150,14 @@ function openArticlePicker() {
 /** 加载公开可引用的文章（其他科室的 allow_reference=true 文章） */
 async function loadPublicArticles() {
   articlesLoading.value = true
+  pickerFailed.value = false
   try {
-    const res = await wikiApi.listReferenceableArticles({ page: 1, page_size: 100 })
+    const res = await wikiApi.listReferenceableArticles({ page: pickerPage.value, page_size: PAGE_SIZE })
     publicArticles.value = res.items
-  } catch {
-    publicArticles.value = []
+    pickerTotal.value = res.total
+  } catch (e) {
+    pickerFailed.value = true
+    showFailToast(errmsg(e, "文章加载失败"))
   } finally {
     articlesLoading.value = false
   }
@@ -191,8 +185,9 @@ async function selectAndApply(a: ArticlePublic) {
       confirmButtonText: '引用',
       cancelButtonText: '取消',
     })
-  } catch {
-    return
+  } catch (e) {
+    if (e === 'cancel') return
+    throw e
   }
   applying.value = true
   try {
@@ -202,7 +197,7 @@ async function selectAndApply(a: ArticlePublic) {
     })
     showSuccessToast('引用申请已提交，等待源科室审批')
     showArticlePicker.value = false
-    await Promise.all([load(), loadStats()])
+    await load()
   } catch (e) {
     showFailToast(errmsg(e, '引用失败'))
   } finally {
@@ -220,13 +215,14 @@ async function revoke(r: ArticleReference) {
       danger: true,
       cancelButtonText: '取消',
     })
-  } catch {
-    return
+  } catch (e) {
+    if (e === 'cancel') return
+    throw e
   }
   try {
     await wikiApi.revokeReference(r.id)
     showSuccessToast('已撤销')
-    await Promise.all([load(), loadStats()])
+    await load()
   } catch (e) {
     showFailToast(errmsg(e, '操作失败'))
   }
@@ -241,13 +237,14 @@ async function approve(r: ArticleReference) {
       confirmButtonText: '通过',
       cancelButtonText: '取消',
     })
-  } catch {
-    return
+  } catch (e) {
+    if (e === 'cancel') return
+    throw e
   }
   try {
     await wikiApi.approveReference(r.id)
     showSuccessToast('已通过')
-    await Promise.all([load(), loadStats()])
+    await load()
   } catch (e) {
     showFailToast(errmsg(e, '操作失败'))
   }
@@ -262,14 +259,15 @@ async function reject(r: ArticleReference) {
       danger: true,
       cancelButtonText: '取消',
     })
-  } catch {
-    return
+  } catch (e) {
+    if (e === 'cancel') return
+    throw e
   }
   try {
     // 后端 reason 必填：使用固定原因，避免弹出输入组件破坏当前交互。
     await wikiApi.rejectReference(r.id, '源科室未同意引用')
     showSuccessToast('已驳回')
-    await Promise.all([load(), loadStats()])
+    await load()
   } catch (e) {
     showFailToast(errmsg(e, '操作失败'))
   }
@@ -294,7 +292,6 @@ function goPage(p: number) {
 
 onMounted(() => {
   load()
-  loadStats()
 })
 </script>
 
@@ -314,71 +311,11 @@ onMounted(() => {
       </template>
     </AppHeader>
 
-    <!-- 统计概览（超管无方向语义，改为显示总数） -->
-    <div class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
-      <div v-if="isSuperAdmin" class="rounded-[var(--radius-card-medium)] bg-[var(--bg-brand-light)] p-[var(--spacer-16)] text-body-md text-text-brand">
-        共 {{ total }} 条{{ search || filterStatus !== 'all' ? '（当前筛选）' : '引用记录' }}
-      </div>
-      <div v-else class="grid grid-cols-2 gap-[var(--spacer-12)]">
-        <button
-          type="button"
-          class="flex items-center gap-[var(--spacer-12)] rounded-[var(--radius-card-medium)] p-[var(--spacer-16)] text-left transition-colors"
-          :class="filterDirection === 'outgoing'
-            ? 'bg-[var(--bg-brand)] shadow-[var(--shadow-brand)]'
-            : 'bg-[var(--bg-brand-light)]'"
-          @click="onDirectionChange('outgoing')"
-        >
-          <span
-            class="inline-flex items-center justify-center shrink-0 w-9 h-9 rounded-full"
-            :class="filterDirection === 'outgoing' ? 'bg-[var(--text-onbrand)]' : 'bg-[var(--bg-brand)]'"
-          >
-            <ArrowRightLeft
-              class="w-5 h-5"
-              :class="filterDirection === 'outgoing' ? 'text-icon-brand' : 'text-icon-onbrand'"
-            />
-          </span>
-          <div class="min-w-0">
-            <div
-              class="font-metric text-heading-xl leading-none font-semibold tabular-nums"
-              :class="filterDirection === 'outgoing' ? 'text-onbrand' : 'text-text-brand'"
-            >{{ approvedCount }}</div>
-            <div
-              class="mt-[var(--spacer-4)] text-body-sm"
-              :class="filterDirection === 'outgoing' ? 'text-onbrand opacity-75' : 'text-text-secondary'"
-            >被引用的</div>
-          </div>
-        </button>
-        <button
-          type="button"
-          class="flex items-center gap-[var(--spacer-12)] rounded-[var(--radius-card-medium)] p-[var(--spacer-16)] text-left transition-colors"
-          :class="filterDirection === 'incoming'
-            ? 'bg-[var(--bg-brand)] shadow-[var(--shadow-brand)]'
-            : 'bg-[var(--bg-brand-light)]'"
-          @click="onDirectionChange('incoming')"
-        >
-          <span
-            class="inline-flex items-center justify-center shrink-0 w-9 h-9 rounded-full"
-            :class="filterDirection === 'incoming' ? 'bg-[var(--text-onbrand)]' : 'bg-[var(--bg-brand)]'"
-          >
-            <FileText
-              class="w-5 h-5"
-              :class="filterDirection === 'incoming' ? 'text-icon-brand' : 'text-icon-onbrand'"
-            />
-          </span>
-          <div class="min-w-0">
-            <div
-              class="font-metric text-heading-xl leading-none font-semibold tabular-nums"
-              :class="filterDirection === 'incoming' ? 'text-onbrand' : 'text-text-brand'"
-            >{{ incomingCount }}</div>
-            <div
-              class="mt-[var(--spacer-4)] text-body-sm"
-              :class="filterDirection === 'incoming' ? 'text-onbrand opacity-75' : 'text-text-secondary'"
-            >我引用的</div>
-          </div>
-        </button>
-      </div>
+    <div v-if="!isSuperAdmin" class="staff-actions px-4">
+      <button class="ds-btn" :class="filterDirection === 'outgoing' ? 'ds-btn--primary' : 'ds-btn--secondary'" @click="onDirectionChange('outgoing')">他科引用本科</button>
+      <button class="ds-btn" :class="filterDirection === 'incoming' ? 'ds-btn--primary' : 'ds-btn--secondary'" @click="onDirectionChange('incoming')">本科引用他科</button>
     </div>
-
+    <div v-if="!loading && !failed" class="staff-meta px-4">共 {{ total }} 条引用记录</div>
     <!-- 搜索 + 筛选 -->
     <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
       <div class="ds-search-box ds-search-box--md">
@@ -408,8 +345,12 @@ onMounted(() => {
 
     <!-- 引用列表 -->
     <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)] pb-[var(--spacer-16)]">
-      <div v-if="references.length === 0 && loading" class="py-[var(--spacer-32)] text-center text-body-md text-text-tertiary">
+      <div v-if="loading" class="py-[var(--spacer-32)] text-center text-body-md text-text-tertiary">
         加载中...
+      </div>
+      <div v-else-if="failed" class="staff-state" role="alert">
+        引用记录加载失败
+        <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
       </div>
       <EmptyState v-else-if="references.length === 0" :text="search ? '没有匹配的引用记录' : (filterDirection === 'outgoing' ? '暂无被引用记录' : '暂无引用记录，点击右上角 + 引用公开文章')" />
       <div v-else class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
@@ -489,7 +430,7 @@ onMounted(() => {
       </div>
 
       <!-- 分页 -->
-      <div v-if="totalPages > 1" class="mt-[var(--spacer-12)] flex items-center justify-center gap-[var(--spacer-8)]">
+      <div v-if="!loading && !failed && totalPages > 1" class="mt-[var(--spacer-12)] flex items-center justify-center gap-[var(--spacer-8)]">
         <button
           type="button"
           class="ds-btn ds-btn--ghost ds-btn--sm"
@@ -578,7 +519,7 @@ onMounted(() => {
       <div class="flex flex-col max-h-[70vh]">
         <header class="px-[var(--spacer-16)] pt-[var(--spacer-16)] pb-[var(--spacer-12)]">
           <h3 class="m-0 text-heading-sm font-semibold text-text">选择公开文章</h3>
-          <p class="m-0 mt-[var(--spacer-4)] text-body-xs text-text-tertiary">点击文章即可引用到本科室知识库</p>
+          <p class="m-0 mt-[var(--spacer-4)] text-body-xs text-text-tertiary">选择后确认引用到本科室知识库</p>
         </header>
         <div class="px-[var(--spacer-16)] pb-[var(--spacer-8)]">
           <div class="ds-search-box">
@@ -586,7 +527,7 @@ onMounted(() => {
             <input
               v-model="articleSearch"
               type="text"
-              placeholder="搜索文章标题或科室"
+              placeholder="搜索本页标题或科室"
               class="ds-search-box__input"
             >
           </div>
@@ -594,8 +535,12 @@ onMounted(() => {
         <div v-if="articlesLoading" class="py-[var(--spacer-24)] text-center text-body-sm text-text-tertiary">
           加载中...
         </div>
+        <div v-else-if="pickerFailed" class="staff-state" role="alert">
+          文章加载失败
+          <button class="ds-btn ds-btn--secondary" @click="loadPublicArticles">重新加载</button>
+        </div>
         <div v-else-if="filteredArticles.length === 0" class="py-[var(--spacer-24)] text-center text-body-sm text-text-tertiary">
-          暂无公开可引用文章
+          {{ articleSearch ? '本页没有匹配文章' : '暂无公开可引用文章' }}
         </div>
         <ul v-else class="flex-1 overflow-y-auto list-none m-0 p-0 no-scrollbar">
           <li
@@ -614,6 +559,11 @@ onMounted(() => {
             <Plus v-if="!applying" class="shrink-0 w-5 h-5 text-icon-brand" />
           </li>
         </ul>
+        <div v-if="!articlesLoading && !pickerFailed && pickerTotal > PAGE_SIZE" class="staff-line px-4">
+          <button class="staff-link" :disabled="pickerPage === 1" @click="pickerPage--; loadPublicArticles()">上一页</button>
+          <span>{{ pickerPage }} / {{ Math.ceil(pickerTotal / PAGE_SIZE) }}</span>
+          <button class="staff-link" :disabled="pickerPage * PAGE_SIZE >= pickerTotal" @click="pickerPage++; loadPublicArticles()">下一页</button>
+        </div>
         <div class="px-[var(--spacer-16)] py-[var(--spacer-12)]">
           <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="showArticlePicker = false">
             取消

@@ -1,132 +1,183 @@
-/* ═══════════════════════════════════════════════════════════════
-   staff-theme.css — 医护端主题层（浅色克制版）
-   已深度中和为与项目一致的「靛蓝 #6366F1 + 中性浅色」配色：
-   - 品牌：直接复用项目 --bg-brand 靛蓝，移除此前的电光蓝 #0052FF
-   - 表面/墨色/边框/阴影：不再覆盖，回落到项目默认中性浅色 token
-   - 移除深空暗底、径向渐变、强光晕，配色克制、少杂色
-   仅保留少量玻璃态/激活态/语义动效增强。字体不覆写，沿用 tokens.css 的系统字体栈。
-
-   仅由 src/staff/main.ts 在 main.css 之后引入，chat 端不加载。
-   机制：
-     1. :root 令牌覆写 —— 与 tokens.css 同选择器，后加载按级联顺序胜出
-     2. 组件增强 —— 非 layer、最后加载，优先于 @layer components
-   豁免：scripts/style-guard.mjs ALLOWED_HEX_FILES 白名单
-   ═══════════════════════════════════════════════════════════════ */
+/* 仅 staff.html 加载。弹窗挂在 body 下，与页面共用这些令牌。 */
 :root {
-
-  /* ── 主题专属令牌：主强调 = 项目品牌靛蓝，无额外颜色 ── */
-  --ai-accent: #6366F1;
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --glass-blur: blur(16px) saturate(1.6);
-  --glass-surface: rgba(255, 255, 255, 0.80);
-  /* 高亮浮卡底色：克制靛蓝 tint（承接历史 --ai-gradient-soft 用法） */
-  --ai-gradient-soft: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(129, 140, 248, 0.05));
-
-  /* ── 状态色收敛：warning/alert/primary 统一映射为品牌靛蓝；管理端
-     禁用 --status-success，已迁移到 --brand/* --brand-light（见组件改动），
-     仅保留 error(红) 作为危险/危机语义 ── */
-  --status-primary-default: #6366F1;
-  --status-primary-hover: #818CF8;
-  --status-primary-active: #4F46E5;
-  --status-primary-surface-l1: rgba(99, 102, 241, 0.08);
-  --status-primary-surface-l2: rgba(99, 102, 241, 0.16);
-  --status-primary-surface-l3: rgba(99, 102, 241, 0.32);
-  --status-primary-light: rgba(99, 102, 241, 0.10);
-
-  --status-alert-default: #6366F1;
-  --status-alert-hover: #818CF8;
-  --status-alert-active: #4F46E5;
-  --status-alert-surface-l1: rgba(99, 102, 241, 0.08);
-  --status-alert-surface-l2: rgba(99, 102, 241, 0.16);
-  --status-alert-surface-l3: rgba(99, 102, 241, 0.32);
-  --status-alert-light: rgba(99, 102, 241, 0.10);
-
-  --status-warning-default: #6366F1;
-  --status-warning-hover: #818CF8;
-  --status-warning-active: #4F46E5;
-  --status-warning-surface-l1: rgba(99, 102, 241, 0.08);
-  --status-warning-surface-l2: rgba(99, 102, 241, 0.16);
-  --status-warning-surface-l3: rgba(99, 102, 241, 0.32);
-  --status-warning-light: rgba(99, 102, 241, 0.10);
+  --bg-base-default: #fff;
+  --bg-base-secondary: #f3f6f8;
+  --bg-base-tertiary: #e8edf1;
+  --text-default: #172d3c;
+  --text-secondary: #384f5f;
+  --text-tertiary: #586d7c;
+  --icon-default: var(--text-secondary);
+  --icon-secondary: var(--text-tertiary);
+  --bg-brand: #185983;
+  --bg-brand-hover: #134b71;
+  --bg-brand-active: #103f60;
+  --bg-brand-pressed: var(--bg-brand-active);
+  --bg-brand-disabled: #b2c6d4;
+  --bg-brand-popup: #dbeaf3;
+  --bg-brand-light: #ebf3f8;
+  --text-brand: var(--bg-brand);
+  --text-brand-hover: var(--bg-brand-hover);
+  --icon-brand: var(--bg-brand);
+  --icon-brand-hover: var(--bg-brand-hover);
+  --border-brand: var(--bg-brand);
+  --ai-accent: var(--bg-brand);
+  --ai-gradient-soft: var(--bg-base-secondary);
+  --border-neutral-l1: #e6ecf0;
+  --border-neutral-l2: #d8e1e7;
+  --border-neutral-l3: #aabac6;
+  --status-primary-default: var(--bg-brand);
+  --status-primary-hover: var(--bg-brand-hover);
+  --status-primary-active: var(--bg-brand-active);
+  --status-primary-surface-l1: var(--bg-brand-light);
+  --status-primary-surface-l2: var(--bg-brand-popup);
+  --status-primary-light: var(--bg-brand-light);
+  --status-error-default: #ab322d;
+  --status-error-surface-l1: #fff1ef;
+  --status-error-light: var(--status-error-surface-l1);
+  --status-alert-default: var(--status-error-default);
+  --status-alert-surface-l1: var(--status-error-light);
+  --status-warning-default: #8e560b;
+  --status-warning-surface-l1: #fff5e5;
+  --status-warning-light: var(--status-warning-surface-l1);
+  --status-success-default: #226d50;
+  --status-success-surface-l1: #edf7f2;
+  --status-success-light: var(--status-success-surface-l1);
+  --radius-card-soft: var(--radius-12);
+  --radius-card-large: var(--radius-12);
+  --body-xs-font-size: 12px;
+  --body-xs-line-height: 17px;
+  --body-sm-font-size: 13px;
+  --body-sm-line-height: 19px;
+  --body-md-font-size: 14px;
+  --body-md-line-height: 21px;
+  --body-base-font-size: 15px;
+  --body-base-line-height: 22px;
+  --body-base-letter-spacing: 0;
+  --ds-control-height-sm: 36px;
+  --staff-divider: 1px solid var(--border-neutral-l1);
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   组件增强（非 layer，#staff-app 前缀压制 scoped / Tailwind 工具类）
-   ═══════════════════════════════════════════════════════════════ */
-
-/* ── 应用外壳：项目默认浅色画布（去深空渐变与暗底） ── */
-#staff-app {
-  min-height: 100dvh;
-  -webkit-font-smoothing: antialiased;
-  background: var(--bg-base-secondary);
+#staff-app, .ds-app-shell { background: var(--bg-base-secondary); color: var(--text-default); }
+#staff-app { min-height: 100dvh; font-size: var(--body-base-font-size); -webkit-font-smoothing: antialiased; }
+#staff-app header.sticky, .ds-tabbar { background: var(--bg-base-default); backdrop-filter: none; }
+.ds-tabbar {
+  height: calc(var(--layout-tabbar-height) + env(safe-area-inset-bottom, 0px));
+  border-top: var(--staff-divider);
+  border-radius: 0;
+  box-shadow: none;
 }
-
-#staff-app ::selection {
-  background: var(--bg-brand-popup);
+.ds-tabbar__item--active { font-weight: 600; color: var(--bg-brand); }
+.ds-card { border: var(--staff-divider); box-shadow: none; }
+.ds-btn, .ds-search-box, .ds-input, .ds-pill { border-radius: var(--radius-8); }
+.ds-btn--primary { background: var(--bg-brand); box-shadow: none; }
+.ds-icon-btn--brand { background: var(--bg-brand-light); color: var(--text-brand); }
+header .ds-icon-btn { width: var(--touch-target-min); height: var(--touch-target-min); background: transparent; }
+.ds-badge { animation: none; }
+#staff-app :focus-visible { outline: 2px solid var(--bg-brand); outline-offset: -2px; }
+.staff-heading {
+  padding: calc(env(safe-area-inset-top, 0px) + 20px) 20px 16px;
+  background: var(--bg-base-default);
+  border-bottom: var(--staff-divider);
 }
-
-/* ── 顶栏磨玻璃：内容滚动到下方时产生冷雾效果 ────────────── */
-#staff-app header {
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+.staff-heading h1 { font-size: 25px; font-weight: 650; color: var(--text-default); line-height: 1.4; }
+.staff-line, .staff-row, .staff-brand, .staff-link, .staff-tools a, .staff-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-8);
 }
-
-/* ── 纯白浮卡：hover 轻微抬升 + 弹簧按压（阴影走项目默认） ── */
-#staff-app .ds-card {
-  background: var(--bg-white);
+.staff-line { justify-content: space-between; }
+.staff-brand { color: var(--text-brand); font-size: 16px; flex-shrink: 0; }
+.staff-heading .staff-line { margin-bottom: 18px; }
+.staff-content { padding: 12px 16px 28px; }
+.staff-content > section + section { margin-top: 14px; }
+.staff-content h2 {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-target-min);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-default);
 }
-
-#staff-app .ds-card--interactive {
-  transition: box-shadow var(--micro-duration) var(--micro-ease),
-              transform var(--micro-duration) var(--micro-ease);
+.staff-line, .staff-row small, .staff-meta, .staff-warning {
+  color: var(--text-tertiary);
+  font-size: var(--body-sm-font-size);
+  line-height: 1.55;
+  font-weight: 400;
 }
-
-#staff-app .ds-card--interactive:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
+.staff-meta, .staff-row small { display: block; margin-top: var(--spacer-4); }
+.staff-link { min-height: var(--touch-target-min); color: var(--text-brand); justify-content: center; }
+.staff-panel {
+  background: var(--bg-base-default);
+  border: var(--staff-divider);
+  border-radius: var(--radius-12);
+  overflow-wrap: anywhere;
 }
-
-#staff-app .ds-card--interactive:active {
-  transform: translateY(0) scale(var(--press-scale));
-  box-shadow: var(--shadow-xs);
+.staff-row {
+  padding: 15px 16px;
+  gap: var(--spacer-12);
+  font-weight: 500;
+  min-height: 58px;
+  text-align: left;
+  width: 100%;
 }
-
-#staff-app .ds-action-card {
-  transition: box-shadow var(--micro-duration) var(--micro-ease),
-              transform var(--micro-duration) var(--micro-ease);
+.staff-row + .staff-row { border-top: var(--staff-divider); }
+.staff-row b { font-size: 21px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.staff-row > svg, .staff-tools svg { color: var(--text-brand); flex-shrink: 0; stroke-width: 1.8; }
+.staff-row > svg:last-child { color: var(--text-tertiary); }
+.staff-urgent, .staff-urgent > svg:first-child, .staff-urgent small { color: var(--status-error-default); }
+.staff-warning { color: var(--status-warning-default); }
+.staff-tools { display: grid; grid-template-columns: 1fr 1fr; }
+.staff-tools a { justify-content: center; min-height: 64px; gap: 10px; }
+.staff-tools svg { width: 20px; }
+.staff-tools a:nth-child(even) { border-left: var(--staff-divider); }
+.staff-tools a:nth-child(n+3) { border-top: var(--staff-divider); }
+.staff-row:active, .staff-tools a:active { background: var(--bg-brand-light); }
+.staff-state { text-align: center; padding: 36px 16px; color: var(--text-tertiary); }
+.staff-state button { margin: 12px auto 0; }
+.staff-record { padding: 16px; margin-top: 12px; }
+.staff-record h3 { font-weight: 600; font-size: 16px; margin-block: 8px; }
+.staff-record p { line-height: 1.7; white-space: pre-wrap; }
+.staff-actions { margin-top: 16px; flex-wrap: wrap; }
+.staff-actions > * { flex: 1; }
+.staff-field {
+  width: 100%;
+  min-height: var(--touch-target-min);
+  border-radius: var(--radius-8);
+  background: var(--bg-base-default);
+  border: 1px solid var(--border-neutral-l2);
+  padding: 9px 12px;
+  font-size: 16px;
+  color: var(--text-default);
 }
+.staff-record textarea { margin-top: 12px; }
+.staff-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-block: 12px; }
+.staff-link:disabled { color: var(--text-tertiary); opacity: 0.6; }
+.staff-summary { padding: 12px 14px; background: var(--bg-brand-light); border-radius: var(--radius-8); color: var(--text-brand); line-height: 1.6; }
+.staff-summary dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
+.staff-summary dt { color: var(--text-tertiary); }
+.staff-summary dd { color: var(--text-default); }
+.staff-article { overflow-wrap: anywhere; line-height: 1.85; margin: 16px 0; }
+.staff-article :is(h1,h2,h3) { font-weight: 600; margin-block: 12px; }
+.staff-article :is(ul,ol) { list-style: revert; padding-left: 1.5em; }
+.staff-article p { margin-block: 10px; }
+.staff-article img { max-width: 100%; height: auto; }
+.staff-article pre { white-space: pre-wrap; }
+.staff-article a { color: var(--text-brand); text-decoration: underline; }
 
-#staff-app .ds-action-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
-}
-
-#staff-app .ds-action-card:active {
-  transform: scale(var(--press-scale));
-  box-shadow: var(--shadow-xs);
-}
-
-/* ── 危机角标呼吸光晕（红色语义保持） ─────────────────────── */
-#staff-app .ds-badge {
-  animation: staff-badge-pulse 2.4s ease-in-out infinite;
-}
-
-@keyframes staff-badge-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 var(--status-error-surface-l3); }
-  50% { box-shadow: 0 0 0 6px rgba(232, 70, 58, 0); }
-}
-
-/* ── 主按钮：实心靛蓝（非渐变，去光晕） ─────────────────── */
-#staff-app .ds-btn--primary {
+.staff-avatar {
+  display: grid;
+  place-items: center;
+  width: var(--ds-control-height-lg);
+  aspect-ratio: 1;
   background: var(--bg-brand);
-  border-color: transparent;
+  color: var(--text-onbrand);
+  border-radius: var(--radius-12);
+  font-size: 20px;
 }
-
-#staff-app .ds-btn--primary:hover:not(:disabled) {
-  background: var(--bg-brand-hover);
+.staff-row input[type="checkbox"], .staff-link input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--bg-brand);
 }
-
-#staff-app .ds-btn--primary:active:not(:disabled) {
-  background: var(--bg-brand-active);
-}
+#staff-app select.ds-input { min-width: 0; }
+#staff-app .ds-list-item__action-btn { min-width: var(--touch-target-min); min-height: var(--touch-target-min); }

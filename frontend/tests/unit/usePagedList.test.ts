@@ -58,4 +58,31 @@ describe('usePagedList', () => {
     expect(page.value).toBe(1)
     expect(f).toHaveBeenCalledWith({ page: 1, page_size: 50 })
   })
+
+  it('慢请求失败不会覆盖较新的筛选结果', async () => {
+    let rejectOlder!: (error: Error) => void
+    const old = new Promise<Awaited<ReturnType<typeof fetcher>>>((_, reject) => { rejectOlder = reject })
+    const onError = vi.fn()
+    const { items, failed, loading, load, onFilterChange } = usePagedList({
+      pageSize: 20, fetcher: vi.fn(fetcher).mockReturnValueOnce(old), onError,
+    })
+    const first = load()
+    await onFilterChange()
+    rejectOlder(new Error('早先的请求失败'))
+    await first
+    expect(items.value).toEqual([{ id: 1 }])
+    expect(failed.value).toBe(false)
+    expect(loading.value).toBe(false)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('处理完末页最后一条后重新读取有效页', async () => {
+    const list = vi.fn(fetcher).mockResolvedValueOnce({ items: [], total: 1 })
+    const { items, page, load } = usePagedList({ pageSize: 1, fetcher: list })
+    page.value = 2
+    await load()
+    expect(page.value).toBe(1)
+    expect(list).toHaveBeenLastCalledWith({ page: 1, page_size: 1 })
+    expect(items.value).toEqual([{ id: 1 }])
+  })
 })

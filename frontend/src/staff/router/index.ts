@@ -70,7 +70,6 @@ const routes = [
         name: 'staff-config-home',
         component: () => import('@/staff/views/config/ConfigHome.vue'),
         beforeEnter: adminRouteGuard,
-        meta: hideTabBar,
       },
       {
         path: 'profile/config/accounts',
@@ -234,4 +233,8 @@ const routes = [
 export const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    if (to.path !== from.path) return { top: 0 }
+  },
 })

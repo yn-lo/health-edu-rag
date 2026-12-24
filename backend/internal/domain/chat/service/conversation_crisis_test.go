@@ -314,6 +314,7 @@ func TestConversationService_ListMessages(t *testing.T) {
 // ============================================================================
 
 type mockCrisisRepo struct {
+	filter    repository.CrisisFilter
 	getResult *entity.CrisisEvent
 	getErr    error
 	listRows  []*repository.CrisisListRow
@@ -327,7 +328,8 @@ func (m *mockCrisisRepo) GetByID(_ context.Context, _ int64) (*entity.CrisisEven
 	return m.getResult, m.getErr
 }
 
-func (m *mockCrisisRepo) List(_ context.Context, _ repository.CrisisFilter, _, _ int) ([]*repository.CrisisListRow, int64, error) {
+func (m *mockCrisisRepo) List(_ context.Context, filter repository.CrisisFilter, _, _ int) ([]*repository.CrisisListRow, int64, error) {
+	m.filter = filter
 	return m.listRows, m.listTotal, m.listErr
 }
 
@@ -340,13 +342,21 @@ func (m *mockCrisisRepo) MarkHandled(_ context.Context, _, _ int64, _ string) (b
 // ============================================================================
 
 func TestCrisisService_List(t *testing.T) {
+	t.Run("搜索保留科室和状态限制", func(t *testing.T) {
+		repo := &mockCrisisRepo{}
+		handled := false
+		_, _, err := NewCrisisService(repo).List(context.Background(), "high", "复查", &handled, CrisisActor{UserID: 1, Role: constants.RoleDoctor, DeptID: 10}, 20, 0)
+		if err != nil || repo.filter.DeptID != 10 || repo.filter.Level != "high" || repo.filter.Search != "复查" || repo.filter.Handled != &handled {
+			t.Fatalf("filter = %+v, err = %v", repo.filter, err)
+		}
+	})
 	t.Run("正常返回列表", func(t *testing.T) {
 		now := time.Now()
 		rows := []*repository.CrisisListRow{
 			{CrisisEvent: entity.CrisisEvent{ID: 1, PatientID: 10, Level: "high", CreatedAt: now}, PatientName: "张三"},
 		}
 		svc := NewCrisisService(&mockCrisisRepo{listRows: rows, listTotal: 1})
-		items, total, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
+		items, total, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
 		}
@@ -360,7 +370,7 @@ func TestCrisisService_List(t *testing.T) {
 
 	t.Run("repo错误_向上传播", func(t *testing.T) {
 		svc := NewCrisisService(&mockCrisisRepo{listErr: errors.New("db down")})
-		_, _, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
+		_, _, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
 		if err == nil {
 			t.Fatal("期望 error，实际 nil")
 		}
@@ -368,7 +378,7 @@ func TestCrisisService_List(t *testing.T) {
 
 	t.Run("空列表", func(t *testing.T) {
 		svc := NewCrisisService(&mockCrisisRepo{})
-		items, total, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
+		items, total, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
 		}
@@ -383,7 +393,7 @@ func TestCrisisService_List(t *testing.T) {
 			{CrisisEvent: entity.CrisisEvent{ID: 1, PatientID: 10, Level: "high", CreatedAt: now, MatchedKeywords: nil}, PatientName: "张三"},
 		}
 		svc := NewCrisisService(&mockCrisisRepo{listRows: rows, listTotal: 1})
-		items, _, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
+		items, _, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
 		}
@@ -403,7 +413,7 @@ func TestCrisisService_List(t *testing.T) {
 			}, PatientName: "张三"},
 		}
 		svc := NewCrisisService(&mockCrisisRepo{listRows: rows, listTotal: 1})
-		items, _, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
+		items, _, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: "DOCTOR", DeptID: 10}, 10, 0)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
 		}
@@ -418,13 +428,13 @@ func TestCrisisService_List(t *testing.T) {
 	// P1：非超管未绑定科室（DeptID=0）不得退化为"全科室可见"，否则跨科室泄露患者姓名/触发内容。
 	t.Run("非超管未绑定科室_返回403", func(t *testing.T) {
 		svc := NewCrisisService(&mockCrisisRepo{listRows: nil, listTotal: 0})
-		_, _, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: constants.RoleDoctor, DeptID: 0}, 10, 0)
+		_, _, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: constants.RoleDoctor, DeptID: 0}, 10, 0)
 		assertAppErr(t, err, 403, "CHAT_CRISIS_FORBIDDEN")
 	})
 
 	t.Run("超管未绑定科室_放行", func(t *testing.T) {
 		svc := NewCrisisService(&mockCrisisRepo{})
-		_, _, err := svc.List(context.Background(), "", nil, CrisisActor{UserID: 1, Role: constants.RoleSuperAdmin, DeptID: 0}, 10, 0)
+		_, _, err := svc.List(context.Background(), "", "", nil, CrisisActor{UserID: 1, Role: constants.RoleSuperAdmin, DeptID: 0}, 10, 0)
 		if err != nil {
 			t.Fatalf("期望 nil，实际 %v", err)
 		}

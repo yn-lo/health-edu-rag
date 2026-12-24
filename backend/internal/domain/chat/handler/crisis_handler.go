@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"health-edu-rag/internal/domain/chat/service"
 	"health-edu-rag/internal/shared/constants"
@@ -48,7 +49,7 @@ func NewCrisisHandler(svc *service.CrisisService) *CrisisHandler {
 }
 
 // List GET /api/staff/chat/crisis-events
-// 查询参数：handled（bool，可选）、level（high|medium|low，可选）、page、page_size
+// 查询参数：search（患者名或触发内容，可选）、handled（bool，可选）、level（high|medium|low，可选）、page、page_size
 func (h *CrisisHandler) List(w http.ResponseWriter, r *http.Request) {
 	level := r.URL.Query().Get("level")
 	// spec §3.7：level 仅允许 high|medium|low 或空。非法值返回 400，避免透传到 SQL 造成意外结果。
@@ -78,7 +79,7 @@ func (h *CrisisHandler) List(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, r, err)
 		return
 	}
-	rows, total, err := h.svc.List(r.Context(), level, handled, actor, p.PageSize, p.Offset())
+	rows, total, err := h.svc.List(r.Context(), level, strings.TrimSpace(r.URL.Query().Get("search")), handled, actor, p.PageSize, p.Offset())
 	if err != nil {
 		response.WriteError(w, r, err)
 		return

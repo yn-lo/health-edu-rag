@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,7 +77,7 @@ func (h *StaffArticleHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 // List GET /api/staff/wiki/articles — 我的文章列表（含所有状态）。
-// 查询参数：status（可选）、department_id（可选，仅超管生效）、page、page_size。
+// 查询参数：status、search、only_mine（可选）、department_id（可选，仅超管生效）、page、page_size。
 func (h *StaffArticleHandler) List(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentActor(r)
 	if err != nil {
@@ -93,7 +94,16 @@ func (h *StaffArticleHandler) List(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, r, err)
 		return
 	}
+	var onlyMine bool
+	if raw := r.URL.Query().Get("only_mine"); raw != "" {
+		onlyMine, err = strconv.ParseBool(raw)
+		if err != nil {
+			response.WriteError(w, r, apperrors.BadRequest("VALIDATION_INVALID_BOOL", "only_mine 参数无效"))
+			return
+		}
+	}
 	items, total, err := h.svc.ListMine(r.Context(), service.ListMineInput{
+		OnlyMine:     onlyMine,
 		Status:       r.URL.Query().Get("status"),
 		DepartmentID: deptID,
 		Search:       r.URL.Query().Get("search"),

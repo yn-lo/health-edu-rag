@@ -38,6 +38,7 @@ type featuredCall struct {
 
 // mockArticleRepo 模拟 ArticleRepoPort。
 type mockArticleRepo struct {
+	filter        repository.ListStaffFilter
 	article       *entity.Article
 	getErr        error
 	softDeleteErr error
@@ -83,7 +84,8 @@ func (m *mockArticleRepo) SetFeaturedRank(_ context.Context, id int64, rank int)
 func (m *mockArticleRepo) ListFeaturedRanksByDept(_ context.Context, _ int64) ([]entity.FeaturedRankEntry, error) {
 	return m.featuredEntries, nil
 }
-func (m *mockArticleRepo) ListForStaff(_ context.Context, _ repository.ListStaffFilter, _, _ int) ([]*entity.Article, int64, error) {
+func (m *mockArticleRepo) ListForStaff(_ context.Context, filter repository.ListStaffFilter, _, _ int) ([]*entity.Article, int64, error) {
+	m.filter = filter
 	return nil, 0, nil
 }
 func (m *mockArticleRepo) UpdateFields(_ context.Context, _ int64, f repository.UpdateFields) (*entity.Article, error) {
@@ -1159,5 +1161,20 @@ func TestPopulationChangeRequiresReview(t *testing.T) {
 	fields := prepareUpdateFields(&entity.Article{Status: constants.ArticleStatusPublished}, UpdateInput{ApplicablePopulation: &population})
 	if !fields.ReReviewOnContentChange {
 		t.Fatal("population edit bypassed review")
+	}
+}
+
+func TestListMineOnlyAuthorWithinDepartment(t *testing.T) {
+	repo := &mockArticleRepo{}
+	svc := &ArticleService{repo: repo}
+	in := ListMineInput{Actor: Actor{UserID: 34, DeptID: 7, Role: constants.RoleDoctor}, OnlyMine: true, Status: "draft"}
+	_, _, err := svc.ListMine(context.Background(), in, 20, 0)
+	f := repo.filter
+	if err != nil || f.AuthorID != 34 || f.DepartmentID == nil || *f.DepartmentID != 7 || f.Status != "draft" {
+		t.Fatalf("filter = %+v, err = %v", f, err)
+	}
+	in.OnlyMine = false
+	if _, _, err = svc.ListMine(context.Background(), in, 20, 0); err != nil || repo.filter.AuthorID != 0 {
+		t.Fatalf("filter = %+v, err = %v", repo.filter, err)
 	}
 }

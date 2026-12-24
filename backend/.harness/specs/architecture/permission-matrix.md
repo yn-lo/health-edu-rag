@@ -70,7 +70,7 @@
 
 | 方法 | 路径 | 额外门禁 | 说明 |
 |------|------|---------|------|
-| `GET` | `/api/staff/wiki/articles` | — | 本科室文章列表（超管可跨科室） |
+| `GET` | `/api/staff/wiki/articles` | — | 本科室文章列表（超管可跨科室），`only_mine=true` 仅查当前登录作者 |
 | `POST` | `/api/staff/wiki/articles` | — | 创建文章（非超管限本科室） |
 | `GET/PUT/DELETE` | `/api/staff/wiki/articles/{id}` | — | 文章详情/编辑/删除 |
 | `POST` | `/api/staff/wiki/articles/{id}/submit` | — | 提交审核 |
@@ -88,7 +88,7 @@
 | `DELETE` | `/api/staff/wiki/references/{id}` | — | 撤销引用授权 |
 | `POST` | `/api/staff/wiki/references/{id}/approve` | Admin only | 批准引用申请 |
 | `POST` | `/api/staff/wiki/references/{id}/reject` | Admin only | 拒绝引用申请 |
-| `GET` | `/api/staff/chat/crisis-events` | — | 本科室危机事件（超管看全部） |
+| `GET` | `/api/staff/chat/crisis-events` | — | 本科室危机事件（超管看全部），`search` 在权限范围内按患者名或触发内容搜索 |
 | `POST` | `/api/staff/chat/crisis-events/{id}/handle` | — | 处理危机事件 |
 | `GET` | `/api/base/departments` | — | 科室列表（医护） |
 
@@ -105,7 +105,7 @@
 | `DELETE` | `/api/staff/auth/accounts/{id}` | SUPER_ADMIN only | 软删除用户 |
 | `POST` | `/api/staff/auth/accounts/{id}/reset-password` | SUPER_ADMIN only | 重置密码 |
 | `GET/POST` | `/api/staff/base/departments/*` | — | 科室树 CRUD |
-| `GET/POST` | `/api/staff/config/*` | — | 系统配置 CRUD |
+| `GET` | `/api/staff/config/rag` | — | 查看全院检索设置 |
 
 ---
 
@@ -153,7 +153,7 @@
 ### 4.4 Config 域（系统配置）
 
 全局配置，仅管理员可管理。所有端点需 `JWTAuth + RequireAdmin + DataIsolation`。
-服务层不做科室过滤（系统配置为全局单例）。
+全院检索设置 `GET /api/staff/config/rag` 允许科室管理员查看。`PUT /api/staff/config/rag` 和其他全局配置端点要求超级管理员权限。
 
 ---
 

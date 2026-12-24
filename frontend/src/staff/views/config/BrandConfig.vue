@@ -18,7 +18,8 @@ const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 const brandStore = useBrandStore()
 
-const loading = ref(false)
+const loading = ref(true)
+const loaded = ref(false)
 const saving = ref(false)
 const uploading = ref(false)
 const updated_at = ref('')
@@ -58,6 +59,7 @@ const errors = computed<Record<string, string>>(() => {
 const hasError = computed(() => Object.keys(errors.value).length > 0)
 
 async function load() {
+ loaded.value = false
   loading.value = true
   try {
     const c: BrandConfigData = await configApi.getBrandConfig()
@@ -70,6 +72,7 @@ async function load() {
     form.logo_url = c.logo_url
     form.favicon_url = c.favicon_url
     updated_at.value = c.updated_at
+ loaded.value = true
   } catch (e) {
     showFailToast(errmsg(e, '加载失败'))
   } finally {
@@ -124,6 +127,12 @@ onMounted(load)
 <template>
  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
  <AppHeader title="品牌配置" @back="router.back" />
+ <div v-if="loading" class="staff-state">读取设置中…</div>
+ <div v-else-if="!loaded" role="alert" class="staff-state">
+   设置加载失败
+   <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
+ </div>
+ <template v-else>
 
  <section class="px-[var(--spacer-16)] py-[var(--spacer-16)]">
  <div class="mb-[var(--spacer-16)] rounded-[var(--radius-card-soft)] bg-[var(--ai-gradient-soft)] p-[var(--spacer-16)]">
@@ -240,5 +249,6 @@ onMounted(load)
  <button type="button" class="ds-btn ds-btn--primary ml-auto" :disabled="saving || loading || hasError" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
  </div>
  </section>
+ </template>
  </main>
 </template>

@@ -117,6 +117,7 @@ export interface ArticleListParams {
 
 /** 医护端文章列表查询参数（对齐契约 §4.4） */
 export interface ArticleStaffListParams {
+  only_mine?: boolean;
   status?: ArticleStatus;
   department_id?: number;
   /** 标题/摘要模糊搜索（服务端分页过滤） */

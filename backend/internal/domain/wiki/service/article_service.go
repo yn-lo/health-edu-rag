@@ -445,6 +445,7 @@ func (s *ArticleService) swapFeaturedRank(
 
 // ListMineInput 我的文章列表查询（契约 §4.4）。
 type ListMineInput struct {
+	OnlyMine     bool
 	Status       string // 空 = 全部状态
 	DepartmentID *int64 // 超管可指定；非超管强制为本科室
 	Search       string // 标题/摘要模糊搜索（服务端分页，避免只搜当前页）
@@ -461,6 +462,9 @@ func (s *ArticleService) ListMine(
 		return nil, 0, apperrors.Validation("WIKI_INVALID_STATUS_PARAM", "status 参数无效")
 	}
 	filter := repository.ListStaffFilter{Status: in.Status, Search: in.Search}
+	if in.OnlyMine {
+		filter.AuthorID = in.Actor.UserID
+	}
 	if in.Actor.Role == constants.RoleSuperAdmin {
 		filter.DepartmentID = in.DepartmentID // nil = 全部
 	} else {

@@ -61,9 +61,9 @@ type CrisisActor = identity.Actor
 // List 危机事件列表。level/handled 为空/nil 表示不过滤。
 // 数据隔离：非超管仅查看本科室（按会话锁定科室过滤）的危机事件。
 func (s *CrisisService) List(
-	ctx context.Context, level string, handled *bool, actor CrisisActor, limit, offset int,
+	ctx context.Context, level, search string, handled *bool, actor CrisisActor, limit, offset int,
 ) ([]*CrisisListItem, int64, error) {
-	filter := repository.CrisisFilter{Level: level, Handled: handled}
+	filter := repository.CrisisFilter{Search: search, Level: level, Handled: handled}
 	if actor.Role != constants.RoleSuperAdmin {
 		// 非超管必须绑定科室：DeptID=0 会被仓储解释为"不过滤科室"，导致跨科室泄露患者姓名/触发内容。
 		// 超管的全局权限不与该零值共用语义。

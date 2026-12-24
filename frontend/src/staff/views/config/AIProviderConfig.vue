@@ -8,7 +8,7 @@ import { ref, computed, onMounted } from 'vue'
 import type { Component } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, Search, Brain, Layers, ArrowUpDown, Plug, Info } from '@lucide/vue'
-import { useDsToast } from '@/shared/composables'
+import { useDsDialog, useDsToast } from '@/shared/composables'
 import { AppHeader, StatRow } from '@/shared/components'
 import { configApi } from '@/shared'
 import { errmsg } from '@/shared/api/client'
@@ -18,7 +18,10 @@ const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 
 const providers = ref<AIProvider[]>([])
-const loading = ref(false)
+const loading = ref(true)
+const failed = ref(false)
+const { showConfirmDialog } = useDsDialog()
+const switching = ref(false)
 const search = ref('')
 
 const PROVIDER_TYPES: AIProviderType[] = ['llm', 'embedding', 'rerank']
@@ -94,10 +97,12 @@ function roleClass(item: ChainItem): string {
 }
 
 async function load() {
+  failed.value = false
   loading.value = true
   try {
     providers.value = await configApi.listAIProviders()
   } catch (e) {
+    failed.value = true
     showFailToast(errmsg(e, '加载失败'))
   } finally {
     loading.value = false
@@ -105,11 +110,19 @@ async function load() {
 }
 
 async function toggleActive(p: AIProvider) {
+  switching.value = true
   try {
+    await showConfirmDialog({
+      title: p.is_active ? '停用模型服务' : '启用模型服务',
+      message: `将${p.is_active ? '停用' : '启用'}「${p.name}」，影响全院问答。`,
+      confirmButtonText: '确认修改',
+    })
     await configApi.updateAIProvider(p.id, { is_active: !p.is_active })
     p.is_active = !p.is_active
   } catch (e) {
-    showFailToast(errmsg(e, '切换失败'))
+    if (e !== 'cancel') showFailToast(errmsg(e, '切换失败'))
+  } finally {
+    switching.value = false
   }
 }
 
@@ -140,7 +153,7 @@ onMounted(load)
 
 <template>
   <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
-    <AppHeader title="AI 提供商" @back="router.back">
+    <AppHeader title="模型服务" @back="router.back">
       <template #right>
         <button
           type="button"
@@ -163,7 +176,7 @@ onMounted(load)
       <div class="flex gap-[var(--spacer-8)] rounded-[var(--radius-8)] bg-[var(--bg-brand-light)] px-[var(--spacer-12)] py-[var(--spacer-8)]">
         <Info :size="16" class="mt-[2px] shrink-0 text-icon-brand" />
         <p class="text-body-xs text-text-secondary">
-          同类 provider 按优先级组成主备链：主用失败自动切换备用；回答已开始输出后不再切换。
+          同类服务按优先级使用。主服务首次输出前失败时，系统尝试备用服务。
         </p>
       </div>
     </section>
@@ -177,7 +190,12 @@ onMounted(load)
     </section>
 
     <!-- 分组主备链 -->
-    <section v-if="sections.length > 0" class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] pb-[var(--spacer-8)]">
+    <div v-if="loading" class="staff-state">加载中…</div>
+    <div v-else-if="failed" class="staff-state" role="alert">
+      模型服务加载失败
+      <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
+    </div>
+    <section v-else-if="sections.length > 0" class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] pb-[var(--spacer-8)]">
       <div v-for="s in sections" :key="s.type">
         <div class="mb-[var(--spacer-8)] flex items-center justify-between px-[var(--spacer-4)]">
           <h2 class="flex items-center gap-[var(--spacer-6)] text-body-sm font-medium text-text-secondary">
@@ -187,7 +205,7 @@ onMounted(load)
           <span
             class="text-body-xs"
             :class="s.activeCount > 0 ? 'text-text-tertiary' : 'text-[var(--status-warning-default)]'"
-          >{{ s.activeCount > 0 ? `${s.activeCount} 条生效` : '无生效 provider' }}</span>
+          >{{ s.activeCount > 0 ? `${s.activeCount} 条生效` : '暂无启用服务' }}</span>
         </div>
 
         <div class="ds-list overflow-hidden rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)]">
@@ -211,7 +229,7 @@ onMounted(load)
               </div>
               <span class="ds-list-item__meta">
                 <span class="truncate">{{ item.provider.model_name }}</span>
-                <span v-if="item.provider.dimension">· dim {{ item.provider.dimension }}</span>
+                <span v-if="item.provider.dimension">· 维度 {{ item.provider.dimension }}</span>
                 <span v-if="item.role !== 'main'">· 优先级 {{ item.provider.priority }}</span>
               </span>
             </div>
@@ -232,7 +250,7 @@ onMounted(load)
                 />
               </button>
               <label class="ds-switch ds-switch--sm">
-                <input type="checkbox" class="ds-switch__input" :checked="item.provider.is_active" @change="toggleActive(item.provider)">
+                <input type="checkbox" class="ds-switch__input" :checked="item.provider.is_active" :aria-label="item.provider.name" :disabled="switching" @click.prevent="toggleActive(item.provider)">
                 <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
               </label>
             </div>
@@ -256,7 +274,7 @@ onMounted(load)
             @click="router.push({ name: 'staff-config-ai-provider-create' })"
           >新建</button>
         </template>
-        <p v-else class="mt-[var(--spacer-16)] text-body-base font-medium text-text">没有匹配的 provider</p>
+        <p v-else class="mt-[var(--spacer-16)] text-body-base font-medium text-text">没有匹配的模型服务</p>
       </div>
     </section>
   </main>

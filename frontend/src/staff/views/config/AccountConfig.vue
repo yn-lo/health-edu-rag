@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 账号管理 — 管理员账户列表 + 创建 + 锁定/解锁
  * API: authApi.listStaffAccounts/createStaffAccount/lockStaffAccount/unlockStaffAccount
@@ -28,8 +29,7 @@ const { options: deptOptions, load: loadDepts } = useDepartmentOptions()
 /** 当前用户科室名（科室管理员展示用） */
 const currentDeptLabel = computed(() => deptOptions.value.find((d) => d.id === currentDeptId)?.label ?? '')
 
-// ponytail: 后端支持分页，但单页 50 足以覆盖典型部署的账户规模；超量时再加翻页 UI
-const { items: accounts, loading, load } = usePagedList<StaffAccount>({
+const { items: accounts, loading, failed, page, pageSize, total, load } = usePagedList<StaffAccount>({
  pageSize: 50,
  // 超管加载全部（含已删除用户，用于展示与恢复）；非超管仅本科室未删除用户
  fetcher: (params) => authApi.listStaffAccounts(isSuperAdmin ? { ...params, include_deleted: true } : params),
@@ -74,19 +74,12 @@ const lockedCount = computed(() => accounts.value.filter(a => !a.is_active && !a
 const deletedCount = computed(() => accounts.value.filter(a => a.is_deleted).length)
 
 const heroStats = computed(() => [
- { value: totalCount.value, label: '总计' },
+ { value: totalCount.value, label: '本页' },
  { value: activeCount.value, label: '正常' },
  { value: lockedCount.value, label: '已锁定' },
  ...(isSuperAdmin ? [{ value: deletedCount.value, label: '已删除' }] : []),
 ])
 
-const roleCounts = computed<Record<string, number>>(() => {
- const counts: Record<string, number> = { all: accounts.value.length }
- for (const r of ALL_ROLES) {
-  counts[r] = accounts.value.filter(a => a.role === r).length
- }
- return counts
-})
 
 const showEditor = ref(false)
 const showPassword = ref(false)
@@ -122,6 +115,7 @@ async function submit() {
   await authApi.createStaffAccount({ ...form.value, username: u })
   showSuccessToast('已创建')
   showEditor.value = false
+  page.value = 1
   await load()
  } catch (e) {
   showFailToast(errmsg(e, '创建失败'))
@@ -153,14 +147,15 @@ onMounted(() => {
 
 <template>
  <ConfigCrudPage
-  title="账号管理"
+  title="人员管理"
   :stats="heroStats"
   v-model:search="search"
-  search-placeholder="搜索用户名"
+  search-placeholder="搜索本页用户名"
   :list-count="filtered.length"
   :loading="loading"
-  empty-title="还没有账户"
-  empty-desc="创建第一个管理员账户"
+  :failed="failed"
+  @retry="load"
+  empty-title="本页暂无匹配项"
   :empty-icon="UserCog"
   :editor-show="showEditor"
   editor-title="新建账户"
@@ -172,10 +167,12 @@ onMounted(() => {
   @cancel="showEditor = false"
  >
   <template #toolbar>
+   <small v-if="total > pageSize" class="staff-meta">角色、科室和账号状态仅筛选当前页</small>
+   <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
    <div class="mt-[var(--spacer-12)] flex gap-[var(--spacer-8)]">
     <select v-model="filterRole" class="ds-input flex-1">
      <option value="all">全部角色</option>
-     <option v-for="r in ALL_ROLES" :key="r" :value="r">{{ ROLE_LABEL[r] }}（{{ roleCounts[r] }}）</option>
+     <option v-for="r in ALL_ROLES" :key="r" :value="r">{{ ROLE_LABEL[r] }}</option>
     </select>
     <select v-model="filterDeleted" class="ds-input flex-1">
      <option value="all">全部状态</option>

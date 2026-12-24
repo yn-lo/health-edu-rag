@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 敏感词库 — CRUD（分类 + 分页）
  * API: configApi.listSensitiveWords/createSensitiveWord/updateSensitiveWord/deleteSensitiveWord
@@ -19,7 +20,7 @@ const { showFailToast } = useDsToast()
 const search = ref('')
 const filterCategory = ref('all')
 
-const { items: words, loading, load, onFilterChange } = usePagedList<SensitiveWord>({
+const { items: words, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<SensitiveWord>({
  pageSize: 50,
  fetcher: (params) => {
   const p = { ...params, category: filterCategory.value !== 'all' ? (filterCategory.value as SensitiveWordCategory) : undefined }
@@ -46,16 +47,9 @@ const categoryLabel: Record<SensitiveWordCategory, string> = {
  injection: '注射',
 }
 
-const categoryCounts = computed<Record<string, number>>(() => {
- const counts: Record<string, number> = { all: words.value.length }
- for (const c of ['suicide', 'emergency', 'injection'] as SensitiveWordCategory[]) {
-  counts[c] = words.value.filter(w => w.category === c).length
- }
- return counts
-})
 
 const heroStats = computed(() => [
- { value: words.value.length, label: '总计' },
+ { value: words.value.length, label: '本页' },
  { value: words.value.filter(w => w.is_active).length, label: '启用' },
  { value: words.value.filter(w => !w.is_active).length, label: '停用' },
 ])
@@ -101,11 +95,12 @@ onMounted(load)
   title="敏感词库"
   :stats="heroStats"
   v-model:search="search"
-  search-placeholder="搜索敏感词"
+  search-placeholder="搜索本页敏感词"
   :list-count="filtered.length"
   :loading="loading"
-  empty-title="还没有敏感词"
-  empty-desc="添加第一个敏感词"
+  :failed="failed"
+  @retry="load"
+  empty-title="本页暂无匹配项"
   :empty-icon="AlertTriangle"
   :editor-show="showEditor"
   :editor-title="editing ? '编辑敏感词' : '新建敏感词'"
@@ -116,7 +111,8 @@ onMounted(load)
   @cancel="showEditor = false"
  >
   <template #toolbar>
-   <CategoryFilterSelect v-model="filterCategory" :options="categoryOptions" :counts="categoryCounts" @change="onFilterChange" />
+   <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
+   <CategoryFilterSelect v-model="filterCategory" :options="categoryOptions" @change="onFilterChange" />
   </template>
 
   <template #default>

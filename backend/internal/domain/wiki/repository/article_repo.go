@@ -313,6 +313,7 @@ func (r *ArticleRepo) ListFeatured(ctx context.Context, departmentID *int64, lim
 
 // ListStaffFilter staff 端文章列表过滤参数。Status/DepartmentID 为空/nil 表示不限定。
 type ListStaffFilter struct {
+	AuthorID     int64
 	Status       string
 	DepartmentID *int64
 	Search       string // 按标题/摘要模糊匹配（前后端共用搜索框）
@@ -332,6 +333,10 @@ func (r *ArticleRepo) ListForStaff(
 	} else if f.Status != "" {
 		args = append(args, f.Status)
 		where += fmt.Sprintf(" AND a.status = $%d", len(args))
+	}
+	if f.AuthorID != 0 {
+		args = append(args, f.AuthorID)
+		where += fmt.Sprintf(" AND a.author_id = $%d", len(args))
 	}
 	if f.DepartmentID != nil {
 		args = append(args, *f.DepartmentID)
@@ -366,7 +371,7 @@ func (r *ArticleRepo) ListForStaff(
 	ORDER BY CASE WHEN a.featured_rank > 0 THEN 0 ELSE 1 END,
 		CASE WHEN a.featured_rank > 0 THEN a.department_id ELSE 0 END,
 		a.featured_rank,
-		a.created_at DESC
+		a.created_at DESC, a.id DESC
 	LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
 	rows, err := postgres.Q(ctx, r.pool).Query(ctx, listSQL, args...)
 	if err != nil {

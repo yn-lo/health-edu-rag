@@ -16,7 +16,7 @@ const router = useRouter()
 const filterEntityId = ref('')
 const filterType = ref<ConfigAuditEntityType | 'all'>('all')
 
-const { items: logs, loading, page, pageSize, total, load, onFilterChange } = usePagedList<ConfigAuditLog>({
+const { items: logs, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<ConfigAuditLog>({
  pageSize: 20,
  fetcher: (params) => {
   const extra: { entity_type?: ConfigAuditEntityType; entity_id?: number } = {}
@@ -96,14 +96,14 @@ onMounted(load)
  <!-- 筛选 -->
  <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)] pb-[var(--spacer-8)]">
  <div class="rounded-[var(--radius-card-large)] bg-[var(--ai-gradient-soft)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
- <StatRow :stats="[
+ <StatRow v-if="!loading && !failed" :stats="[
  { value: totalCount, label: '日志总数' },
  ]" />
  </div>
 
  <div class="mt-[var(--spacer-12)]">
   <select v-model="filterType" class="ds-input" @change="onFilterChange">
-   <option value="all">全部类型（{{ totalCount }}）</option>
+   <option value="all">全部类型</option>
    <option v-for="opt in typeOptions.slice(1)" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
   </select>
  </div>
@@ -125,7 +125,8 @@ onMounted(load)
 
  <!-- 列表 -->
  <section class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
- <div v-if="logs.length > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
+ <button v-if="failed" class="staff-link" @click="load">日志加载失败，点击重试</button>
+ <div v-else-if="!loading && logs.length > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
  <article
  v-for="log in logs"
  :key="log.id"
@@ -157,7 +158,7 @@ onMounted(load)
  </section>
 
  <!-- 分页 -->
- <section v-if="total > pageSize" class="flex items-center justify-center gap-[var(--spacer-16)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
+ <section v-if="!loading && !failed && total > pageSize" class="flex items-center justify-center gap-[var(--spacer-16)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
  <button type="button" class="ds-btn ds-btn--secondary ds-btn--sm" :disabled="page <= 1" @click="prevPage">
  <ChevronLeft class="h-4 w-4" />
  </button>

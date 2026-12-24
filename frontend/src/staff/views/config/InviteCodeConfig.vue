@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 邀请码管理 — 管理员生成患者注册邀请码 + 列表查看
  * API: authApi.createInviteCodes / authApi.listInviteCodes
@@ -16,7 +17,7 @@ const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 
 // 分页列表（含已用/已过期）
-const { items: codes, loading, load } = usePagedList<InviteCode>({
+const { items: codes, loading, failed, page, pageSize, total, load } = usePagedList<InviteCode>({
   pageSize: 50,
   fetcher: (params) => authApi.listInviteCodes(params),
 })
@@ -34,6 +35,7 @@ async function generate() {
     const created = await authApi.createInviteCodes(n)
     newCodes.value = created
     showSuccessToast(`已生成 ${created.length} 个邀请码`)
+    page.value = 1
     await load()
   } catch (e) {
     showFailToast(errmsg(e, '生成失败'))
@@ -61,7 +63,7 @@ const stat = computed(() => {
   const total = codes.value.length
   const unused = codes.value.filter((c) => !c.used_at && new Date(c.expires_at).getTime() > Date.now()).length
   return [
-    { value: String(total), label: '累计' },
+    { value: String(total), label: '本页' },
     { value: String(unused), label: '可用' },
   ]
 })
@@ -110,15 +112,17 @@ onMounted(() => load())
    <section :aria-busy="loading" class="flex flex-col gap-[var(--spacer-12)]">
     <div class="flex items-center gap-[var(--spacer-16)]">
      <h2 class="text-body-base font-medium">全部邀请码</h2>
-     <span class="flex gap-[var(--spacer-8)] text-body-xs text-text-tertiary">
+     <span v-if="!loading && !failed" class="flex gap-[var(--spacer-8)] text-body-xs text-text-tertiary">
       <span v-for="s in stat" :key="s.label">{{ s.label }} {{ s.value }}</span>
      </span>
     </div>
 
+    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
     <p v-if="loading" class="text-body-sm text-text-tertiary">加载中…</p>
+    <button v-else-if="failed" class="staff-link" @click="load">加载失败，点击重试</button>
     <p v-else-if="!codes.length" class="text-body-sm text-text-tertiary">暂无邀请码，请先生成</p>
 
-    <article v-for="c in codes" :key="c.id" class="ds-list-item ds-list-item--divider">
+    <article v-for="c in (loading || failed ? [] : codes)" :key="c.id" class="ds-list-item ds-list-item--divider">
      <span class="ds-list-item__icon ds-list-item__icon--brand">
       <KeyRound :size="18" />
      </span>

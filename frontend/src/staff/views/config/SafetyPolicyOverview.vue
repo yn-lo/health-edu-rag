@@ -46,8 +46,8 @@ const ruleActionLabel: Record<string, string> = {
 
 const sourceLabel: Record<string, string> = {
  default: '默认值',
- database: '数据库',
- hardcoded: '硬编码',
+ database: '医院配置',
+ hardcoded: '系统内置',
 }
 
 const sourceIcon: Record<string, typeof Database> = {
@@ -158,7 +158,7 @@ onMounted(load)
  <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
  <AlertTriangle class="h-4 w-4 text-[var(--status-error-default)]" />
  <span class="text-body-sm font-medium text-text">{{ sec.label }}</span>
- <span class="ml-auto inline-flex items-center gap-[var(--spacer-4)] rounded-[var(--radius-full)] px-[var(--spacer-8)] py-[2px] text-[10px] font-medium leading-none"
+ <span class="ml-auto inline-flex items-center gap-[var(--spacer-4)] rounded-[var(--radius-full)] px-[var(--spacer-8)] py-[2px] text-body-xs font-medium leading-none"
  :class="sec.data.source === 'database' ? 'bg-[var(--bg-brand-light)] text-text-brand' : 'bg-[var(--bg-overlay-l1)] text-text-tertiary'"
  >
  <component :is="sourceIcon[sec.data.source]" class="h-3 w-3" />
@@ -192,12 +192,6 @@ onMounted(load)
  <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
  <ShieldCheck class="h-4 w-4 text-icon-brand" />
  <span class="text-body-sm font-medium text-text">{{ group.label }}</span>
- <span class="ml-auto inline-flex items-center gap-[var(--spacer-4)] rounded-[var(--radius-full)] px-[var(--spacer-8)] py-[2px] text-[10px] font-medium leading-none"
- :class="group.rules[0]?.source === 'database' ? 'bg-[var(--bg-brand-light)] text-text-brand' : 'bg-[var(--bg-overlay-l1)] text-text-tertiary'"
- >
- <component :is="sourceIcon[group.rules[0]?.source || 'hardcoded']" class="h-3 w-3" />
- {{ sourceLabel[group.rules[0]?.source || 'hardcoded'] }}
- </span>
  </div>
  <div class="flex flex-col gap-[var(--spacer-6)]">
  <div
@@ -206,12 +200,13 @@ onMounted(load)
  class="rounded-[var(--radius-card-soft)] bg-[var(--bg-base-default)] px-[var(--spacer-10)] py-[var(--spacer-8)]"
  >
  <div class="flex items-center gap-[var(--spacer-6)] mb-[var(--spacer-4)]">
- <span class="inline-block rounded-[var(--radius-full)] px-[var(--spacer-6)] py-[1px] text-[10px] font-medium leading-none"
+ <span class="inline-block rounded-[var(--radius-full)] px-[var(--spacer-6)] py-[1px] text-body-xs font-medium leading-none"
  :class="rule.action === 'block' ? 'bg-[var(--status-error-light)] text-[var(--status-error-default)]' : 'bg-[var(--bg-brand-light)] text-text-brand'"
  >{{ ruleActionLabel[rule.action] || rule.action }}</span>
- <code class="text-body-xs text-text-tertiary truncate">{{ rule.pattern }}</code>
+ <span class="text-body-xs text-text-tertiary">{{ sourceLabel[rule.source] }}</span>
  </div>
- <p v-if="rule.replacement" class="text-body-xs text-text-secondary line-clamp-2">{{ rule.replacement }}</p>
+ <code class="text-body-sm text-text-secondary break-all">{{ rule.pattern }}</code>
+ <p v-if="rule.replacement" class="text-body-xs text-text-secondary break-all">{{ rule.replacement }}</p>
  </div>
  </div>
  </div>
@@ -238,6 +233,10 @@ onMounted(load)
  </div>
  </div>
  </section>
+ </div>
+ <div v-else class="staff-state" role="alert">
+  无法读取生效策略
+  <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
  </div>
  </main>
 </template>

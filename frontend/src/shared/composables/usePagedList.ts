@@ -23,6 +23,8 @@ interface UsePagedListOptions<T> {
 
 export function usePagedList<T>(options: UsePagedListOptions<T>) {
   const items = ref<T[]>([])
+  let sequence = 0
+  const failed = ref(false)
   const loading = ref(false)
   const page = ref(1)
   const total = ref(0)
@@ -30,24 +32,35 @@ export function usePagedList<T>(options: UsePagedListOptions<T>) {
   const { showFailToast } = useDsToast()
   const handleError = options.onError ?? ((e: unknown) => showFailToast(errmsg(e, '加载失败')))
 
-  async function load() {
+  async function load(): Promise<void> {
+    const request = ++sequence
+    failed.value = false
     loading.value = true
     try {
       const res = await options.fetcher({ page: page.value, page_size: pageSize })
+      if (request !== sequence) return
+      const last = Math.max(1, Math.ceil(res.total / pageSize))
+      if (page.value > last) {
+        page.value = last
+        await load()
+        return
+      }
       items.value = res.items
       total.value = res.total
     } catch (e) {
+      if (request !== sequence) return
+      failed.value = true
       handleError(e)
     } finally {
-      loading.value = false
+      if (request === sequence) loading.value = false
     }
   }
 
   /** 筛选条件变化：回到第一页并刷新 */
   function onFilterChange() {
     page.value = 1
-    load()
+    return load()
   }
 
-  return { items, loading, page, pageSize, total, load, onFilterChange }
+  return { items, failed, loading, page, pageSize, total, load, onFilterChange }
 }

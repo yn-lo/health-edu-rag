@@ -20,6 +20,7 @@ var ErrNotFound = errors.New("crisis event not found")
 
 // CrisisFilter 危机事件列表过滤条件。指针字段为 nil 表示不过滤。
 type CrisisFilter struct {
+	Search  string
 	Handled *bool  // 是否已处理
 	Level   string // 级别（空字符串表示不过滤）
 	DeptID  int64  // 科室 ID（0 表示不过滤），通过 conversations.locked_dept_id 匹配
@@ -111,7 +112,11 @@ func (r *CrisisRepo) List(
 ) ([]*CrisisListRow, int64, error) {
 	where := []string{}
 	args := []any{}
-	joinClause := ""
+	joinClause := " LEFT JOIN users u ON u.id = c.patient_id"
+	if filter.Search != "" {
+		args = append(args, filter.Search)
+		where = append(where, fmt.Sprintf("(strpos(lower(u.username),lower($%[1]d))>0 OR strpos(lower(c.triggered_content),lower($%[1]d))>0)", len(args)))
+	}
 	if filter.Handled != nil {
 		args = append(args, *filter.Handled)
 		where = append(where, fmt.Sprintf("c.is_handled = $%d", len(args)))
@@ -123,7 +128,7 @@ func (r *CrisisRepo) List(
 	if filter.DeptID > 0 {
 		args = append(args, filter.DeptID)
 		where = append(where, fmt.Sprintf("conv.locked_dept_id = $%d", len(args)))
-		joinClause = " JOIN conversations conv ON conv.id = c.conversation_id"
+		joinClause += " JOIN conversations conv ON conv.id = c.conversation_id"
 	}
 	whereSQL := "1=1"
 	if len(where) > 0 {
@@ -144,10 +149,9 @@ func (r *CrisisRepo) List(
 		        c.acknowledge_due_at, c.escalated_at,
 		        u.username AS patient_name
 		 FROM crisis_events c
-		 LEFT JOIN users u ON u.id = c.patient_id
 		 %s
 		 WHERE %s
-		 ORDER BY c.created_at DESC LIMIT $%d OFFSET $%d`,
+		 ORDER BY c.created_at DESC, c.id DESC LIMIT $%d OFFSET $%d`,
 		joinClause, whereSQL, len(args)-1, len(args))
 	rows, err := postgres.Q(ctx, r.pool).Query(ctx, listSQL, args...)
 	if err != nil {

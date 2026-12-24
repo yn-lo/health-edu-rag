@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 安全规则 — CRUD（类别 + 动作）
  * API: configApi.listSafetyRules/createSafetyRule/updateSafetyRule/deleteSafetyRule
- * ⚠️ 预配置：当前阶段未被聊天流消费，为阶段 2 可配置扩展预留
  * 列表脚手架由 ConfigCrudPage 提供，本页仅提供数据与差异内容。
  */
 import { ref, computed, onMounted } from 'vue'
@@ -20,7 +20,7 @@ const { showFailToast } = useDsToast()
 const search = ref('')
 const filterCategory = ref('all')
 
-const { items: rules, loading, load, onFilterChange } = usePagedList<SafetyRule>({
+const { items: rules, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<SafetyRule>({
  pageSize: 50,
  fetcher: (params) => configApi.listSafetyRules({
   ...params,
@@ -50,16 +50,9 @@ const actionLabel: Record<SafetyRuleAction, string> = {
  block: '拦截',
 }
 
-const categoryCounts = computed<Record<string, number>>(() => {
- const counts: Record<string, number> = { all: rules.value.length }
- for (const c of ['diagnosis', 'prescription', 'stop_medication', 'delay_medical', 'other'] as SafetyRuleCategory[]) {
-  counts[c] = rules.value.filter(r => r.category === c).length
- }
- return counts
-})
 
 const heroStats = computed(() => [
- { value: rules.value.length, label: '总计' },
+ { value: rules.value.length, label: '本页' },
  { value: rules.value.filter(r => r.is_active).length, label: '启用' },
  { value: rules.value.filter(r => !r.is_active).length, label: '停用' },
 ])
@@ -111,11 +104,12 @@ onMounted(load)
   title="安全规则"
   :stats="heroStats"
   v-model:search="search"
-  search-placeholder="搜索名称或正则"
+  search-placeholder="搜索本页名称或正则"
   :list-count="filtered.length"
   :loading="loading"
-  empty-title="还没有安全规则"
-  empty-desc="添加第一条安全规则"
+  :failed="failed"
+  @retry="load"
+  empty-title="本页暂无匹配项"
   :empty-icon="ShieldBan"
   :editor-show="showEditor"
   :editor-title="editing ? '编辑安全规则' : '新建安全规则'"
@@ -126,18 +120,15 @@ onMounted(load)
   @cancel="showEditor = false"
  >
   <template #header-note>
-   <p class="mb-[var(--spacer-8)] text-body-sm text-text-tertiary">
-    ⚠️ 预配置：当前阶段规则存储在数据库但未被聊天流消费，为阶段 2 可配置扩展预留。
-   </p>
-   <p class="mb-[var(--spacer-12)] text-body-sm text-text-tertiary">
-    安全规则（正则模式匹配 AI 输出内容）与
-    <router-link :to="{ name: 'staff-config-safety-messages' }" class="text-text-brand underline">安全话术</router-link>
-    （命中后向患者展示的文案）互相配合：规则决定「何时拦截/替换」，话术决定「展示什么内容」。当前系统的输出审查仍在用内置默认规则集。
+   <p class="staff-summary mb-3">
+    启用的规则与内置规则共同审查全院问答输出。
+    <RouterLink :to="{ name: 'staff-config-safety-policy' }" class="underline">查看生效策略</RouterLink>
    </p>
   </template>
 
   <template #toolbar>
-   <CategoryFilterSelect v-model="filterCategory" :options="categoryOptions" :counts="categoryCounts" @change="onFilterChange" />
+   <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
+   <CategoryFilterSelect v-model="filterCategory" :options="categoryOptions" @change="onFilterChange" />
   </template>
 
   <template #default>

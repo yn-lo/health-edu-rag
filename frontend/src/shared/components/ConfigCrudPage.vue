@@ -20,6 +20,7 @@ withDefaults(defineProps<{
   searchPlaceholder?: string
   listCount: number
   loading?: boolean
+  failed?: boolean
   emptyTitle?: string
   emptyDesc?: string
   /** 空态图标（lucide 组件） */
@@ -44,6 +45,7 @@ withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'update:search', v: string): void
   (e: 'create'): void
+  (e: 'retry'): void
   (e: 'back'): void
   (e: 'save'): void
   (e: 'cancel'): void
@@ -66,7 +68,7 @@ defineSlots<{
  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
   <AppHeader :title="title" show-create @create="emit('create')" @back="emit('back')" />
 
-  <section v-if="stats && stats.length" class="mx-[var(--spacer-16)] mt-[var(--spacer-12)] rounded-[var(--radius-card-large)] bg-[var(--ai-gradient-soft)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
+  <section v-if="!loading && !failed && stats.length" class="mx-[var(--spacer-16)] mt-[var(--spacer-12)] rounded-[var(--radius-card-large)] bg-[var(--ai-gradient-soft)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
    <StatRow :stats="stats" />
   </section>
 
@@ -77,16 +79,21 @@ defineSlots<{
   </section>
 
   <section class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
-   <div v-if="listCount > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
+   <div v-if="loading" class="staff-state">加载中…</div>
+   <div v-else-if="failed" class="staff-state" role="alert">
+    列表加载失败
+    <button class="ds-btn ds-btn--secondary" @click="emit('retry')">重新加载</button>
+   </div>
+   <div v-else-if="listCount > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
     <slot />
    </div>
-   <div v-else-if="!loading" class="flex flex-col items-center py-[var(--spacer-48)]">
+   <div v-else class="flex flex-col items-center py-[var(--spacer-48)]">
     <div class="flex h-[56px] w-[56px] items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-brand-light)]">
      <component :is="emptyIcon" v-if="emptyIcon" class="h-6 w-6 text-icon-brand" />
     </div>
-    <p class="mt-[var(--spacer-16)] text-heading-sm font-semibold text-text">{{ emptyTitle }}</p>
-    <p v-if="emptyDesc" class="mt-[var(--spacer-4)] text-body-sm text-text-tertiary">{{ emptyDesc }}</p>
-    <button type="button" class="ds-btn ds-btn--primary ds-btn--sm mt-[var(--spacer-16)]" @click="emit('create')">{{ createLabel }}</button>
+    <p class="mt-[var(--spacer-16)] text-heading-sm font-semibold text-text">{{ search ? '未找到匹配项' : emptyTitle }}</p>
+    <p v-if="!search && emptyDesc" class="mt-[var(--spacer-4)] text-body-sm text-text-tertiary">{{ emptyDesc }}</p>
+    <button v-if="!search" type="button" class="ds-btn ds-btn--primary ds-btn--sm mt-[var(--spacer-16)]" @click="emit('create')">{{ createLabel }}</button>
    </div>
   </section>
 

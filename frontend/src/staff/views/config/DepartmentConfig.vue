@@ -19,7 +19,8 @@ const { showFailToast } = useDsToast()
 const router = useRouter()
 
 const tree = ref<DepartmentTreeNode[]>([])
-const loading = ref(false)
+const loading = ref(true)
+const failed = ref(false)
 const search = ref('')
 
 const totalCount = computed(() => tree.value.length)
@@ -72,10 +73,12 @@ const filteredRows = computed<DisplayRow[]>(() => {
 })
 
 async function load() {
+ failed.value = false
  loading.value = true
  try {
  tree.value = await baseApi.listDepartmentTree()
  } catch (e) {
+ failed.value = true
  showFailToast(errmsg(e, '加载失败'))
  } finally {
  loading.value = false
@@ -183,6 +186,8 @@ onMounted(load)
   search-placeholder="搜索科室名称或描述"
   :list-count="filteredRows.length"
   :loading="loading"
+  :failed="failed"
+  @retry="load"
   empty-title="还没有科室"
   empty-desc="创建第一个科室"
   :empty-icon="Building2"

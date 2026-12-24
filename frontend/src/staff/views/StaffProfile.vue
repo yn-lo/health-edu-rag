@@ -1,16 +1,11 @@
 <script setup lang="ts">
-/**
- * 医护端个人中心
- * 浅灰背景 + 白色卡片分组，对齐现代移动端设置页风格
- * ProfileHeader（含角色标签）+ 资料摘要 + 分组菜单 + 退出登录卡片
- */
 import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { Info, LogOut, KeyRound, Pencil } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
-import { ProfileHeader, MenuList, MenuRow, ProfileSummaryCard } from '@/shared/components'
+import { MenuList, MenuRow, ProfileSummaryCard } from '@/shared/components'
 import { ROLE_LABEL, DEFAULT_STAFF_LABEL, type UserRole } from '@/shared/constants/roles'
-import { useProfileSummary } from '@/shared'
+import { useProfileSummary, useDsToast, errmsg } from '@/shared'
 import type { MenuItem } from '@/shared'
 import { fmtUserId } from '@/shared'
 
@@ -18,10 +13,11 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const { profileSummary } = useProfileSummary()
+const { showFailToast } = useDsToast()
 
 const user = computed(() => authStore.user)
 
-const userName = computed(() => user.value?.username ?? '医生')
+const userName = computed(() => user.value?.username ?? '医护')
 const firstChar = computed(() => userName.value.charAt(0).toUpperCase())
 
 const titleText = computed(() => {
@@ -30,10 +26,9 @@ const titleText = computed(() => {
 })
 
 const staffId = computed(
-  () => `工号: ${fmtUserId(authStore.user?.id ?? 0)}`,
+  () => `账号 ID ${fmtUserId(authStore.user?.id ?? 0)}`,
 )
 
-const metaLines = computed(() => [staffId.value])
 
 const menuItems: MenuItem[] = [
   { icon: Pencil, label: '编辑资料', routeName: 'staff-edit-profile' },
@@ -41,8 +36,12 @@ const menuItems: MenuItem[] = [
   { icon: Info, label: '关于我们', routeName: 'about-us' },
 ]
 
-onMounted(() => {
-  authStore.fetchProfile()
+onMounted(async () => {
+  try {
+    await authStore.fetchProfile()
+  } catch (e) {
+    showFailToast(errmsg(e, '资料更新失败'))
+  }
 })
 
 function goMenu(routeName: string) {
@@ -61,9 +60,15 @@ async function handleLogout() {
 </script>
 
 <template>
-  <div class="min-h-screen bg-[var(--bg-base-secondary)]">
-    <!-- 个人头部 -->
-    <ProfileHeader :name="userName" :avatar-text="firstChar" :meta="metaLines" :badge="titleText" />
+  <main>
+    <header class="staff-heading"><h1>我的</h1></header>
+    <div class="staff-row">
+      <span class="staff-avatar">{{ firstChar }}</span>
+      <div class="grow min-w-0">
+        <h2 class="truncate">{{ userName }}</h2>
+        <small>{{ titleText }} · {{ staffId }}</small>
+      </div>
+    </div>
 
     <!-- 资料摘要 -->
     <ProfileSummaryCard :lines="profileSummary" />
@@ -87,5 +92,5 @@ async function handleLogout() {
         <MenuRow :icon="LogOut" label="退出登录" danger @click="handleLogout" />
       </MenuList>
     </div>
-  </div>
+  </main>
 </template>

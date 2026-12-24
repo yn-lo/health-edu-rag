@@ -36,6 +36,7 @@ export interface CrisisEventItem {
 
 /** 危机事件列表查询参数 */
 export interface CrisisEventListParams {
+  search?: string
   /** 按处理状态过滤：true=仅已处理，false=仅未处理，undefined=全部 */
   handled?: boolean
   /** 按级别过滤 */

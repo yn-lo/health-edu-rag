@@ -395,10 +395,11 @@ var chatEndpoints = []endpoint{
 	{http.MethodPost, "/api/chat/messages/1/feedback"},
 }
 
-// superAdminConfigEndpoints 需 JWT + SUPER_ADMIN 的全局安全配置端点（20 个）。
+// superAdminConfigEndpoints 需 JWT + SUPER_ADMIN 的全局安全配置端点。
 // 这些配置影响全院（AI Provider / 敏感词 / 安全规则 / 安全话术 / 品牌配置 / 审计日志），
 // 科室管理员（DEPT_ADMIN）必须同样被拒——与前端 superAdminRouteGuard 保持一致（P1）。
 var superAdminConfigEndpoints = []endpoint{
+	{http.MethodPut, "/api/staff/config/rag"},
 	{http.MethodGet, "/api/staff/config/ai-providers"},
 	{http.MethodPost, "/api/staff/config/ai-providers"},
 	{http.MethodGet, "/api/staff/config/ai-providers/1"},
@@ -556,6 +557,22 @@ func TestRoleGate_ConfigEndpoints_RequireAdmin(t *testing.T) {
 				t.Errorf("expected 403, got %d", rec.Code)
 			}
 		})
+	}
+}
+
+func TestDeptAdminCanReadRAGSettings(t *testing.T) {
+	token := signTestToken(1, constants.RoleDeptAdmin, 100)
+	rec := doRequest(http.MethodGet, "/api/staff/config/rag", token)
+	if rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized || rec.Code == http.StatusNotFound {
+		t.Fatalf("dept admin must pass read gate, got %d", rec.Code)
+	}
+}
+
+func TestOnlyMineRequiresBool(t *testing.T) {
+	token := signTestToken(1, constants.RoleDoctor, 100)
+	rec := doRequest(http.MethodGet, "/api/staff/wiki/articles?only_mine=invalid", token)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid only_mine: expected 400, got %d", rec.Code)
 	}
 }
 

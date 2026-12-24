@@ -1,0 +1,168 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { createApp, nextTick, type Component } from 'vue'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+import * as staff from '@/shared/api/staffChat'
+import * as wiki from '@/shared/api/wiki'
+import * as config from '@/shared/api/config'
+import { useDsDialog } from '@/shared/composables'
+import StaffLayout from '@/shared/layouts/StaffLayout.vue'
+import Dashboard from '@/staff/views/StaffDashboard.vue'
+import ArticleReader from '@/staff/components/ArticleReader.vue'
+import Review from '@/staff/views/ArticleReview.vue'
+import Crisis from '@/staff/views/CrisisEventList.vue'
+import ConfigHome from '@/staff/views/config/ConfigHome.vue'
+import Rag from '@/staff/views/config/RAGConfig.vue'
+import type { ArticleStaff, TokenUser, CrisisEventItem } from '@/shared'
+
+const article = {
+  id: 18, title: '示例稿件', version: 4, status: 'pending', updated_at: '2026-01-01',
+  content: '<p onclick="bad()">新正文</p><script>bad()</script>',
+  published_content: '<p>旧正文</p><img onerror="bad()" src="javascript:bad()">',
+} as ArticleStaff
+
+let app: ReturnType<typeof createApp>
+afterEach(() => {
+  app.unmount()
+  vi.restoreAllMocks()
+})
+
+async function mount(component: Component, role: TokenUser['role'] = 'DEPT_ADMIN') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', name: 'staff-dashboard', component },
+      ...['accounts', 'invite-codes', 'departments', 'rag', 'ai-providers', 'prompts', 'safety-policy', 'safety-rules',
+        'sensitive-words', 'safety-messages', 'brand', 'audit-logs'].map(
+        slug => ({ path: '/config/' + slug, name: 'staff-config-' + slug, component: { template: '<div />' } }),
+      ),
+      ...['articles', 'article-create', 'article-review', 'references', 'crisis-events', 'feedback-stats', 'config-home', 'profile'].map(
+        slug => ({ path: '/' + slug, name: 'staff-' + slug, component: { template: '<div />' } }),
+      ),
+    ],
+  })
+  await router.push('/')
+  const root = document.createElement('div')
+  app = createApp(StaffLayout).use(createPinia()).use(router)
+  useAuthStore().user = { role, id: 1, username: '张医生', dept_id: 9 } as TokenUser
+  app.mount(root)
+  return { root, router }
+}
+
+test('审核稿与发布快照渲染前都过滤危险 HTML', () => {
+  app = createApp(ArticleReader, { article })
+  const root = document.createElement('div')
+  app.mount(root)
+  expect(root.textContent).toContain('新正文')
+  expect(root.textContent).toContain('旧正文')
+  expect(root.querySelector('script,[onclick],[onerror],[src^="javascript:"]')).toBeNull()
+})
+
+test.each(['DOCTOR', 'DEPT_ADMIN', 'SUPER_ADMIN'] as const)('%s 仅显示有权限的待办，部分失败不能显示零', async role => {
+  vi.spyOn(staff, 'listCrisisEvents').mockRejectedValue(new Error('网络错误'))
+  const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [], total: 6, page: 1, page_size: 1 })
+  const { root, router } = await mount(Dashboard, role)
+  await vi.waitFor(() => expect(root.textContent).toContain('加载失败'))
+  expect(root.querySelector('.staff-row')!.querySelector('b')).toBeNull()
+  expect(root.querySelector('nav')?.textContent?.includes('管理')).toBe(role !== 'DOCTOR')
+  expect(root.textContent?.includes('待审文章')).toBe(role !== 'DOCTOR')
+  expect(list).toHaveBeenCalledWith(expect.objectContaining({ status: 'draft', only_mine: true }))
+  const drafts = root.querySelector<HTMLAnchorElement>('a[href*="only_mine"]')!
+  expect(drafts.textContent).toContain('6')
+  drafts.click()
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ status: 'draft', only_mine: 'true' }))
+})
+
+test('危机事件先查未处理，搜索跨页保留级别且回到首页', async () => {
+  const list = vi.spyOn(staff, 'listCrisisEvents').mockResolvedValue({ items: [], total: 44, page: 1, page_size: 20 })
+  const { root } = await mount(Crisis)
+  expect(list).toHaveBeenCalledWith(expect.objectContaining({ handled: false }))
+  const level = root.querySelectorAll('select')[1]!
+  level.value = 'high'
+  level.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(root.textContent).toContain('下一页'))
+  root.querySelectorAll<HTMLButtonElement>('nav[aria-label="分页"] button')[1]!.click()
+  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }))
+  const search = root.querySelector('input')!
+  search.value = '模拟事件'
+  search.dispatchEvent(new Event('input'))
+  root.querySelector('form')!.dispatchEvent(new Event('submit'))
+  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, level: 'high', search: '模拟事件' }))
+})
+
+test('审核先核对版本，展示全文后才可确认发布', async () => {
+  vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [article], total: 43, page: 1, page_size: 20 })
+  vi.spyOn(wiki, 'getMyArticle').mockResolvedValueOnce({ ...article, version: 5 }).mockResolvedValue(article)
+  const approve = vi.spyOn(wiki, 'approveArticle').mockResolvedValue({ success: true })
+  const { root } = await mount(Review)
+  await vi.waitFor(() => expect(root.textContent).toContain('共 43 条'))
+  root.querySelector<HTMLButtonElement>('.staff-row')!.click()
+  await nextTick()
+  await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.staff-row')?.disabled).toBe(false))
+  expect(root.textContent).not.toContain('通过并发布')
+  root.querySelector<HTMLButtonElement>('.staff-row')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('新正文'))
+  root.querySelector<HTMLButtonElement>('.staff-actions .ds-btn--primary')!.click()
+  expect(approve).not.toHaveBeenCalled()
+  useDsDialog().confirm()
+  await vi.waitFor(() => expect(approve).toHaveBeenCalledWith(18, 4))
+})
+
+const rag = { chunk_size: 500, chunk_overlap: 50, max_chunks: 10, top_k: 5, similarity_threshold: 0.5, rerank_enabled: true, rerank_threshold: 0.5, updated_at: '2026-01-01' }
+test('科室管理员只读全院检索设置', async () => {
+  vi.spyOn(config, 'getRAGConfig').mockResolvedValue(rag)
+  const { root } = await mount(Rag)
+  await vi.waitFor(() => expect(root.textContent).toContain('只读'))
+  expect(root.querySelector('input')).toBeNull()
+  expect(root.textContent).not.toContain('保存全院设置')
+})
+
+test('检索加载失败禁止保存，重试成功后只提交确认过的修改', async () => {
+  vi.spyOn(config, 'getRAGConfig').mockRejectedValueOnce(new Error('网络失败')).mockResolvedValue(rag)
+  const update = vi.spyOn(config, 'updateRAGConfig').mockResolvedValue({ ...rag, chunk_size: 600 })
+  const { root } = await mount(Rag, 'SUPER_ADMIN')
+  await vi.waitFor(() => expect(root.textContent).toContain('重新加载'))
+  expect(root.querySelector('input')).toBeNull()
+  root.querySelector<HTMLButtonElement>('[role="alert"] button')!.click()
+  await vi.waitFor(() => expect(root.querySelector('input')).toBeTruthy())
+  const input = root.querySelector('input')!
+  input.value = '600'
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+  root.querySelector<HTMLButtonElement>('.ds-btn--primary')!.click()
+  expect(update).not.toHaveBeenCalled()
+  useDsDialog().confirm()
+  await vi.waitFor(() => expect(update).toHaveBeenCalledWith({ chunk_size: 600 }))
+})
+
+test.each(['DEPT_ADMIN', 'SUPER_ADMIN'] as const)('%s 的管理入口和范围相符', async role => {
+  const { root } = await mount(ConfigHome, role)
+  const entries = [...root.querySelectorAll<HTMLAnchorElement>('a.staff-row')].map(link => link.getAttribute('href'))
+  if (role === 'DEPT_ADMIN') {
+    expect(entries).toEqual(['/config/accounts', '/config/invite-codes', '/config/rag'])
+    expect(root.textContent).toContain('只读')
+  } else {
+    expect(entries).toHaveLength(12)
+    expect(entries).toContain('/config/safety-rules')
+    expect(entries).toContain('/config/audit-logs')
+  }
+})
+
+test('危机事件在填写处理记录且确认后才提交', async () => {
+  const incident = { id: 42, level: 'high', handled: false, acknowledge_overdue: true, patient_name: '模拟用户' } as CrisisEventItem
+  vi.spyOn(staff, 'listCrisisEvents').mockResolvedValue({ items: [incident], total: 1, page: 1, page_size: 20 })
+  const handle = vi.spyOn(staff, 'handleCrisisEvent').mockResolvedValue({ success: true })
+  const { root } = await mount(Crisis)
+  await vi.waitFor(() => expect(root.textContent).toContain('已超时未处理'))
+  const submit = root.querySelector<HTMLButtonElement>('.staff-actions button')!
+  expect(submit.disabled).toBe(true)
+  const textarea = root.querySelector('textarea')!
+  textarea.value = '  测试处理记录  '
+  textarea.dispatchEvent(new Event('input'))
+  await nextTick()
+  submit.click()
+  expect(handle).not.toHaveBeenCalled()
+  useDsDialog().confirm()
+  await vi.waitFor(() => expect(handle).toHaveBeenCalledWith(42, { note: '测试处理记录' }))
+})
