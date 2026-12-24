@@ -130,7 +130,7 @@ run_p0() {
 # ============================================================================
 run_browser() {
   require_tool curl "Playwright 服务健康检查" || return
-  if ! curl -fsS --max-time 5 -H "Accept: text/html" http://localhost:5173/chat >/dev/null ||
+  if ! curl -fsS --max-time 5 -H "Accept: text/html" http://127.0.0.1:5173/chat >/dev/null ||
      ! curl -fsS --max-time 5 http://localhost:5230/healthz >/dev/null; then
     skipped "Playwright 服务未就绪" "启动测试后端和 Vite"
     return
@@ -251,12 +251,17 @@ run_selftest() {
   # 单项跳过时，即使整体状态为 success，也不能通过。
   local fixture
   fixture="$(mktemp)" || { fail "selftest: 无法创建报告"; return; }
-  printf '%s\n' '{"success":true,"numPassedTests":3,"numTotalTests":3,"testResults":[
+  printf '%s\n' '{"success":true,"numPassedTests":4,"numTotalTests":4,"testResults":[
+    {"name":"/staffWorkflow.test.ts","assertionResults":[{"status":"passed"}]},
     {"name":"/chatSafety.test.ts","assertionResults":[{"status":"passed"}]},
     {"name":"/useSSEChat.test.ts","assertionResults":[{"status":"passed"}]},
     {"name":"/governance.test.ts","assertionResults":[{"status":"passed"}]}]}' > "$fixture"
   node "$SCRIPT_DIR/check-tests.mjs" vitest "$fixture" >/dev/null || fail "selftest: 有效报告被拒绝"
-  if sed 's/"numTotalTests":3/"numTotalTests":4/' "$fixture" |
+  if sed 's/staffWorkflow/other/' "$fixture" |
+      node "$SCRIPT_DIR/check-tests.mjs" vitest - >/dev/null 2>&1; then
+    fail "selftest: 未拦截缺失的医护流程测试"
+  fi
+  if sed 's/"numTotalTests":4/"numTotalTests":5/' "$fixture" |
       node "$SCRIPT_DIR/check-tests.mjs" vitest - >/dev/null 2>&1; then
     fail "selftest: 未拦截跳过用例"
   fi
@@ -304,7 +309,7 @@ case "$TIER" in
   p1) run_p1 ;;
   p2) run_p2 ;;
   selftest) run_selftest ;;
-  integration) run_browser tests/e2e/chat-safety.spec.ts ;;
+  integration) run_browser ;;
   checks|all)
     run_p0
     run_p1

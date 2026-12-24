@@ -1,5 +1,10 @@
 import type { Reference } from '@/shared/types/chat'
 
+export interface CitationProps {
+  content: string
+  references?: Reference[]
+}
+
 /**
  * 从答案正文解析实际被引用的文章（按首次引用顺序去重）。
  *

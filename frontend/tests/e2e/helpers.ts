@@ -41,61 +41,8 @@ export async function injectAuth(page: Page, account: typeof ACCOUNTS[AccountKey
     localStorage.setItem('hn_access_token', a)
     localStorage.setItem('hn_refresh_token', r)
     localStorage.setItem('hn_user', u)
-  }, [access, refresh, JSON.stringify(user)])
+  }, [access, refresh, JSON.stringify(user)] as const)
   return { access, refresh }
-}
-
-/** 等待页面网络空闲（所有 API 请求完成） */
-export async function waitForApiSettled(page: Page) {
-  await page.waitForLoadState('networkidle')
-}
-
-/** 拦截并记录所有 API 请求（用于断言通信动作是否发生） */
-export function captureApiCalls(page: Page) {
-  const calls: { method: string; url: string; status: number; body?: unknown }[] = []
-  page.on('request', (req) => {
-    if (req.url().includes('/api/')) {
-      calls.push({ method: req.method(), url: req.url(), status: 0 })
-    }
-  })
-  page.on('response', async (res) => {
-    const idx = calls.findIndex((c) => c.url === res.url() && c.status === 0)
-    if (idx >= 0) {
-      calls[idx].status = res.status()
-      try {
-        calls[idx].body = await res.json()
-      } catch { /* 非 JSON 响应忽略 */ }
-    }
-  })
-  return calls
-}
-
-/** 断言某 API 路径被调用过 */
-export function expectApiCalled(calls: { url: string }[], pathPattern: string | RegExp) {
-  const regex = typeof pathPattern === 'string' ? new RegExp(pathPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : pathPattern
-  const matched = calls.filter((c) => regex.test(c.url))
-  expect(matched.length, `应调用 API ${pathPattern}`).toBeGreaterThan(0)
-  return matched
-}
-
-/** 断言某 API 路径未被调用（检测多余的通信） */
-export function expectApiNotCalled(calls: { url: string }[], pathPattern: string | RegExp) {
-  const regex = typeof pathPattern === 'string' ? new RegExp(pathPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : pathPattern
-  const matched = calls.filter((c) => regex.test(c.url))
-  expect(matched.length, `不应调用 API ${pathPattern}`).toBe(0)
-}
-
-/**
- * 预置"已知情同意"标记。
- * 患者端 ChatLayout 以 hasAcceptedConsent() 作为强制 gate，未确认时弹层会拦截所有点击
- * （Playwright 报 "ds-popup-backdrop intercepts pointer events"），导致全部患者端交互用例失败。
- * E2E 每次都是全新浏览器上下文，必须显式预置该标记。
- */
-export async function seedConsent(page: Page) {
-  await page.addInitScript(
-    (v: [string, string]) => localStorage.setItem(v[0], v[1]),
-    [CONSENT_STORAGE_KEY, CONSENT_VERSION] as [string, string],
-  )
 }
 
 /** 扩展 test fixture：提供已登录的 page */
@@ -103,6 +50,14 @@ export const test = base.extend<{
   authedPagePatient: Page
   authedPageStaff: Page
 }>({
+  // 在每个测试文件创建 page 时预置，避免模块级 beforeEach 仅对首次导入的文件生效。
+  page: async ({ page }, use) => {
+    await page.addInitScript(
+      ([key, version]) => localStorage.setItem(key, version),
+      [CONSENT_STORAGE_KEY, CONSENT_VERSION] as const,
+    )
+    await use(page)
+  },
   authedPagePatient: async ({ page }, use) => {
     await injectAuth(page, ACCOUNTS.patient_li)
     await use(page)
@@ -111,11 +66,6 @@ export const test = base.extend<{
     await injectAuth(page, ACCOUNTS.doctor_zhang)
     await use(page)
   },
-})
-
-// 全局预置知情同意：覆盖匿名（未注入 token）与已登录两类用例，避免同意弹层拦截交互。
-test.beforeEach(async ({ page }) => {
-  await seedConsent(page)
 })
 
 export { expect }

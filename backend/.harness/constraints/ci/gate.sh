@@ -206,6 +206,9 @@ run_integration() {
   fi
   INTEGRATION_TEST_DSN="$SCHEMA_TEST_DSN" run_tests integration -tags=integration -race \
     ./internal/platform/postgres ./tests/integration ./tests/schema
+  if require_tool redis-server "本机问答测试专属 Redis" "安装 redis-server"; then
+    run_tests local-api -race -tags=e2e ./tests/e2e_api
+  fi
 }
 
 run_clinical() {

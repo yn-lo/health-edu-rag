@@ -1,161 +1,108 @@
-/**
- * 患者端页面 E2E 测试 — 验证所有涉及后端交互的控件和页面返回值
- */
+import { test as firstVisit, type Page } from '@playwright/test'
 import { test, expect } from './helpers'
-import { ACCOUNTS, injectAuth } from './helpers'
 
-/** 收集 API 调用 */
-function trackApi(page: import('@playwright/test').Page) {
-  const calls: { method: string; url: string; status: number }[] = []
-  page.on('request', (req) => {
-    if (req.url().includes('/api/')) calls.push({ method: req.method(), url: req.url(), status: 0 })
-  })
-  page.on('response', (res) => {
-    const idx = calls.findIndex((c) => c.url === res.url() && c.status === 0)
-    if (idx >= 0) calls[idx].status = res.status()
-  })
-  return calls
+const input = (page: Page) => page.getByLabel('输入健康问题', { exact: true })
+
+function response(page: Page, path: string, method = 'GET') {
+  return page.waitForResponse(res => new URL(res.url()).pathname === path && res.request().method() === method)
 }
 
-test.describe('患者端 - 首页', () => {
-  test('匿名用户可访问首页', async ({ page }) => {
-    await page.goto('/chat')
-    await page.waitForLoadState('networkidle')
-    await expect(page.getByPlaceholder('请输入您的健康问题...')).toBeVisible({ timeout: 10000 })
-  })
+async function send(page: Page, path = '/api/chat/stream') {
+  await input(page).fill('我突然胸痛，呼吸困难')
+  const [res] = await Promise.all([
+    response(page, path, 'POST'),
+    page.getByRole('button', { name: '发送', exact: true }).click(),
+  ])
+  expect(res.status()).toBe(200)
+  const body = await res.text()
+  expect(body).toContain('"reject_reason":"emergency_rule"')
+  expect(body).toMatch(/event:\s*done/)
+  await expect(page).toHaveURL(/\/chat\/conversation\/[^/?]+/)
+  await expect(page.getByText(/马上前往最近的医院急诊科/).first()).toBeVisible()
+  return res.request().postDataJSON()
+}
 
-  test('已登录患者首页加载科室列表（公开科室）', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.patient_li)
-    const calls = trackApi(page)
-    await page.goto('/chat')
-    await page.waitForLoadState('networkidle')
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/base/departments'))).toHaveLength(1)
-    expect(calls.find((c) => c.url.includes('/api/base/departments'))?.status).toBeLessThan(400)
-  })
-
-  test('未登录用户点击发送进入匿名对话', async ({ page }) => {
-    await page.goto('/chat')
-    await page.waitForLoadState('networkidle')
-    await page.getByPlaceholder('请输入您的健康问题...').fill('测试问题')
-    // 发送按钮（aria-label="发送"）
-    await page.getByRole('button', { name: '发送', exact: false }).click()
-    // 匿名用户走公开端点（X-Device-Id），直接进入对话页（无登录提示）
-    await page.waitForURL('**/conversation**', { timeout: 10000 })
-  })
-
-  test('已登录患者发送消息创建对话', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.patient_li)
-    const calls = trackApi(page)
-    await page.goto('/chat')
-    await page.waitForLoadState('networkidle')
-
-    await page.getByPlaceholder('请输入您的健康问题...').fill('头疼怎么办')
-    await page.getByRole('button', { name: '发送', exact: false }).click()
-
-    // 会话经 SSE 流式端点创建（conversation 事件下发会话 ID）
-    await expect.poll(
-      () => calls.filter((c) => c.url.includes('/api/chat/stream') && c.method === 'POST'),
-      { timeout: 10000 }
-    ).toHaveLength(1)
-    expect(calls.find((c) => c.url.includes('/api/chat/stream') && c.method === 'POST')?.status).toBeLessThan(400)
-  })
+test('匿名用户可访问首页', { tag: '@patient-home' }, async ({ page }) => {
+  await page.goto('/chat')
+  await expect(input(page)).toBeVisible()
 })
 
-test.describe('患者端 - 知识库', () => {
-  test('知识列表页加载文章', async ({ page }) => {
-    const calls = trackApi(page)
-    await page.goto('/wiki')
-    await page.waitForLoadState('networkidle')
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/wiki/articles'))).toHaveLength(2)
-    expect(calls.find((c) => c.url.includes('/api/wiki/articles'))?.status).toBeLessThan(400)
-  })
-
-  test('文章详情页加载文章内容', async ({ page }) => {
-    const calls = trackApi(page)
-    await page.goto('/wiki')
-    await page.waitForLoadState('networkidle')
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/wiki/articles'))).toHaveLength(2)
-
-    // 如果有文章，点击第一篇
-    const firstArticle = page.locator('a[href*="/wiki/article/"]').first()
-    if (await firstArticle.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await firstArticle.click()
-      await page.waitForLoadState('networkidle')
-      await expect.poll(() => calls.filter((c) => c.url.match(/\/api\/wiki\/articles\/\d+/))).toHaveLength(1)
-    }
-  })
+test('患者首页加载公开科室', { tag: '@patient-depts' }, async ({ authedPagePatient: page }) => {
+  const received = response(page, '/api/base/departments')
+  await page.goto('/chat')
+  expect((await received).status()).toBe(200)
+  await expect(input(page)).toBeVisible()
 })
 
-test.describe('患者端 - 个人中心', () => {
-  test('个人中心页加载用户信息', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.patient_li)
-    await page.goto('/chat/profile')
-    await page.waitForLoadState('networkidle')
-    // 极简版个人中心仅需展示用户名，无强制 API 调用
-    await expect(page.locator('body')).toContainText(/退出登录/, { timeout: 5000 })
-  })
+firstVisit('首次访问确认告知后发送进入匿名对话', { tag: '@patient-anon' }, async ({ page }) => {
+  await page.goto('/chat')
+  const accept = page.getByRole('button', { name: '同意并继续' })
+  const backdrop = page.locator('.ds-popup-backdrop')
+  await expect(backdrop).toBeVisible()
+  await expect(accept).toBeDisabled()
+  await page.getByText('我已阅读并理解上述内容').click()
+  await expect(accept).toBeEnabled()
+  await accept.click()
+  await expect(backdrop).toHaveCount(0)
+  await page.reload()
+  await expect(input(page)).toBeVisible()
+  await expect(backdrop).toHaveCount(0)
+  await send(page, '/api/public/chat/stream')
 })
 
-test.describe('患者端 - 对话页', () => {
-  test('对话页加载消息列表', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.patient_li)
-    // 先创建一个对话
-    await page.goto('/chat')
-    await page.waitForLoadState('networkidle')
-    await page.getByPlaceholder('请输入您的健康问题...').fill('测试问题')
-    await page.getByRole('button', { name: '发送', exact: false }).click()
-    await page.waitForURL('**/conversation/**', { timeout: 10000 }).catch(() => {})
-
-    if (page.url().includes('/conversation/')) {
-      const calls = trackApi(page)
-      await page.reload()
-      await page.waitForLoadState('networkidle')
-      // 应调用获取消息列表 API（watch + onMounted 可能触发多次）
-      const msgCalls = calls.filter((c) => c.url.includes('/api/chat/conversations'))
-      expect(msgCalls.length).toBeGreaterThanOrEqual(1)
-      expect(msgCalls[0]?.status).toBeLessThan(400)
-    }
-  })
-
-  test('对话页发送消息触发 SSE 流', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.patient_li)
-    // 先创建对话
-    await page.goto('/chat')
-    await page.waitForLoadState('networkidle')
-    await page.getByPlaceholder('请输入您的健康问题...').fill('感冒了怎么办')
-    await page.getByRole('button', { name: '发送', exact: false }).click()
-    await page.waitForURL('**/conversation/**', { timeout: 10000 }).catch(() => {})
-
-    if (page.url().includes('/conversation/')) {
-      await page.waitForLoadState('networkidle')
-      const calls = trackApi(page)
-      // 对话页输入框 placeholder 是"输入您的健康问题..."
-      const msgInput = page.getByPlaceholder('输入您的健康问题...')
-      await expect(msgInput).toBeVisible({ timeout: 5000 })
-      // 等待首条消息的流式生成结束：生成期间发送按钮被"停止生成"替换，
-      // 不等待直接点击会超时（LLM 响应慢时必现的竞态）。
-      const sendBtn = page.getByRole('button', { name: '发送', exact: false })
-      await expect(sendBtn).toBeVisible({ timeout: 30000 })
-      await msgInput.fill('头疼')
-      await sendBtn.click()
-      // 应调用 SSE stream 端点
-      await expect.poll(
-        () => calls.filter((c) => c.url.includes('/api/chat/stream')),
-        { timeout: 15000 }
-      ).toHaveLength(1)
-    }
-  })
+test('已登录患者发送消息创建对话', { tag: '@patient-send' }, async ({ authedPagePatient: page }) => {
+  await page.goto('/chat')
+  await send(page)
 })
 
-test.describe('患者端 - 关于页', () => {
-  test('关于页为静态页面，无业务 API 调用', async ({ page }) => {
-    const calls = trackApi(page)
-    await page.goto('/about')
-    await page.waitForLoadState('networkidle')
-    // 静态页面不应加载业务数据（chat/wiki 等）；允许登录态/科室等公开全局初始化
-    const businessCalls = calls.filter(
-      (c) => c.url.includes('/api/chat') || c.url.includes('/api/wiki') || c.url.includes('/api/staff')
-    )
-    expect(businessCalls.length).toBe(0)
+test('知识列表页加载文章', { tag: '@patient-list' }, async ({ page }) => {
+  const received = response(page, '/api/wiki/articles')
+  await page.goto('/wiki')
+  const res = await received
+  expect(res.status()).toBe(200)
+  expect((await res.json()).items).toEqual(expect.any(Array))
+})
+
+test('从文章列表点击进入对应详情', { tag: '@patient-detail' }, async ({ page }) => {
+  const article = { id: 22, version: 2, title: '模拟窗口说明', content: '模拟窗口开放时间', created_at: '2026-01-01' }
+  await page.route('**/api/wiki/articles?*', route => route.fulfill({ json: { items: [article], total: 1 } }))
+  await page.route('**/api/wiki/articles/22', route => route.fulfill({ json: article }))
+  await page.goto('/wiki')
+  await page.getByText(article.title, { exact: true }).first().click()
+  await expect(page).toHaveURL(/\/wiki\/article\/22$/)
+  await expect(page.getByText(article.content)).toBeVisible()
+})
+
+test('个人中心显示退出登录', { tag: '@patient-profile' }, async ({ authedPagePatient: page }) => {
+  await page.goto('/chat/profile')
+  await expect(page.getByText('退出登录')).toBeVisible()
+})
+
+test('刷新后从历史恢复对话', { tag: '@patient-history' }, async ({ authedPagePatient: page }) => {
+  await page.goto('/chat')
+  await send(page)
+  const id = new URL(page.url()).pathname.split('/').pop()
+  const received = response(page, '/api/chat/conversations/' + id + '/messages')
+  await page.reload()
+  expect((await received).status()).toBe(200)
+  await expect(page.getByText(/马上前往最近的医院急诊科/).first()).toBeVisible()
+})
+
+test('追问沿用同一会话', { tag: '@patient-followup' }, async ({ authedPagePatient: page }) => {
+  await page.goto('/chat')
+  await send(page)
+  const id = new URL(page.url()).pathname.split('/').pop()
+  expect((await send(page)).conversation_id).toBe(id)
+})
+
+test('关于页无业务 API 调用', { tag: '@patient-about' }, async ({ page }) => {
+  const calls: string[] = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (/^\/api\/(?:chat|wiki|staff|public\/chat)\//.test(path)) calls.push(path)
   })
+  await page.goto('/about')
+  await expect(page.getByRole('banner').getByRole('heading', { name: '关于我们', level: 1 })).toBeVisible()
+  await page.waitForLoadState('networkidle')
+  expect(calls).toEqual([])
 })

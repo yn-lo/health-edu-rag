@@ -44,7 +44,7 @@ GATE_STRICT=1 .harness/constraints/ci/gate.sh   # CI：被跳过的检查视为�
 | FE-TYPE | 类型错误（strict 模式） | 合并 | P0-5 `npm run build` 包含类型检查 | 失败即阻断 |
 | AC-ARCH-FE-01..22 | 双端跨端 import、视图层直连 fetch、角色字面量、CDN 引用、shared 反向依赖、死代码等 | 合并 | P0-4 `npm test` 包含架构测试 | 任一违规即阻断 |
 | FE-UNIT | 功能回归 | 合并 | P0-4 `npm test` | 失败即阻断 |
-| FE-E2E | 急症、断流、引用展示 | 合并 | `integration` 执行 Playwright 手机端用例 | 失败、跳过或必测用例缺失即阻断 |
+| FE-E2E | 认证、患者页面、急症、断流、引用版本核验、医护工作台、建稿送审、权限、危机处置与退出 | 合并 | `integration` 执行 Playwright 手机端用例 | 失败、跳过、重试或必测用例缺失即阻断 |
 | FE-BUILD | 构建失败（MPA 多入口产物不可用） | 合并 | P0-5 `npm run build` | 失败即阻断 |
 | FE-STYLE R1-R5 | 硬编码色值 / 控件尺寸、原始色板、单边主题边框、scoped 控件样式 | 合并 | P0-6 `npm run lint:style` | R1/R3/R4 为 error 级阻断；R2/R5 为 warning 级仅告警 |
 | FE-DEADCODE | 未使用导出 / 未使用依赖 | 合并 | P0-7 `npm run dead-code`（knip） | 发现即阻断；误报写进 `knip.json` 并注明理由 |

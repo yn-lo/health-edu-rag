@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build live_llm
 
 package e2e_api_test
 

@@ -63,7 +63,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// buildTestRouter 构建与 main.buildRouter 同构的完整路由树。
+// buildTestRouter 构建与 di.NewHTTPHandler 同构的完整路由树。
 // 各域 handler 的 service 传 nil；中间件先于 handler 拦截，Recover 兜底 panic。
 // 例外：PublicHandler 注入 stub ArticleService——公开端点（GET /api/wiki/articles[*]）无 JWT 中间件，
 // 路由完整性测试会真实进入 handler，nil ArticleService 会 panic 被 Recover 兜底成 500（污染日志）。

@@ -89,7 +89,12 @@ verify-integration: TIER := integration
 selftest: TIER := selftest
 verify-strict verify-ci verify-integration selftest verify-clinical: export GATE_STRICT := 1
 verify verify-strict verify-ci verify-integration selftest:
-	@rc=0; bash backend/.harness/constraints/ci/gate.sh $(TIER) || rc=1; \
+	@if [[ "$(TIER)" == integration ]]; then \
+		fixture_dir=$$(mktemp -d) || exit 1; \
+		export CHAT_E2E_FIXTURE="$$fixture_dir/verified.sse"; \
+		trap 'rm -f "$$CHAT_E2E_FIXTURE"; rmdir "$$fixture_dir"' EXIT; \
+	fi; \
+	rc=0; bash backend/.harness/constraints/ci/gate.sh $(TIER) || rc=1; \
 	bash frontend/gate.sh $(TIER) || rc=1; exit $$rc
 
 verify-clinical: ## 真实模型评测，需专用凭据

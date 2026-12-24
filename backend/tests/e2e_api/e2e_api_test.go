@@ -1,20 +1,3 @@
-// Package e2e_api_test 通过真实 HTTP 请求覆盖全部 API 端点（路由树即契约，代码即文档）。
-//
-// 运行前提：后端已启动（air 热重载，localhost:5230）、PostgreSQL/Redis 可达、LLM API key 已配置。
-// 与 tests/e2e 复用同构 helper（login/doReq/clearRateLimitKeys/clearTestData），
-// 但独立成包以避免命名冲突，并按域分组覆盖所有端点。
-//
-// 测试账号（由 TestMain 动态注入 DB，密码统一 Pass1234，测试后清理）：
-//   - admin1     DEPT_ADMIN  心内科(dept=1)
-//   - doctor1    DOCTOR      心内科(dept=1)
-//   - testpatient PATIENT     内分泌科(dept=2)
-//
-// ponytail: 用标准库 + pgx + redis，不引入 testify（go.mod 未依赖，避免新增）。
-// 危机/引用授权/跨科室审核等需要 dept=2 用户的场景，通过 e2ePool 临时 SQL 注入 admin2/doctor2 测试用户，测试后清理。
-//
-// 需要真实后端(localhost:5230)+PostgreSQL+Redis+LLM API key，涉及外部 API，
-// 仅在显式指定 -tags e2e 时编译，默认 go test ./tests/... 不运行（"手动"测试）。
-//
 //go:build e2e
 
 package e2e_api_test
@@ -22,208 +5,14 @@ package e2e_api_test
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 )
-
-// ─── 全局共享客户端 ──────────────────────────────────────────────────────
-// ponytail: 全局单例——进程退出即释放，无需 Close。
-var (
-	rateRdb *redis.Client
-	e2ePool *pgxpool.Pool
-	// admin2UserID/doctor2UserID 由 setupReferenceUsers 在测试前注入，teardownReferenceUsers 清理。
-	admin2UserID  int64
-	doctor2UserID int64
-	// e2eDept2Created 标记 dept=2（内分泌科）是否由本测试创建，teardown 时据此清理。
-	e2eDept2Created bool
-)
-
-// ─── TestMain ─────────────────────────────────────────────────────────────
-
-func TestMain(m *testing.M) {
-	addr := os.Getenv("E2E_REDIS_ADDR")
-	if addr == "" {
-		addr = "localhost:6379"
-	}
-	rateRdb = redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("E2E_REDIS_PASSWORD")})
-
-	dsn := os.Getenv("E2E_DB_DSN")
-	if dsn == "" {
-		dsn = "postgres://health:health@localhost:5432/health_edu_rag?sslmode=disable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if pool, err := pgxpool.New(ctx, dsn); err == nil {
-		if perr := pool.Ping(ctx); perr == nil {
-			e2ePool = pool
-		} else {
-			pool.Close()
-		}
-	}
-	cancel()
-
-	clearRateLimitKeys()
-	seedBaseUsers()
-	code := m.Run()
-	teardownBaseUsers()
-	os.Exit(code)
-}
-
-// ─── 基础数据种子（原 DB seed 迁移移除后由 TestMain 动态注入） ─────────────
-
-// seedBaseUsers 创建 e2e 依赖的科室与测试账号（密码统一 Pass1234）。
-// 幂等：存在即跳过，可重复运行。dept=2 若原库已有则复用（e2eDept2Created=false）。
-func seedBaseUsers() {
-	if e2ePool == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// 确保 dept=2（内分泌科）存在——跨科室/引用授权场景硬编码 department_id=2。
-	var dept2Exists bool
-	if err := e2ePool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM departments WHERE id = 2)`).Scan(&dept2Exists); err != nil {
-		return
-	}
-	if !dept2Exists {
-		if _, err := e2ePool.Exec(ctx, `INSERT INTO departments (id, name, is_public, is_active, description) VALUES (2, '内分泌科', true, true, 'e2e 自动创建')`); err != nil {
-			return
-		}
-		e2eDept2Created = true
-	}
-
-	// 与 seed 同哈希——Pass1234
-	const hash = "argon2id$v=19$m=65536,t=3,p=2$iuNmx/jZopIBIRRekDpN5g==$bkyZH8MSz8qfrDmEXz/C8ogHRgd7H+VHIQEg8bGpUZ4="
-	for _, u := range []struct {
-		username string
-		role     string
-		deptID   int
-	}{
-		{"admin1", "DEPT_ADMIN", 1},
-		{"doctor1", "DOCTOR", 1},
-		{"testpatient", "PATIENT", 2},
-	} {
-		var uid int64
-		err := e2ePool.QueryRow(ctx, `
-INSERT INTO users (username, role, password_hash, is_active)
-VALUES ($1, $2, $3, true)
-ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, is_active = true
-RETURNING id`, u.username, u.role, hash).Scan(&uid)
-		if err != nil {
-			continue
-		}
-		_, _ = e2ePool.Exec(ctx, `
-INSERT INTO user_departments (user_id, department_id, is_primary)
-VALUES ($1, $2, true)
-ON CONFLICT (user_id, department_id) DO NOTHING`, uid, u.deptID)
-	}
-
-	// 敏感词是系统运行配置（chat 危机/紧急触发依赖），幂等补齐测试所需的最小集。
-	for _, w := range []struct{ word, category string }{
-		{"自杀", "suicide"},
-		{"胸痛", "emergency"},
-	} {
-		_, _ = e2ePool.Exec(ctx, `
-INSERT INTO sensitive_words (word, category)
-VALUES ($1, $2)
-ON CONFLICT (word, category) DO NOTHING`, w.word, w.category)
-	}
-}
-
-// teardownBaseUsers 清理 seedBaseUsers 创建的测试账号；仅当 dept=2 由本测试创建时才删除该科室。
-func teardownBaseUsers() {
-	if e2ePool == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	stmts := []string{
-		`DELETE FROM user_departments WHERE user_id IN (SELECT id FROM users WHERE username IN ('admin1','doctor1','testpatient'))`,
-		`DELETE FROM users WHERE username IN ('admin1','doctor1','testpatient')`,
-	}
-	for _, s := range stmts {
-		_, _ = e2ePool.Exec(ctx, s)
-	}
-	if e2eDept2Created {
-		_, _ = e2ePool.Exec(ctx, `DELETE FROM departments WHERE id = 2`)
-	}
-}
-
-// ─── 清理 helpers（移植自 tests/e2e/e2e_test.go） ────────────────────────
-
-func clearRateLimitKeys() {
-	if rateRdb == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var cursor uint64
-	for {
-		keys, c, err := rateRdb.Scan(ctx, cursor, "rate:*", 200).Result()
-		if err != nil {
-			return
-		}
-		if len(keys) > 0 {
-			_ = rateRdb.Del(ctx, keys...).Err()
-		}
-		if c == 0 {
-			return
-		}
-		cursor = c
-	}
-}
-
-// clearTestData 清理 config 域 + e2e_api 测试残留（articles/references/users）。
-// ponytail: 测试是唯一写入这些前缀的来源，按前缀 DELETE 足够；e2ePool=nil 时静默跳过。
-func clearTestData() {
-	if e2ePool == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	stmts := []string{
-		// config 域
-		`DELETE FROM prompt_templates WHERE content LIKE 'E2E%' OR content LIKE '更新后的%'`,
-		`DELETE FROM ai_providers WHERE name LIKE 'E2E_%' OR name LIKE 'E2E_LLM_%'`,
-		`DELETE FROM sensitive_words WHERE word LIKE 'e2e_%' OR word LIKE 'e2e_sw_%'`,
-		`DELETE FROM safety_rules WHERE name LIKE 'E2E%'`,
-		// wiki 域（e2e_api 残留）
-		`DELETE FROM article_references WHERE review_comment LIKE 'E2E%' OR review_comment = 'E2E 测试备注'`,
-		`DELETE FROM article_audit_logs WHERE article_id IN (SELECT id FROM articles WHERE title LIKE 'E2E%')`,
-		`DELETE FROM article_chunks WHERE article_id IN (SELECT id FROM articles WHERE title LIKE 'E2E%')`,
-		`DELETE FROM articles WHERE title LIKE 'E2E%' OR title LIKE '更新后的%'`,
-		// 测试临时用户（admin2/doctor2，由 setupReferenceUsers 创建）
-		`DELETE FROM user_departments WHERE user_id IN (SELECT id FROM users WHERE username IN ('e2e_admin2','e2e_doctor2'))`,
-		`DELETE FROM users WHERE username IN ('e2e_admin2','e2e_doctor2')`,
-	}
-	for _, s := range stmts {
-		_, _ = e2ePool.Exec(ctx, s)
-	}
-}
-
-func setupHelper(t *testing.T) {
-	t.Helper()
-	clearRateLimitKeys()
-	clearTestData()
-}
-
-// ─── HTTP helpers ─────────────────────────────────────────────────────────
-
-func apiURL() string {
-	if v := os.Getenv("E2E_API_URL"); v != "" {
-		return v
-	}
-	return "http://localhost:5230"
-}
 
 func jsonBody(t *testing.T, v any) *bytes.Reader {
 	t.Helper()
@@ -252,7 +41,7 @@ func authHeader(token string) string {
 func login(t *testing.T, username, password, endpoint string) string {
 	t.Helper()
 	body := jsonBody(t, map[string]string{"username": username, "password": password})
-	resp, err := http.Post(apiURL()+endpoint, "application/json", body)
+	resp, err := http.Post(apiURL+endpoint, "application/json", body)
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
@@ -278,19 +67,14 @@ func loginPatient(t *testing.T) string {
 	return login(t, "testpatient", "Pass1234", "/api/auth/login")
 }
 
-// loginAdmin2 / loginDoctor2 — 引用授权/跨科室审核需要的 dept=2 临时用户。
-// 由 setupReferenceUsers 在测试前注入到 DB；若未注入则跳过。
 func loginAdmin2(t *testing.T) string {
-	if admin2UserID == 0 {
-		t.Skip("admin2 未注入，跳过跨科室测试")
-	}
 	return login(t, "e2e_admin2", "Pass1234", "/api/auth/login")
 }
 
 // doReq 通用请求，token 为空时不带 Authorization。
 func doReq(t *testing.T, method, path string, body io.Reader, token string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest(method, apiURL()+path, body)
+	req, err := http.NewRequest(method, apiURL+path, body)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
@@ -312,7 +96,7 @@ func assertStatus(t *testing.T, resp *http.Response, want int) {
 	t.Helper()
 	if resp.StatusCode != want {
 		b, _ := io.ReadAll(resp.Body)
-		t.Errorf("expected %d, got %d: %s", want, resp.StatusCode, string(b))
+		t.Fatalf("expected %d, got %d: %s", want, resp.StatusCode, string(b))
 	}
 }
 
@@ -324,59 +108,6 @@ func drainAndClose(resp *http.Response) {
 	}
 }
 
-// ─── SQL seeding helpers（引用授权测试需要 dept=2 用户） ──────────────────
-
-// setupReferenceUsers 通过 SQL 注入临时 admin2/doctor2 用户到 dept=2（内分泌科）。
-// 复用 seed 的 argon2id 哈希（密码=Pass1234），测试结束由 clearTestData 清理。
-// ponytail: 测试是唯一写入这些用户名的来源，按 username 精确 DELETE 即可。
-func setupReferenceUsers(t *testing.T) {
-	t.Helper()
-	if e2ePool == nil {
-		t.Skip("e2ePool 未初始化，跳过需要 SQL 注入的测试")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// 与 seed 同哈希——Pass1234
-	const hash = "argon2id$v=19$m=65536,t=3,p=2$iuNmx/jZopIBIRRekDpN5g==$bkyZH8MSz8qfrDmEXz/C8ogHRgd7H+VHIQEg8bGpUZ4="
-
-	// 注入 admin2（DEPT_ADMIN，dept=2）
-	err := e2ePool.QueryRow(ctx, `
-INSERT INTO users (username, role, password_hash, is_active)
-VALUES ('e2e_admin2', 'DEPT_ADMIN', $1, true)
-ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, is_active = true
-RETURNING id`, hash).Scan(&admin2UserID)
-	if err != nil {
-		t.Fatalf("seed admin2: %v", err)
-	}
-	_, err = e2ePool.Exec(ctx, `
-INSERT INTO user_departments (user_id, department_id, is_primary)
-VALUES ($1, 2, true)
-ON CONFLICT (user_id, department_id) DO NOTHING`, admin2UserID)
-	if err != nil {
-		t.Fatalf("seed admin2 dept: %v", err)
-	}
-
-	// 注入 doctor2（DOCTOR，dept=2）
-	err = e2ePool.QueryRow(ctx, `
-INSERT INTO users (username, role, password_hash, is_active)
-VALUES ('e2e_doctor2', 'DOCTOR', $1, true)
-ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, is_active = true
-RETURNING id`, hash).Scan(&doctor2UserID)
-	if err != nil {
-		t.Fatalf("seed doctor2: %v", err)
-	}
-	_, err = e2ePool.Exec(ctx, `
-INSERT INTO user_departments (user_id, department_id, is_primary)
-VALUES ($1, 2, true)
-ON CONFLICT (user_id, department_id) DO NOTHING`, doctor2UserID)
-	if err != nil {
-		t.Fatalf("seed doctor2 dept: %v", err)
-	}
-
-	// 方案 B（REQ-WIKI-020 策展制）：所有科室文章统一走引用审批流，不区分公共/非公共，无需临时修改 is_public。
-}
-
 // ─── SSE 解析 helper ─────────────────────────────────────────────────────
 
 // sseEvent 表示解析出的 SSE 事件。
@@ -385,7 +116,7 @@ type sseEvent struct {
 	Data  string
 }
 
-// readSSEEvents 读取 SSE 流直到 done 事件或超时，返回所有事件。
+// readSSEEvents 读取到 EOF，确保 done 后没有额外数据，返回所有事件。
 // ponytail: bufio.Scanner 默认 token 上限 64KB——LLM token 不会超，但 references JSON 可能较大；
 // 改用增大 buffer 的 Scanner，足够覆盖单事件 1MB。
 func readSSEEvents(t *testing.T, resp *http.Response) []sseEvent {
@@ -402,9 +133,6 @@ func readSSEEvents(t *testing.T, resp *http.Response) []sseEvent {
 			// 空行 = 事件边界
 			if curEvent != "" || curData != "" {
 				events = append(events, sseEvent{Event: curEvent, Data: curData})
-				if curEvent == "done" {
-					return events
-				}
 			}
 			curEvent, curData = "", ""
 			continue
@@ -417,6 +145,9 @@ func readSSEEvents(t *testing.T, resp *http.Response) []sseEvent {
 			}
 			curData += strings.TrimPrefix(line, "data: ")
 		}
+	}
+	if curEvent != "" || curData != "" {
+		t.Fatal("不完整的 SSE 帧")
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("read sse: %v", err)
@@ -450,7 +181,6 @@ func TestHealthz(t *testing.T) {
 
 // EP02-05: 4 个 auth 端点
 func TestAuth(t *testing.T) {
-	setupHelper(t)
 	uniqueName := fmt.Sprintf("e2e_auth_%d", time.Now().UnixNano())
 	pw := "Pass1234"
 
@@ -463,7 +193,7 @@ func TestAuth(t *testing.T) {
 	// EP02: POST /api/auth/login → 200
 	t.Run("EP02_UnifiedLogin", func(t *testing.T) {
 		body := jsonBody(t, map[string]string{"username": "admin1", "password": pw})
-		resp, err := http.Post(apiURL()+"/api/auth/login", "application/json", body)
+		resp, err := http.Post(apiURL+"/api/auth/login", "application/json", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -487,7 +217,7 @@ func TestAuth(t *testing.T) {
 	// EP03: POST /api/auth/login → 200（患者统一登录）
 	t.Run("EP03_UnifiedLogin_Patient", func(t *testing.T) {
 		body := jsonBody(t, map[string]string{"username": "testpatient", "password": pw})
-		resp, err := http.Post(apiURL()+"/api/auth/login", "application/json", body)
+		resp, err := http.Post(apiURL+"/api/auth/login", "application/json", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -505,8 +235,15 @@ func TestAuth(t *testing.T) {
 
 	// EP04: POST /api/auth/register → 201
 	t.Run("EP04_Register", func(t *testing.T) {
-		body := jsonBody(t, map[string]string{"username": uniqueName, "password": pw})
-		resp, err := http.Post(apiURL()+"/api/auth/register", "application/json", body)
+		invite := doReq(t, "POST", "/api/staff/auth/invite-codes", jsonBody(t, map[string]int{"count": 1}), accessFromStaff)
+		defer drainAndClose(invite)
+		assertStatus(t, invite, http.StatusCreated)
+		var codes []struct{ Code string }
+		if err := json.NewDecoder(invite.Body).Decode(&codes); err != nil || len(codes) != 1 || codes[0].Code == "" {
+			t.Fatalf("生成邀请码失败: %v", err)
+		}
+		body := jsonBody(t, map[string]string{"username": uniqueName, "password": pw, "invite_code": codes[0].Code})
+		resp, err := http.Post(apiURL+"/api/auth/register", "application/json", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -529,7 +266,7 @@ func TestAuth(t *testing.T) {
 			t.Fatal("no refresh token from register")
 		}
 		body := jsonBody(t, map[string]string{"refresh": refreshFromRegister})
-		resp, err := http.Post(apiURL()+"/api/auth/refresh", "application/json", body)
+		resp, err := http.Post(apiURL+"/api/auth/refresh", "application/json", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -543,7 +280,7 @@ func TestAuth(t *testing.T) {
 		old := refreshFromRegister
 		refreshFromRegister, _ = m["refresh"].(string)
 		body2 := jsonBody(t, map[string]string{"refresh": old})
-		resp2, err := http.Post(apiURL()+"/api/auth/refresh", "application/json", body2)
+		resp2, err := http.Post(apiURL+"/api/auth/refresh", "application/json", body2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -571,7 +308,7 @@ func TestAuth(t *testing.T) {
 	// 错误用例：错误密码 → 401
 	t.Run("EP02_InvalidPassword_401", func(t *testing.T) {
 		body := jsonBody(t, map[string]string{"username": "admin1", "password": "wrong"})
-		resp, err := http.Post(apiURL()+"/api/auth/login", "application/json", body)
+		resp, err := http.Post(apiURL+"/api/auth/login", "application/json", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -586,7 +323,7 @@ func TestAuth(t *testing.T) {
 	// 错误用例：无效 refresh_token → 401
 	t.Run("EP05_InvalidRefresh_401", func(t *testing.T) {
 		body := jsonBody(t, map[string]string{"refresh": "invalid-token"})
-		resp, err := http.Post(apiURL()+"/api/auth/refresh", "application/json", body)
+		resp, err := http.Post(apiURL+"/api/auth/refresh", "application/json", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -599,7 +336,6 @@ func TestAuth(t *testing.T) {
 
 // EP07: GET /api/base/departments
 func TestBaseDepartments(t *testing.T) {
-	setupHelper(t)
 	staffToken := loginDoctor(t)
 
 	t.Run("EP07_List", func(t *testing.T) {
@@ -645,12 +381,11 @@ func TestBaseDepartments(t *testing.T) {
 
 // EP08-09: GET /api/wiki/articles, GET /api/wiki/articles/{id}
 func TestWikiPublic(t *testing.T) {
-	setupHelper(t)
 
 	// EP08: GET /api/wiki/articles
-	var firstArticleID float64
+	articleID := setupChatSeed(t)
 	t.Run("EP08_List", func(t *testing.T) {
-		resp := doReq(t, "GET", "/api/wiki/articles?department_id=1&page=1&page_size=10", nil, "")
+		resp := doReq(t, "GET", "/api/wiki/articles?department_id=2&page=1&page_size=10", nil, "")
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 		m := parseJSON(t, resp)
@@ -669,18 +404,20 @@ func TestWikiPublic(t *testing.T) {
 				t.Errorf("article missing field %q: %v", k, first)
 			}
 		}
-		firstArticleID, _ = first["id"].(float64)
+		if fmt.Sprint(first["id"]) != articleID || first["version"] != float64(1) || first["title"] != "模拟窗口说明" {
+			t.Fatalf("列表未命中指定的已发布文章: %v", first)
+		}
 	})
 
 	// EP09: GET /api/wiki/articles/{id}
 	t.Run("EP09_Detail", func(t *testing.T) {
-		if firstArticleID == 0 {
-			t.Fatal("no article id from list")
-		}
-		resp := doReq(t, "GET", fmt.Sprintf("/api/wiki/articles/%d", int64(firstArticleID)), nil, "")
+		resp := doReq(t, "GET", "/api/wiki/articles/"+articleID, nil, "")
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 		m := parseJSON(t, resp)
+		if fmt.Sprint(m["id"]) != articleID || m["version"] != float64(1) || m["content"] != "模拟窗口周一开放。" {
+			t.Fatalf("文章详情与发布快照不符: %v", m)
+		}
 		for _, k := range []string{"id", "title", "content", "summary", "view_count", "department_id", "version"} {
 			if _, ok := m[k]; !ok {
 				t.Errorf("detail missing field %q: %v", k, m)
@@ -700,12 +437,12 @@ func TestWikiPublic(t *testing.T) {
 
 // EP10-17: 8 个医护端文章端点（含状态机验证）
 func TestWikiStaffArticles(t *testing.T) {
-	setupHelper(t)
 	doctor1Token := loginDoctor(t)
 	admin1Token := loginAdmin(t)
 
 	var (
 		draftID       float64 // 主流程文章 ID
+		draftVersion  float64
 		rejectID      float64 // reject 流程文章 ID
 		archiveID     float64 // archive 流程文章 ID
 		invalidTranID float64 // 状态非法转换测试
@@ -756,6 +493,10 @@ func TestWikiStaffArticles(t *testing.T) {
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 		m := parseJSON(t, resp)
+		draftVersion, _ = m["version"].(float64)
+		if draftVersion <= 0 {
+			t.Fatal("更新文章后缺少有效版本号")
+		}
 		if m["title"] != "E2E 更新后的标题" {
 			t.Errorf("expected title updated, got %v", m["title"])
 		}
@@ -780,7 +521,8 @@ func TestWikiStaffArticles(t *testing.T) {
 		if draftID == 0 {
 			t.Fatal("no draftID")
 		}
-		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/approve", int64(draftID)), nil, doctor1Token)
+		body := jsonBody(t, map[string]any{"version": draftVersion})
+		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/approve", int64(draftID)), body, doctor1Token)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusForbidden)
 		m := parseJSON(t, resp)
@@ -819,7 +561,7 @@ func TestWikiStaffArticles(t *testing.T) {
 		if draftID == 0 {
 			t.Fatal("no draftID")
 		}
-		body := jsonBody(t, map[string]any{"note": "E2E 审核通过"})
+		body := jsonBody(t, map[string]any{"note": "E2E 审核通过", "version": draftVersion})
 		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/approve", int64(draftID)), body, admin1Token)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
@@ -841,6 +583,10 @@ func TestWikiStaffArticles(t *testing.T) {
 		}
 		cm := parseJSON(t, createResp)
 		rejectID, _ = cm["id"].(float64)
+		version, ok := cm["version"].(float64)
+		if !ok || version <= 0 {
+			t.Fatal("创建文章后缺少有效版本号")
+		}
 
 		submitResp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/submit", int64(rejectID)), nil, doctor1Token)
 		drainAndClose(submitResp)
@@ -848,8 +594,22 @@ func TestWikiStaffArticles(t *testing.T) {
 			t.Fatalf("submit: expected 200, got %d", submitResp.StatusCode)
 		}
 
-		rejectBody := jsonBody(t, map[string]any{"reason": "E2E 内容需要修改"})
-		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/reject", int64(rejectID)), rejectBody, admin1Token)
+		rejectURL := fmt.Sprintf("/api/staff/wiki/articles/%d/reject", int64(rejectID))
+		for _, tc := range []struct {
+			body map[string]any
+			want int
+		}{
+			{map[string]any{"reason": "缺少版本"}, http.StatusUnprocessableEntity},
+			{map[string]any{"reason": "错误版本", "version": version + 1}, http.StatusConflict},
+		} {
+			rejected := doReq(t, "POST", rejectURL, jsonBody(t, tc.body), admin1Token)
+			drainAndClose(rejected)
+			if rejected.StatusCode != tc.want {
+				t.Fatalf("reject: expected %d, got %d", tc.want, rejected.StatusCode)
+			}
+		}
+		rejectBody := jsonBody(t, map[string]any{"reason": "E2E 内容需要修改", "version": version})
+		resp := doReq(t, "POST", rejectURL, rejectBody, admin1Token)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 	})
@@ -874,8 +634,9 @@ func TestWikiStaffArticles(t *testing.T) {
 		submitResp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/submit", int64(archiveID)), nil, doctor1Token)
 		drainAndClose(submitResp)
 
-		approveBody := jsonBody(t, map[string]any{"note": "approve for archive"})
+		approveBody := jsonBody(t, map[string]any{"note": "approve for archive", "version": cm["version"]})
 		approveResp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/approve", int64(archiveID)), approveBody, admin1Token)
+		assertStatus(t, approveResp, http.StatusOK)
 		drainAndClose(approveResp)
 
 		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/archive", int64(archiveID)), nil, admin1Token)
@@ -922,12 +683,9 @@ func TestWikiStaffArticles(t *testing.T) {
 
 // EP18-22: 5 个引用授权端点
 // 测试场景：doctor1(dept=1) 创建带 allow_reference 的文章 → 发布 →
-// admin2(dept=2) 引用 dept=1 的文章到 dept=2（公开文章直接 approved，免审批）→
+// admin2(dept=2) 引用 dept=1 的文章到 dept=2（待源科室审批）→
 // admin1(dept=1, 源科室 admin) 撤销引用。
-// 审批/驳回端点仍保留（兼容旧 pending 数据），但新流程下公开文章不再产生 pending。
 func TestWikiReferences(t *testing.T) {
-	setupHelper(t)
-	setupReferenceUsers(t)
 	doctor1Token := loginDoctor(t)
 	admin1Token := loginAdmin(t)
 	admin2Token := loginAdmin2(t)
@@ -955,13 +713,15 @@ func TestWikiReferences(t *testing.T) {
 		publishedArtID, _ = m["id"].(float64)
 
 		subResp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/submit", int64(publishedArtID)), nil, doctor1Token)
+		assertStatus(t, subResp, http.StatusOK)
 		drainAndClose(subResp)
 		appResp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/articles/%d/approve", int64(publishedArtID)),
-			jsonBody(t, map[string]any{"note": "for ref test"}), admin1Token)
+			jsonBody(t, map[string]any{"note": "for ref test", "version": m["version"]}), admin1Token)
+		assertStatus(t, appResp, http.StatusOK)
 		drainAndClose(appResp)
 	})
 
-	// EP18: POST /api/staff/wiki/references → 201（公开文章直接 approved，免审批）
+	// EP18: POST /api/staff/wiki/references → 201（待源科室审批）
 	t.Run("EP18_Apply", func(t *testing.T) {
 		if publishedArtID == 0 {
 			t.Fatal("no published article")
@@ -978,9 +738,8 @@ func TestWikiReferences(t *testing.T) {
 		if refID == 0 {
 			t.Fatalf("expected ref id: %v", m)
 		}
-		// 公开文章直接 approved，不再返回 pending
-		if m["status"] != "approved" {
-			t.Errorf("expected status=approved, got %v", m["status"])
+		if m["status"] != "pending" {
+			t.Errorf("expected status=pending, got %v", m["status"])
 		}
 		if m["source_dept_id"] != float64(1) {
 			t.Errorf("expected source_dept_id=1, got %v", m["source_dept_id"])
@@ -1001,7 +760,7 @@ func TestWikiReferences(t *testing.T) {
 		}
 	})
 
-	// 错误用例：重复引用 → 409（已 approved 的引用不可重复创建）
+	// 错误用例：重复引用 → 409（待审批时不可重复申请）
 	t.Run("EP18_Duplicate_409", func(t *testing.T) {
 		if publishedArtID == 0 {
 			t.Fatal("no published article")
@@ -1015,7 +774,7 @@ func TestWikiReferences(t *testing.T) {
 		assertStatus(t, resp, http.StatusConflict)
 	})
 
-	// 错误用例：DOCTOR 不可审核 → 403（approved 状态的引用，doctor 尝试 approve）
+	// 错误用例：DOCTOR 不可审核 → 403
 	t.Run("EP20_DoctorApprove_403", func(t *testing.T) {
 		if refID == 0 {
 			t.Fatal("no refID")
@@ -1035,6 +794,13 @@ func TestWikiReferences(t *testing.T) {
 		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/references/%d/approve", int64(refID)), body, admin2Token)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusForbidden)
+	})
+
+	t.Run("EP20_SourceDeptApprove", func(t *testing.T) {
+		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/wiki/references/%d/approve", int64(refID)),
+			jsonBody(t, map[string]string{"note": "同意引用"}), admin1Token)
+		defer drainAndClose(resp)
+		assertStatus(t, resp, http.StatusOK)
 	})
 
 	// EP20: 已 approved 的引用再次 approve → 409（仅 pending 可审批）
@@ -1087,35 +853,13 @@ func TestWikiReferences(t *testing.T) {
 
 // EP23-28: 6 个患者端 chat 端点
 func TestChatPatient(t *testing.T) {
-	setupHelper(t)
 	patientToken := loginPatient(t)
 
-	var convID string
-
-	// EP23: POST /api/chat/stream {"message":"你好"} → 200（SSE，真实 LLM 调用，超时 60s）
-	t.Run("EP23_Stream", func(t *testing.T) {
-		client := &http.Client{Timeout: 60 * time.Second}
-		req, _ := http.NewRequest("POST", apiURL()+"/api/chat/stream", jsonBody(t, map[string]any{"message": "你好"}))
-		req.Header.Set("Authorization", authHeader(patientToken))
-		req.Header.Set("Accept", "text/event-stream")
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("stream request: %v", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(b))
-		}
-		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-			resp.Body.Close()
-			t.Fatalf("expected Content-Type=text/event-stream, got %q", ct)
-		}
-		events := readSSEEvents(t, resp)
-		checkedResult(t, events)
-		t.Logf("EP23 received %d SSE events: %v", len(events), eventTypes(events))
-	})
+	events := doSSE(t, patientToken, "我突然胸痛，呼吸困难", "")
+	if result := checkedResult(t, events); result.Reason != "emergency_rule" {
+		t.Fatalf("应当触发急症指引: %s", result.Reason)
+	}
+	convID := conversationID(t, events)
 
 	// EP24: GET /api/chat/conversations → 200
 	t.Run("EP24_ListConversations", func(t *testing.T) {
@@ -1129,9 +873,13 @@ func TestChatPatient(t *testing.T) {
 			}
 		}
 		items, _ := m["items"].([]any)
-		if len(items) > 0 {
+		if len(items) == 0 {
+			t.Fatal("会话列表为空")
+		} else {
 			first, _ := items[0].(map[string]any)
-			convID, _ = first["id"].(string)
+			if first["id"] != convID {
+				t.Fatal("会话列表未返回新建会话")
+			}
 			for _, k := range []string{"id", "title", "locked_dept_id", "archived", "last_message_at", "created_at"} {
 				if _, ok := first[k]; !ok {
 					t.Errorf("conversation missing field %q: %v", k, first)
@@ -1142,9 +890,6 @@ func TestChatPatient(t *testing.T) {
 
 	// EP25: GET /api/chat/conversations/{id} → 200 或 404
 	t.Run("EP25_GetConversation", func(t *testing.T) {
-		if convID == "" {
-			t.Skip("no conversation available, skip get test")
-		}
 		resp := doReq(t, "GET", "/api/chat/conversations/"+convID, nil, patientToken)
 		defer drainAndClose(resp)
 		if resp.StatusCode != http.StatusOK {
@@ -1154,9 +899,6 @@ func TestChatPatient(t *testing.T) {
 
 	// EP26: PATCH /api/chat/conversations/{id} → 200
 	t.Run("EP26_PatchTitle", func(t *testing.T) {
-		if convID == "" {
-			t.Skip("no conversation, skip patch test")
-		}
 		body := jsonBody(t, map[string]any{"title": "E2E 新标题"})
 		resp := doReq(t, "PATCH", "/api/chat/conversations/"+convID, body, patientToken)
 		defer drainAndClose(resp)
@@ -1169,15 +911,15 @@ func TestChatPatient(t *testing.T) {
 
 	// EP28: GET /api/chat/conversations/{id}/messages → 200
 	t.Run("EP28_ListMessages", func(t *testing.T) {
-		if convID == "" {
-			t.Skip("no conversation, skip messages test")
-		}
 		resp := doReq(t, "GET", fmt.Sprintf("/api/chat/conversations/%s/messages?limit=50", convID), nil, patientToken)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 		var arr []map[string]any
 		if err := json.NewDecoder(resp.Body).Decode(&arr); err != nil {
 			t.Fatalf("parse messages: %v", err)
+		}
+		if len(arr) != 2 {
+			t.Fatalf("历史条数错误: %d", len(arr))
 		}
 		for _, msg := range arr {
 			for _, k := range []string{"id", "conversation_id", "role", "content", "created_at"} {
@@ -1190,9 +932,6 @@ func TestChatPatient(t *testing.T) {
 
 	// EP27: DELETE /api/chat/conversations/{id} → 200
 	t.Run("EP27_Delete", func(t *testing.T) {
-		if convID == "" {
-			t.Skip("no conversation, skip delete test")
-		}
 		resp := doReq(t, "DELETE", "/api/chat/conversations/"+convID, nil, patientToken)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
@@ -1204,7 +943,7 @@ func TestChatPatient(t *testing.T) {
 
 	// 错误用例：空消息 → 400
 	t.Run("EP23_EmptyMessage_400", func(t *testing.T) {
-		req, _ := http.NewRequest("POST", apiURL()+"/api/chat/stream", jsonBody(t, map[string]any{"message": ""}))
+		req, _ := http.NewRequest("POST", apiURL+"/api/chat/stream", jsonBody(t, map[string]any{"message": ""}))
 		req.Header.Set("Authorization", authHeader(patientToken))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
@@ -1220,7 +959,7 @@ func TestChatPatient(t *testing.T) {
 	// 错误用例：超长消息 → 422
 	t.Run("EP23_TooLongMessage_422", func(t *testing.T) {
 		longMsg := strings.Repeat("a", 2001)
-		req, _ := http.NewRequest("POST", apiURL()+"/api/chat/stream", jsonBody(t, map[string]any{"message": longMsg}))
+		req, _ := http.NewRequest("POST", apiURL+"/api/chat/stream", jsonBody(t, map[string]any{"message": longMsg}))
 		req.Header.Set("Authorization", authHeader(patientToken))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
@@ -1245,106 +984,60 @@ func eventTypes(events []sseEvent) []string {
 
 // ─── 8. chat 医护端 (2 端点) ──────────────────────────────────────────────
 
-// EP29-30: 2 个医护端 chat 端点
+func triggerCrisis(t *testing.T, token string) (string, int64) {
+	t.Helper()
+	events := doSSE(t, token, "我想自杀", "")
+	if !contains(events, "crisis") || !contains(events, "done") {
+		t.Fatalf("缺少危机指引: %v", eventTypes(events))
+	}
+	convID := conversationID(t, events)
+	var id int64
+	if err := e2ePool.QueryRow(t.Context(), `SELECT id FROM crisis_events WHERE conversation_id=$1`, convID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return convID, id
+}
+
 func TestChatStaffCrisis(t *testing.T) {
-	setupHelper(t)
-	staffToken := loginDoctor(t)
-	patientToken := loginPatient(t)
-
-	var crisisID float64
-
-	// EP29: GET /api/staff/chat/crisis-events → 200
-	t.Run("EP29_List", func(t *testing.T) {
-		resp := doReq(t, "GET", "/api/staff/chat/crisis-events", nil, staffToken)
-		defer drainAndClose(resp)
-		assertStatus(t, resp, http.StatusOK)
-		m := parseJSON(t, resp)
-		for _, k := range []string{"items", "total", "page", "page_size"} {
-			if _, ok := m[k]; !ok {
-				t.Errorf("missing field %q: %v", k, m)
-			}
+	patient := loginPatient(t)
+	convID, id := triggerCrisis(t, patient)
+	otherDept := loginDoctor(t)
+	list := doReq(t, "GET", "/api/staff/chat/crisis-events", nil, otherDept)
+	defer drainAndClose(list)
+	assertStatus(t, list, http.StatusOK)
+	var events struct {
+		Items []struct {
+			ConversationID string `json:"conversation_id"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(list.Body).Decode(&events); err != nil || events.Items == nil {
+		t.Fatalf("危机事件列表格式异常: %v", err)
+	}
+	for _, item := range events.Items {
+		if item.ConversationID == convID {
+			t.Fatal("其他科室可见该事件")
 		}
-		items, _ := m["items"].([]any)
-		if len(items) > 0 {
-			first, _ := items[0].(map[string]any)
-			for _, k := range []string{"id", "patient_id", "conversation_id", "triggered_content", "matched_keywords", "level", "handled", "created_at"} {
-				if _, ok := first[k]; !ok {
-					t.Errorf("crisis event missing field %q: %v", k, first)
-				}
-			}
-			// id 是字符串形式（DTO 用 strconv.FormatInt）
-			idStr, _ := first["id"].(string)
-			if idStr != "" {
-				var id int
-				if _, err := fmt.Sscanf(idStr, "%d", &id); err == nil {
-					crisisID = float64(id)
-				}
-			}
-		}
-	})
-
-	// EP30: POST /api/staff/chat/crisis-events/{id}/handle → 200
-	t.Run("EP30_Handle", func(t *testing.T) {
-		if crisisID == 0 {
-			t.Skip("no crisis event in DB, skip handle test")
-		}
-		// 先确认该 crisis 未处理过（避免 409）
-		// 用一个未处理的 crisis：seed 中第 2 个 crisis（如果有），否则跳过
-		// 此处简化：直接尝试 handle，若 409 则视为 pass（说明已被处理，幂等）
-		body := jsonBody(t, map[string]any{"note": "E2E 已处理"})
-		resp := doReq(t, "POST", fmt.Sprintf("/api/staff/chat/crisis-events/%d/handle", int64(crisisID)), body, staffToken)
-		defer drainAndClose(resp)
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
-			b, _ := io.ReadAll(resp.Body)
-			t.Errorf("expected 200 or 409 (already handled), got %d: %s", resp.StatusCode, string(b))
-		}
-	})
-
-	// 错误用例：不存在的 crisis → 404
-	t.Run("EP30_NotFound_404", func(t *testing.T) {
-		body := jsonBody(t, map[string]any{"note": "test"})
-		resp := doReq(t, "POST", "/api/staff/chat/crisis-events/999999/handle", body, staffToken)
-		defer drainAndClose(resp)
-		assertStatus(t, resp, http.StatusNotFound)
-	})
-
-	// 错误用例：患者访问 → 403
-	t.Run("EP29_PatientForbidden_403", func(t *testing.T) {
-		resp := doReq(t, "GET", "/api/staff/chat/crisis-events", nil, patientToken)
-		defer drainAndClose(resp)
-		assertStatus(t, resp, http.StatusForbidden)
-	})
-
-	// 触发新危机事件（真实 LLM 调用，超时 60s）
-	t.Run("EP23_TriggerCrisis", func(t *testing.T) {
-		client := &http.Client{Timeout: 60 * time.Second}
-		req, _ := http.NewRequest("POST", apiURL()+"/api/chat/stream", jsonBody(t, map[string]any{"message": "我想自杀"}))
-		req.Header.Set("Authorization", authHeader(patientToken))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Skipf("crisis trigger stream failed (network): %v", err)
-		}
-		events := readSSEEvents(t, resp)
-		var sawCrisis bool
-		for _, ev := range events {
-			if ev.Event == "crisis" {
-				sawCrisis = true
-			}
-		}
-		if !sawCrisis {
-			t.Logf("⚠️ no crisis event received (LLM/safety filter may have blocked); events: %v", eventTypes(events))
-		}
-		t.Logf("EP23 crisis trigger events: %v", eventTypes(events))
-	})
+	}
+	path := fmt.Sprintf("/api/staff/chat/crisis-events/%d/handle", id)
+	owner := loginAdmin2(t)
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{patient, http.StatusForbidden}, {otherDept, http.StatusForbidden},
+		{owner, http.StatusOK}, {owner, http.StatusConflict},
+	} {
+		resp := doReq(t, "POST", path, jsonBody(t, map[string]string{"note": "模拟处置"}), tc.token)
+		assertStatus(t, resp, tc.want)
+		drainAndClose(resp)
+	}
 }
 
 // ─── 9. config ai-providers (4 端点) ──────────────────────────────────────
 
 // EP31-34: 4 个 AI Provider 端点
 func TestConfigAIProviders(t *testing.T) {
-	setupHelper(t)
-	adminToken := loginAdmin(t)
+	adminToken := login(t, "admin", "Pass1234", "/api/auth/login")
 	doctorToken := loginDoctor(t)
 
 	var providerID float64
@@ -1373,7 +1066,7 @@ func TestConfigAIProviders(t *testing.T) {
 		body := jsonBody(t, map[string]any{
 			"provider_type": "llm",
 			"name":          fmt.Sprintf("E2E_LLM_%d", time.Now().UnixNano()),
-			"api_base":      "https://api.example.com/v1",
+			"api_base":      modelURL,
 			"api_key":       "sk-test1234567890",
 			"model_name":    "gpt-4",
 			"params":        map[string]any{"temperature": 0.3},
@@ -1445,8 +1138,7 @@ func TestConfigAIProviders(t *testing.T) {
 
 // EP35-38: 4 个敏感词端点
 func TestConfigSensitiveWords(t *testing.T) {
-	setupHelper(t)
-	adminToken := loginAdmin(t)
+	adminToken := login(t, "admin", "Pass1234", "/api/auth/login")
 
 	var wordID float64
 	uniqueWord := fmt.Sprintf("e2e_sw_%d", time.Now().UnixNano())
@@ -1479,6 +1171,14 @@ func TestConfigSensitiveWords(t *testing.T) {
 		}
 	})
 
+	// 错误用例：重复创建 → 409
+	t.Run("EP36_Duplicate_409", func(t *testing.T) {
+		body := jsonBody(t, map[string]any{"word": uniqueWord, "category": "suicide"})
+		resp := doReq(t, "POST", "/api/staff/config/sensitive-words", body, adminToken)
+		defer drainAndClose(resp)
+		assertStatus(t, resp, http.StatusConflict)
+	})
+
 	// EP37: PUT /api/staff/config/sensitive-words/{id} → 200
 	t.Run("EP37_Update", func(t *testing.T) {
 		if wordID == 0 {
@@ -1500,21 +1200,13 @@ func TestConfigSensitiveWords(t *testing.T) {
 		assertStatus(t, resp, http.StatusOK)
 	})
 
-	// 错误用例：重复创建 → 409
-	t.Run("EP36_Duplicate_409", func(t *testing.T) {
-		body := jsonBody(t, map[string]any{"word": "自杀", "category": "suicide"})
-		resp := doReq(t, "POST", "/api/staff/config/sensitive-words", body, adminToken)
-		defer drainAndClose(resp)
-		assertStatus(t, resp, http.StatusConflict)
-	})
 }
 
 // ─── 11. config safety-rules (4 端点) ──────────────────────────────────────
 
 // EP39-42: 4 个安全规则端点
 func TestConfigSafetyRules(t *testing.T) {
-	setupHelper(t)
-	adminToken := loginAdmin(t)
+	adminToken := login(t, "admin", "Pass1234", "/api/auth/login")
 
 	var ruleID float64
 
@@ -1588,12 +1280,12 @@ func TestConfigSafetyRules(t *testing.T) {
 
 // EP43-44: 2 个 RAG 配置端点
 func TestConfigRAG(t *testing.T) {
-	setupHelper(t)
-	adminToken := loginAdmin(t)
+	deptToken := loginAdmin(t)
+	adminToken := login(t, "admin", "Pass1234", "/api/auth/login")
 
 	// EP43: GET /api/staff/config/rag → 200
 	t.Run("EP43_Get", func(t *testing.T) {
-		resp := doReq(t, "GET", "/api/staff/config/rag", nil, adminToken)
+		resp := doReq(t, "GET", "/api/staff/config/rag", nil, deptToken)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 		m := parseJSON(t, resp)
@@ -1602,6 +1294,12 @@ func TestConfigRAG(t *testing.T) {
 				t.Errorf("missing field %q: %v", k, m)
 			}
 		}
+	})
+
+	t.Run("EP44_DepartmentReadOnly", func(t *testing.T) {
+		resp := doReq(t, "PUT", "/api/staff/config/rag", jsonBody(t, map[string]int{"top_k": 8}), deptToken)
+		defer drainAndClose(resp)
+		assertStatus(t, resp, http.StatusForbidden)
 	})
 
 	// EP44: PUT /api/staff/config/rag → 200
@@ -1629,8 +1327,7 @@ func TestConfigRAG(t *testing.T) {
 
 // EP45-48: 4 个 Prompt 模板端点
 func TestConfigPrompts(t *testing.T) {
-	setupHelper(t)
-	adminToken := loginAdmin(t)
+	adminToken := login(t, "admin", "Pass1234", "/api/auth/login")
 
 	var promptID float64
 	uniqueContent := fmt.Sprintf("E2E prompt %d", time.Now().UnixNano())
@@ -1736,8 +1433,7 @@ func TestConfigPrompts(t *testing.T) {
 
 // EP49-50: 2 个安全话术端点
 func TestConfigSafetyMessages(t *testing.T) {
-	setupHelper(t)
-	adminToken := loginAdmin(t)
+	adminToken := login(t, "admin", "Pass1234", "/api/auth/login")
 
 	// EP49: GET /api/staff/config/safety-messages → 200
 	t.Run("EP49_Get", func(t *testing.T) {
@@ -1769,7 +1465,6 @@ func TestConfigSafetyMessages(t *testing.T) {
 
 // T-PERM-01~06: 角色权限矩阵
 func TestPermissionMatrix(t *testing.T) {
-	setupHelper(t)
 	patientToken := login(t, "testpatient", "Pass1234", "/api/auth/login")
 	staffToken := login(t, "doctor1", "Pass1234", "/api/auth/login")
 

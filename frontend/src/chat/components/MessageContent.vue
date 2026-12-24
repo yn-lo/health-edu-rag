@@ -2,15 +2,10 @@
 import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { sanitizeHtml } from '@/shared/utils/sanitize-html'
-import { citedRefs } from '@/shared/utils/citations'
+import { citedRefs, type CitationProps } from '@/shared/utils/citations'
 import type { Reference } from '@/shared/types/chat'
 
-const props = withDefaults(defineProps<{
-  content: string
-  references?: Reference[]
-}>(), {
-  references: () => [],
-})
+const { content, references = [] } = defineProps<CitationProps>()
 
 const emit = defineEmits<{ cite: [articleId: string] }>()
 
@@ -47,7 +42,7 @@ function render(text: string, refs: Reference[]): string {
   })
 }
 
-const html = computed(() => render(props.content, props.references))
+const html = computed(() => render(content, references))
 
 function onClick(e: MouseEvent) {
   const chip = (e.target as HTMLElement | null)?.closest('[data-cite-article]') as HTMLElement | null

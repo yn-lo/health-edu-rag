@@ -196,6 +196,9 @@ describe('useSSEChat', () => {
     frame('answer_replaced', { mode: 'append', text: '片段' }) + result + done,
     answer + frame('result', { ...turn, references: [] }) + done,
     answer + frame('result', { ...turn, references: [{ ...reference, article_version: 0 }] }) + done,
+    answer + frame('result', { ...turn, references: [{ ...reference, article_title: '  ' }] }) + done,
+    frame('answer_replaced', { mode: 'replace', text: '周一开放。[资料1][资料2]' }) +
+      frame('result', { ...turn, references: [reference, { ...reference, article_version: 3 }] }) + done,
     answer + frame('result', { ...turn, result_code: 'PARTIAL' }) + done,
     frame('answer_replaced', { mode: 'replace', text: '周一开放。[资料2]' }) + result + done,
   ])('断流或无效结果不发布正文 #%#', async (data) => {

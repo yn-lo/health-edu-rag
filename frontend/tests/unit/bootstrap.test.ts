@@ -8,6 +8,10 @@ import { createApp } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { bootstrapApp } from '@/shared/bootstrap'
 
+vi.mock('@/shared/api/config', () => ({
+  getPublicBrandConfig: vi.fn().mockResolvedValue({ site_title: '模拟站点' }),
+}))
+
 vi.mock('@/shared/utils/route-guard', () => ({
   setupAuthGuards: vi.fn(),
 }))
@@ -28,10 +32,11 @@ describe('bootstrapApp', () => {
     vi.clearAllMocks()
   })
 
-  it('设置全局 errorHandler', () => {
+  it('设置全局 errorHandler 并加载站点标题', async () => {
     const app = createApp({ template: '<div />' })
     bootstrapApp(app, makeRouter())
     expect(app.config.errorHandler).toBeTypeOf('function')
+    await vi.waitFor(() => expect(document.title).toBe('模拟站点'))
   })
 
   it('调用 setupAuthGuards 并透传 loginRouteName（chat 端）', () => {

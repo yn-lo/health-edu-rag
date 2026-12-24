@@ -1,19 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { citedRefs } from '@/shared/utils/citations'
+import { citedRefs, type CitationProps } from '@/shared/utils/citations'
 import type { Reference } from '@/shared/types/chat'
 
-const props = withDefaults(defineProps<{
-  content: string
-  references?: Reference[]
-}>(), {
-  references: () => [],
-})
+const { content, references = [] } = defineProps<CitationProps>()
 
 const emit = defineEmits<{ open: [source: Reference] }>()
 
 /** 仅展示正文实际引用的文章；未引用的候选不展示 */
-const items = computed(() => citedRefs(props.content, props.references))
+const items = computed(() => citedRefs(content, references))
 </script>
 
 <template>

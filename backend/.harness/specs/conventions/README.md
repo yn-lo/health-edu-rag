@@ -40,7 +40,7 @@ owner: backend-team
 | BE-DB-IDEMPOTENT | 库结构与种子非单一真源、DDL 不可安全重放 | 合并 | P0-8 `internal/di/{schema,seed}.sql` 存在性 + 幂等关键字 | 缺失或非幂等即阻断 |
 | BE-VULN | 已知依赖漏洞 | 合并 | P1-1 `govulncheck ./...` | 命中即阻断；无修复版本时登记带期限的例外（写明风险、期限与处置人） |
 | BE-FMT | 未格式化代码入库 | 合并 | P1 `gofmt -l`、P0 golangci-lint 的 goimports | 格式错误或工具执行失败即阻断 |
-| BE-INTEGRATION | 结构漂移、事务、失效资料、历史版本错误 | 合并 | `integration` 使用 `SCHEMA_TEST_DSN` 和独立测试库 | 缺少测试库或用例跳过时严格模式阻断 |
+| BE-INTEGRATION | 结构漂移、事务、失效资料、历史版本错误 | 合并 | `integration` 使用 `SCHEMA_TEST_DSN`、随机空库、独立 redis-server 和本机模拟模型检查问答 HTTP 链路 | 缺少测试库或用例跳过时严格模式阻断 |
 | BE-EVAL | 高风险漏判、证据审核错误、误拦超标 | 发布 | `make verify-clinical` | 模型降级、缺配置或不达标均阻断 |
 | BE-COV-FLOOR | 未验证区域扩大 | 合并 | P0 同次收集 service 层覆盖率 | 低于 60% 告警 |
 | BE-HYGIENE | TODO 进生产、外网 CDN、敏感文件或大文件入库 | 合并 | P2-2..P2-6 | CDN 与敏感文件阻断；TODO、大文件、过期设计文档告警 |

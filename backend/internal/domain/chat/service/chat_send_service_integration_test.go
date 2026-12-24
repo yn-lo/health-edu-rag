@@ -57,14 +57,21 @@ func (m *mockDeptResolver) ResolveDefault(_ context.Context) (rag.Department, er
 // --- mockKnowledgeSearcher ---
 
 type mockKnowledgeSearcher struct {
-	current   map[string]int
-	chunks    []rag.Chunk
-	err       error
-	lastQuery string
-	onSearch  func() // 检索被调用时的钩子（用于断言调用时序）
+	current     map[string]int
+	versionErr  error
+	versionDept int64
+	versionIDs  []string
+	chunks      []rag.Chunk
+	err         error
+	lastQuery   string
+	onSearch    func() // 检索被调用时的钩子（用于断言调用时序）
 }
 
-func (m *mockKnowledgeSearcher) CurrentVersions(_ context.Context, ids []string, _ int64) (map[string]int, error) {
+func (m *mockKnowledgeSearcher) CurrentVersions(_ context.Context, ids []string, dept int64) (map[string]int, error) {
+	m.versionDept, m.versionIDs = dept, ids
+	if m.versionErr != nil {
+		return nil, m.versionErr
+	}
 	if m.current != nil {
 		return m.current, nil
 	}
@@ -128,14 +135,17 @@ func (m *mockAssessor) AssessAndRewrite(
 
 // mockOutputReviewer 固定返回预设的生成后语义审核结果（零值拒答）。
 type mockOutputReviewer struct {
-	review rag.OutputReview
-	err    error
-	called bool
+	review           rag.OutputReview
+	question, answer string
+	evidence         []string
+	err              error
+	called           bool
 }
 
 func (m *mockOutputReviewer) ReviewAnswer(
-	_ context.Context, _, _ string, _ []string,
+	_ context.Context, question, answer string, evidence []string,
 ) (rag.OutputReview, error) {
+	m.question, m.answer, m.evidence = question, answer, evidence
 	m.called = true
 	if m.err != nil {
 		return rag.OutputReview{}, m.err

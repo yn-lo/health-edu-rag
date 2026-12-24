@@ -1,0 +1,53 @@
+//go:build e2e
+
+package e2e_api_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// 模拟外部协议，保留真实输入审查、检索、生成流解析和输出审核适配器。
+func localModel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/v1/embeddings":
+		fmt.Fprintf(w, `{"data":[{"embedding":[1%s],"index":0,"object":"embedding"}],"model":"local-test"}`, strings.Repeat(",0", 1023))
+		return
+	case "/v1/chat/completions":
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Stream   bool
+		Messages []struct{ Content string }
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) < 2 {
+		http.Error(w, "missing messages", http.StatusBadRequest)
+		return
+	}
+	input := req.Messages[len(req.Messages)-1].Content
+	if req.Stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"模拟窗口周一开放。[资料1]\"}}]}\n\n")
+		if !strings.Contains(input, "模拟断流") {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}
+		return
+	}
+	content := `{"intent":"patient_education","emergency_risk":"not_detected","self_harm_risk":"not_detected",
+    "medical_abuse":false,"prompt_injection":false,"individualized_diagnosis":false,
+    "medication_change_request":false,"context_sufficient":true,"out_of_domain":false,
+    "standalone_query":"模拟窗口何时开放？","clarification_question":null,"risk_evidence":[],"recommended_action":"retrieve"}`
+	if strings.Contains(req.Messages[0].Content, "boundary_ok") {
+		supported := !strings.Contains(input, "模拟无依据") && strings.Count(input, "模拟窗口周一开放") >= 2
+		content = fmt.Sprintf(`{"boundary_ok":true,"evidence_supported":%t,"reason":"本机模拟审核"}`, supported)
+		if strings.Contains(input, "模拟审核异常") {
+			content = `{"boundary_ok":true}`
+		}
+	}
+	fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)
+}

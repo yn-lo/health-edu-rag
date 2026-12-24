@@ -60,12 +60,6 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d health_ci"
           --health-interval 5s --health-timeout 5s --health-retries 12
-      redis:
-        image: redis:7-alpine
-        ports: ['6379:6379']
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       SCHEMA_TEST_DSN: postgres://postgres:ci@127.0.0.1:5432/health_ci?sslmode=disable
     steps:
@@ -82,25 +76,33 @@ jobs:
       - run: npm ci --prefix frontend
       - run: ./node_modules/.bin/playwright install --with-deps chromium
         working-directory: frontend
+      - name: Prepare local Redis for API tests and the browser backend
+        run: |
+          if ! command -v redis-server; then
+            sudo apt-get update
+            sudo apt-get install -y redis-server
+          fi
+          redis-server --bind 127.0.0.1 --port 16379 --save '' --appendonly no --daemonize yes
       - name: Verify schema replay and start isolated services without model credentials
         run: |
           psql "$SCHEMA_TEST_DSN" -X -v ON_ERROR_STOP=1 -q -f backend/internal/di/schema.sql
           (cd backend && go build -o "$RUNNER_TEMP/server" ./cmd/server)
           cat > "$RUNNER_TEMP/config.yaml" <<EOF
           env: development
+          rate_limit: {auth_login: 60}
           postgres:
             dsn: "$SCHEMA_TEST_DSN"
           redis:
-            addr: "127.0.0.1:6379"
+            addr: "127.0.0.1:16379"
           jwt:
             secret: "$(openssl rand -hex 32)"
           security:
             encryption_key: "$(openssl rand -hex 16)"
           EOF
           (cd "$RUNNER_TEMP" && exec ./server) > "$RUNNER_TEMP/server.log" 2>&1 &
-          (cd frontend && exec npm run dev -- --strictPort) > "$RUNNER_TEMP/vite.log" 2>&1 &
+          (cd frontend && exec npm run dev -- --host 127.0.0.1 --strictPort) > "$RUNNER_TEMP/vite.log" 2>&1 &
           curl -fsS --retry 12 --retry-delay 2 --retry-connrefused http://localhost:5230/healthz
-          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused -H "Accept: text/html" http://localhost:5173/chat >/dev/null
+          curl -fsS --retry 12 --retry-delay 2 --retry-connrefused -H "Accept: text/html" http://127.0.0.1:5173/chat >/dev/null
       - run: make verify-integration
       - if: failure()
         run: tail -n 60 "$RUNNER_TEMP/server.log" "$RUNNER_TEMP/vite.log"

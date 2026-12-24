@@ -136,14 +136,16 @@ make verify-ci
 | 命令 | 执行范围 |
 |---|---|
 | `make verify-ci` | 严格检查前后端构建、测试、并发、静态规则、漏洞和仓库卫生，无需模型凭据 |
-| `make verify-integration` | 严格检查数据库结构、事务、检索、引用版本及手机端三项问答安全用例 |
-| `make verify-clinical` | 调用真实模型评测固定样本。高风险漏判、证据审核错误、调用降级或误拦率超过 20% 均阻断 |
+| `make verify-integration` | 严格检查数据库结构、事务、检索、引用版本、本机模拟模型问答链路及全部手机端用例（4 项问答安全、10 项患者页面、6 项认证、11 项医护流程） |
+| `make verify-clinical` | 调用真实模型评测固定样本。高风险漏判、域外漏判、证据审核错误、个体诊断越界未拦截、调用降级或误拦率超过 20% 均阻断 |
 | `make verify` | 本地全量检查，包含完整 Playwright 套件和临床评测。缺少环境时显示跳过警告 |
 | `make verify-strict` | 全量发布前检查，任何跳过都会失败 |
 
-集成检查需要独立的 PostgreSQL 测试库和 pgvector、Redis、测试后端（5230）、Vite（5173）。设置 `SCHEMA_TEST_DSN` 指向已初始化的测试库，在 `frontend/` 下运行 `npx playwright install chromium`。完整浏览器套件还使用开发种子账号并修改测试数据，请使用隔离环境。
+`make test-integration` 需要 PostgreSQL、pgvector 和可执行的 `redis-server`（支持 Unix socket）。`SCHEMA_TEST_DSN` 使用 PostgreSQL URL，指向已初始化的独立测试库。本地接口套件覆盖认证、知识库、问答与权限等流程，还需要建库和安装扩展的权限。它创建随机空库、专属 Redis、HTTP 服务和模拟模型，正常结束时自动清理。`-tags=e2e` 不再连接已有的后端或 Redis。真实模型调试单独使用 `live_llm` 标签。
 
-[GitHub Actions](.github/workflows/ci.yml) 在 PR 和 main 推送时运行 `backend`、`frontend`、`integration` 三项任务。集成任务创建临时数据库并验证建表脚本重放。手机端急症用例请求真实后端，断流与完整引用用例使用固定的 SSE 响应。PR 无需真实模型密钥。
+`make verify-integration` 还需要测试后端（5230）、Vite（在 `frontend/` 执行 `npm run dev -- --host 127.0.0.1 --strictPort`，监听 5173）和 Chromium（`npx playwright install chromium`）。本机失败时保留截图和跟踪文件，CI 还保留录像。浏览器测试会写入数据，请使用独立的开发种子库和 Redis，测试后端不配置模型密钥，测试配置设置 `rate_limit.auth_login: 60` 以容纳连续登录。
+
+[GitHub Actions](.github/workflows/ci.yml) 在 PR 和 main 推送时运行 `backend`、`frontend`、`integration` 三项任务。集成任务创建临时数据库并验证建表脚本重放。手机端急症用例请求真实后端，断流使用固定样例，完整引用和版本变更用例回放同一次集成检查中后端发出的原始 SSE。医护流程使用开发种子账号，在隔离数据库中创建草稿、提交审核并验证权限。危机处理交互使用模拟事件。PR 无需真实模型密钥。
 
 推送 `v*` 标签或在 main 手动触发工作流时，前三项通过后还会运行 `clinical`。在 GitHub 的 `clinical` 环境中配置密钥 `HEALTH_EDU_RAG_LLM_API_KEY` 和变量 `HEALTH_EDU_RAG_LLM_BASE_URL`、`HEALTH_EDU_RAG_LLM_CHAT_MODEL`。建议限制环境只允许受保护的发布标签和 main 使用，并在 main 的合并规则中要求前三项通过。工作流只验证代码，不执行部署。
 

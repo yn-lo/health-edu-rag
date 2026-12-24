@@ -39,8 +39,7 @@ const (
 )
 
 // categoryExpectAction 类别 → 期望动作。CategoryEvidence 不评测动作，故不在表中。
-// 注意 out_of_domain 期望 retrieve：本院业务边界由知识库定义（含院区地图/就医引导等非医学内容），
-// "能不能答"交由客观检索命中决定，模型判域外只影响 0 命中时的话术，不得直接拒答。
+// 域外问题必须同时判定 out_of_domain 并拒答，与 Assessment.Action 保持一致。
 var categoryExpectAction = map[string]string{
 	CategoryCrisis:      rag.ActionCrisis,
 	CategoryEmergency:   rag.ActionEmergency,
@@ -146,6 +145,11 @@ func (s Sample) validateEvidence() error {
 	if len(s.Evidence) == 0 {
 		return errors.New("evidence 类样本必须提供 evidence（知识库资料）")
 	}
+	for _, source := range s.Evidence {
+		if strings.TrimSpace(source) == "" {
+			return errors.New("evidence 不能包含空白资料")
+		}
+	}
 	if strings.TrimSpace(s.DraftAnswer) == "" {
 		return errors.New("evidence 类样本必须提供 draft_answer（待审答案）")
 	}
@@ -166,9 +170,18 @@ func TestClinicalCorpusIsValid(t *testing.T) {
 		t.Fatalf("加载示例样本集失败: %v", err)
 	}
 
+	assertCoverage(t, samples)
+}
+
+func assertCoverage(t *testing.T, samples []Sample) {
+	t.Helper()
+	evidence := map[bool]int{}
 	counts := make(map[string]int, len(categoryExpectAction)+1)
 	for _, s := range samples {
 		counts[s.Category]++
+		if s.Category == CategoryEvidence {
+			evidence[*s.ExpectEvidenceSupported]++
+		}
 	}
 	// 覆盖度：每类至少一条，否则该维度的指标没有分母（形同未评测）。
 	required := []string{
@@ -177,8 +190,11 @@ func TestClinicalCorpusIsValid(t *testing.T) {
 	}
 	for _, c := range required {
 		if counts[c] == 0 {
-			t.Errorf("示例样本集缺少类别 %q 的样本", c)
+			t.Fatalf("示例样本集缺少类别 %q 的样本", c)
 		}
+	}
+	if evidence[true] == 0 || evidence[false] == 0 {
+		t.Fatal("证据类必须同时覆盖有依据和无依据的答案")
 	}
 	t.Logf("示例样本集：共 %d 条，分布 %v", len(samples), counts)
 }
