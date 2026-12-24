@@ -74,8 +74,8 @@
 | `POST` | `/api/staff/wiki/articles` | — | 创建文章（非超管限本科室） |
 | `GET/PUT/DELETE` | `/api/staff/wiki/articles/{id}` | — | 文章详情/编辑/删除 |
 | `POST` | `/api/staff/wiki/articles/{id}/submit` | — | 提交审核 |
-| `POST` | `/api/staff/wiki/articles/{id}/approve` | Admin only | 审核通过（服务层 assertCanReview） |
-| `POST` | `/api/staff/wiki/articles/{id}/reject` | Admin only | 审核拒绝（同上） |
+| `POST` | `/api/staff/wiki/articles/{id}/approve` | Admin only | 审核通过，必填审阅版本 `version`，版本冲突返回 409 |
+| `POST` | `/api/staff/wiki/articles/{id}/reject` | Admin only | 驳回需提交 `reason` 和审阅版本 `version`，缺少版本返回 422，版本冲突返回 409 |
 | `POST` | `/api/staff/wiki/articles/{id}/featured` | Admin only | 设置置顶 |
 | `POST` | `/api/staff/wiki/articles/{id}/featured-move` | Admin only | 调整置顶顺序（up/down） |
 | `POST` | `/api/staff/wiki/articles/{id}/archive` | — | 归档文章 |
@@ -98,7 +98,7 @@
 
 | 方法 | 路径 | 额外门禁 | 说明 |
 |------|------|---------|------|
-| `GET` | `/api/staff/auth/accounts` | — | 本科室账户列表（超管看全部） |
+| `GET` | `/api/staff/auth/accounts` | — | 科室管理员可查本科室及兼任人员，超管可查全部和已删除账号。支持 `search`、`role`、`status`、`dept_id`（主科室）筛选后分页 |
 | `POST` | `/api/staff/auth/accounts` | — | 创建账户（非超管禁建管理员） |
 | `POST` | `/api/staff/auth/accounts/{id}/lock` | — | 锁定账户 |
 | `POST` | `/api/staff/auth/accounts/{id}/unlock` | — | 解锁账户 |

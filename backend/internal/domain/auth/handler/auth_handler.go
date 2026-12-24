@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"health-edu-rag/internal/domain/auth/entity"
 	"health-edu-rag/internal/domain/auth/service"
 	"health-edu-rag/internal/shared/contextkeys"
 	apperrors "health-edu-rag/internal/shared/errors"
@@ -313,7 +315,7 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 
 // ListAccounts GET /api/staff/auth/accounts — 管理员分页查询账户列表（JWT + RequireAdmin）。
 // 数据隔离：非超管仅查看本科室账户。
-// 查询参数：page、page_size（pagination 统一解析，page_size 上限 100）、include_deleted（仅超管生效，为 true 时包含已删除用户）。
+// 查询参数：page、page_size、search（用户名）、role、status、dept_id（主科室）、include_deleted（仅超管）。
 func (h *AuthHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	params, err := pagination.Parse(r)
 	if err != nil {
@@ -325,10 +327,20 @@ func (h *AuthHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, r, apperrors.Unauthorized("UNAUTHORIZED", "missing user identity"))
 		return
 	}
-	includeDeleted := r.URL.Query().Get("include_deleted") == "true"
+	q := r.URL.Query()
+	filter := entity.AccountFilter{
+		Search: strings.TrimSpace(q.Get("search")), Role: q.Get("role"), Status: q.Get("status"),
+		IncludeDeleted: q.Get("include_deleted") == "true",
+	}
+	if q.Has("dept_id") {
+		filter.PrimaryDeptID, err = strconv.ParseInt(q.Get("dept_id"), 10, 64)
+		if err != nil || filter.PrimaryDeptID <= 0 {
+			response.WriteError(w, r, apperrors.BadRequest("AUTH_DEPT_INVALID", "dept_id 必须是正整数"))
+			return
+		}
+	}
 	accounts, total, err := h.svc.ListAccounts(
-		r.Context(), actorRole, actorDeptID,
-		int64(params.Page), int64(params.PageSize), includeDeleted,
+		r.Context(), actorRole, actorDeptID, params.PageSize, params.Offset(), filter,
 	)
 	if err != nil {
 		response.WriteError(w, r, err)

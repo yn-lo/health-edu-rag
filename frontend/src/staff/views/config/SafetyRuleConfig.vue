@@ -22,6 +22,8 @@ const filterCategory = ref('all')
 
 const { items: rules, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<SafetyRule>({
  pageSize: 50,
+ search,
+ match: (r, q) => r.name.toLowerCase().includes(q) || r.pattern.toLowerCase().includes(q),
  fetcher: (params) => configApi.listSafetyRules({
   ...params,
   ...(filterCategory.value !== 'all' ? { category: filterCategory.value as SafetyRuleCategory } : {}),
@@ -57,16 +59,6 @@ const heroStats = computed(() => [
  { value: rules.value.filter(r => !r.is_active).length, label: '停用' },
 ])
 
-const filtered = computed(() => {
- let list = rules.value
- if (search.value.trim()) {
-  const q = search.value.trim().toLowerCase()
-  list = list.filter(
-   (r) => r.name.toLowerCase().includes(q) || r.pattern.toLowerCase().includes(q),
-  )
- }
- return list
-})
 
 // form 类型取 Required：defaultForm/toForm 始终填充全部字段，用请求类型（字段可选）会让表单字段类型带 undefined
 const { showEditor, editing, form, openCreate, openEdit, submit, remove } = useCrudEditor<SafetyRule, Required<SafetyRuleCreateRequest>>({
@@ -104,12 +96,12 @@ onMounted(load)
   title="安全规则"
   :stats="heroStats"
   v-model:search="search"
-  search-placeholder="搜索本页名称或正则"
-  :list-count="filtered.length"
+  search-placeholder="搜索名称或正则"
+  :list-count="rules.length"
   :loading="loading"
   :failed="failed"
   @retry="load"
-  empty-title="本页暂无匹配项"
+  empty-title="暂无匹配项"
   :empty-icon="ShieldBan"
   :editor-show="showEditor"
   :editor-title="editing ? '编辑安全规则' : '新建安全规则'"
@@ -133,7 +125,7 @@ onMounted(load)
 
   <template #default>
    <article
-    v-for="r in filtered"
+    v-for="r in rules"
     :key="r.id"
     class="ds-list-item ds-list-item--divider"
    >

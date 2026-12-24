@@ -80,11 +80,11 @@ export function approveArticle(articleId: number, version: number, note?: string
   });
 }
 
-/** 驳回文章（契约 §4.9，pending → draft，reason 必填） */
-export function rejectArticle(articleId: number, reason: string) {
+/** 驳回文章（契约 §4.9，pending → draft，version 和 reason 必填） */
+export function rejectArticle(articleId: number, version: number, reason: string) {
   return apiClient<{ success: boolean }>(`/staff/wiki/articles/${articleId}/reject`, {
     method: 'POST',
-    body: { reason },
+    body: { version, reason },
   });
 }
 

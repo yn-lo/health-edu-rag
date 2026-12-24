@@ -33,3 +33,12 @@ type User struct {
 func (u *User) IsLocked() bool {
 	return !u.IsActive
 }
+
+// AccountFilter 账户列表的可选筛选条件。管理范围由服务端另行限定。
+type AccountFilter struct {
+	Search         string
+	Role           string
+	Status         string
+	PrimaryDeptID  int64
+	IncludeDeleted bool
+}

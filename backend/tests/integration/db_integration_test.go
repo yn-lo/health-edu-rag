@@ -31,6 +31,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgvector/pgvector-go"
 
+	authentity "health-edu-rag/internal/domain/auth/entity"
+	authrepo "health-edu-rag/internal/domain/auth/repository"
 	chatentity "health-edu-rag/internal/domain/chat/entity"
 	chatrepo "health-edu-rag/internal/domain/chat/repository"
 	wikientity "health-edu-rag/internal/domain/wiki/entity"
@@ -552,5 +554,73 @@ func TestCrisisOutboxAndEscalation(t *testing.T) {
 	})
 	if !errors.Is(err, errRollback) {
 		t.Fatalf("校验失败: %v", err)
+	}
+}
+
+// TestAccountSearchScope 检查先按权限、状态和字面关键词过滤，再计算总数和分页。
+func TestAccountSearchScope(t *testing.T) {
+	pool := newPool(t)
+	repo := authrepo.NewUserRepo(pool)
+	err := postgres.NewTxManager(pool).WithTx(context.Background(), func(ctx context.Context) error {
+		db := postgres.Q(ctx, pool)
+		var dept, other int64
+		for _, id := range []*int64{&dept, &other} {
+			if err := db.QueryRow(ctx, `INSERT INTO departments(name) VALUES ($1) RETURNING id`, uuid.NewString()).Scan(id); err != nil {
+				return err
+			}
+		}
+		prefix := uuid.NewString()
+		for _, user := range []struct {
+			name            string
+			primary         int64
+			active, deleted bool
+		}{
+			{"XLi", dept, true, false}, {"_Li1", dept, true, false}, {"_Li2", other, true, false},
+			{"_Li3", other, true, false}, {"_Li4", dept, false, false}, {"_Li5", dept, false, true},
+		} {
+			var id int64
+			err := db.QueryRow(ctx, `INSERT INTO users(username, role, is_active, is_deleted)
+				VALUES ($1, 'DOCTOR', $2, $3) RETURNING id`, prefix+user.name, user.active, user.deleted).Scan(&id)
+			if err != nil {
+				return err
+			}
+			if _, err := db.Exec(ctx, `INSERT INTO user_departments(user_id,department_id,is_primary)
+				VALUES ($1,$2,true)`, id, user.primary); err != nil {
+				return err
+			}
+			if user.name == "_Li2" {
+				if _, err := db.Exec(ctx, `INSERT INTO user_departments(user_id,department_id) VALUES ($1,$2)`, id, dept); err != nil {
+					return err
+				}
+			}
+		}
+		filter := authentity.AccountFilter{Role: "DOCTOR", Search: prefix + "_li", Status: "active"}
+		for _, tc := range []struct {
+			scope   *int64
+			status  string
+			primary int64
+			offset  int
+			total   int64
+			name    string
+		}{
+			{&dept, "active", 0, 1, 2, "_Li2"},
+			{&dept, "active", other, 0, 1, "_Li2"},
+			{&dept, "locked", 0, 0, 1, "_Li4"},
+			{nil, "deleted", 0, 0, 1, "_Li5"},
+			{nil, "active", other, 1, 2, "_Li3"},
+		} {
+			filter.Status, filter.PrimaryDeptID, filter.IncludeDeleted = tc.status, tc.primary, tc.scope == nil
+			users, total, err := repo.List(ctx, tc.scope, 1, tc.offset, filter)
+			if err != nil {
+				return err
+			}
+			if total != tc.total || len(users) != 1 || users[0].Username != prefix+tc.name {
+				return fmt.Errorf("account filter %s offset %d: total=%d, rows=%d", tc.status, tc.offset, total, len(users))
+			}
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) {
+		t.Fatal(err)
 	}
 }

@@ -869,28 +869,36 @@ type ApproveInput struct {
 	ExpectedVersion int
 }
 
+// reviewedArticle 确认审核人看到的仍是当前待审版本，写入时还要用相同版本做条件更新。
+func (s *ArticleService) reviewedArticle(ctx context.Context, id int64,
+	actor Actor, version int) (*entity.Article, error) {
+	if version <= 0 {
+		return nil, apperrors.Validation("WIKI_REVIEW_VERSION_REQUIRED", "缺少审阅版本号，请刷新后重新审阅")
+	}
+	article, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, translateArticleErr(err)
+	}
+	if err := assertCanReview(article, actor); err != nil {
+		return nil, err
+	}
+	if article.Status != constants.ArticleStatusPending {
+		return nil, apperrors.Conflict("WIKI_INVALID_STATUS", "文章已不在待审核列表，请刷新")
+	}
+	if article.Version != version {
+		return nil, apperrors.Conflict("WIKI_REVIEW_VERSION_CONFLICT", "文章内容已被修改，请刷新后重新审阅")
+	}
+	return article, nil
+}
+
 // Approve 审核通过（pending → published，契约 §4.8）。
 // 管理员可自审（含自己的文章）；非本科室不可审核（超管除外）。
 // 事务内写 outbox 记录 + 事务外直接入队向量化任务（快速路径），保证最终一致性。
 // 审批绑定审阅版本：ExpectedVersion 与当前 version 不一致返回 409，要求重新审阅（P1）。
 func (s *ArticleService) Approve(ctx context.Context, in ApproveInput) error {
-	if in.ExpectedVersion <= 0 {
-		return apperrors.Validation("WIKI_REVIEW_VERSION_REQUIRED", "缺少审阅版本号，请刷新后重新审阅")
-	}
-	article, err := s.repo.GetByID(ctx, in.ArticleID)
+	article, err := s.reviewedArticle(ctx, in.ArticleID, in.Actor, in.ExpectedVersion)
 	if err != nil {
-		return translateArticleErr(err)
-	}
-	if err := assertCanReview(article, in.Actor); err != nil {
 		return err
-	}
-	if article.Status != constants.ArticleStatusPending {
-		return apperrors.Conflict("WIKI_INVALID_STATUS", "仅待审核文章可审核通过")
-	}
-	// 快速失败：读取时版本已与审阅版本不符，无需进入事务（并发编辑场景）。
-	if article.Version != in.ExpectedVersion {
-		return apperrors.Conflict("WIKI_REVIEW_VERSION_CONFLICT",
-			"文章内容已被修改，请刷新后重新审阅")
 	}
 	reviewerID := in.Actor.UserID
 	err = s.tx.WithTx(ctx, func(ctx context.Context) error {
@@ -939,34 +947,30 @@ func (s *ArticleService) Approve(ctx context.Context, in ApproveInput) error {
 
 // RejectInput 驳回输入。
 type RejectInput struct {
-	ArticleID int64
-	Reason    string // 必填
-	Actor     Actor
+	ExpectedVersion int
+	ArticleID       int64
+	Reason          string // 必填
+	Actor           Actor
 }
 
 // Reject 驳回（pending → draft，契约 §4.9）。记录驳回原因。
 func (s *ArticleService) Reject(ctx context.Context, in RejectInput) error {
-	if in.Reason == "" {
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
 		return apperrors.Validation("WIKI_REASON_REQUIRED", "reason 不能为空")
 	}
-	article, err := s.repo.GetByID(ctx, in.ArticleID)
+	article, err := s.reviewedArticle(ctx, in.ArticleID, in.Actor, in.ExpectedVersion)
 	if err != nil {
-		return translateArticleErr(err)
-	}
-	if err := assertCanReview(article, in.Actor); err != nil {
 		return err
 	}
-	if article.Status != constants.ArticleStatusPending {
-		return apperrors.Conflict("WIKI_INVALID_STATUS", "仅待审核文章可驳回")
-	}
 	reviewerID := in.Actor.UserID
-	reason := in.Reason
 	return s.tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.repo.UpdateStatus(ctx, in.ArticleID,
 			constants.ArticleStatusPending, constants.ArticleStatusDraft,
 			repository.StatusUpdateOpts{
-				ReviewerID:    &reviewerID,
-				ReviewComment: &reason,
+				ExpectedVersion: &in.ExpectedVersion,
+				ReviewerID:      &reviewerID,
+				ReviewComment:   &reason,
 			}); err != nil {
 			return s.translateArticleStatusErr(ctx, in.ArticleID, err)
 		}
@@ -977,7 +981,7 @@ func (s *ArticleService) Reject(ctx context.Context, in RejectInput) error {
 			FromStatus: constants.ArticleStatusPending,
 			ToStatus:   constants.ArticleStatusDraft,
 			Summary:    auditSummary(article),
-			Reason:     in.Reason,
+			Reason:     reason,
 		})
 	})
 }

@@ -66,19 +66,15 @@ async function decide() {
       confirmButtonText: reject ? '确认退回' : '通过并发布',
     })
     if (reject) {
-      const current = await wikiApi.getMyArticle(article.id)
-      if (current.version !== article.version || current.status !== 'pending') {
-        showFailToast('文章已变更，请返回列表重新审阅')
-        return
-      }
-      await wikiApi.rejectArticle(article.id, reason.value.trim())
+      await wikiApi.rejectArticle(article.id, article.version, reason.value.trim())
     } else {
       await wikiApi.approveArticle(article.id, article.version)
     }
     showSuccessToast(reject ? '已退回作者' : '已发布')
   } catch (e) {
-    if (e !== 'cancel') showFailToast(errmsg(e, '操作失败，请重新核对文章状态'))
-    return
+    if (e === 'cancel') return
+    showFailToast(errmsg(e, '操作失败，请重新核对文章状态'))
+    if ((e as { response?: { status: number } })?.response?.status !== 409) return
   } finally {
     busy.value = false
   }

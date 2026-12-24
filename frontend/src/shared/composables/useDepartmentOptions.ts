@@ -3,7 +3,9 @@
  * chat 端的 useDepartments（含选择状态；问答场景已取消"全部科室"，浏览场景仍保留）保持独立，职责不同。
  */
 import { ref } from 'vue'
-import { listDepartmentTree } from '@/shared/api/base'
+import { useAuthStore } from '@/stores/auth'
+import { ADMIN_ROLES } from '@/shared/constants/roles'
+import { listDepartments, listDepartmentTree } from '@/shared/api/base'
 import type { DepartmentTreeNode } from '@/shared/types/base'
 
 interface DepartmentOption {
@@ -44,6 +46,7 @@ function flattenDepartmentTree(nodes: DepartmentTreeNode[]): DepartmentOption[] 
  * @param sentinel 可选哨兵项，置于列表首位（如 DEPARTMENT_GLOBAL）
  */
 export function useDepartmentOptions(sentinel?: DepartmentOption) {
+  const auth = useAuthStore()
   const options = ref<DepartmentOption[]>(sentinel ? [sentinel] : [])
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -52,8 +55,10 @@ export function useDepartmentOptions(sentinel?: DepartmentOption) {
     loading.value = true
     error.value = null
     try {
-      const tree = await listDepartmentTree()
-      options.value = sentinel ? [sentinel, ...flattenDepartmentTree(tree)] : flattenDepartmentTree(tree)
+      const rows = auth.user && ADMIN_ROLES.includes(auth.user.role)
+        ? flattenDepartmentTree(await listDepartmentTree())
+        : (await listDepartments()).map(({ id, name }) => ({ id, label: name }))
+      options.value = sentinel ? [sentinel, ...rows] : rows
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e)
       options.value = sentinel ? [sentinel] : []

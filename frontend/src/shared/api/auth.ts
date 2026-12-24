@@ -76,7 +76,15 @@ export function updateProfile(data: UpdateProfileRequest) {
 // ===== 管理员账户管理（GET/POST /api/staff/auth/accounts，POST .../lock|unlock） =====
 
 /** 分页查询全部账户（超管可传 include_deleted=true 以包含已删除用户） */
-export function listStaffAccounts(params?: { page?: number; page_size?: number; include_deleted?: boolean }) {
+export function listStaffAccounts(params?: {
+  page?: number;
+  page_size?: number;
+  include_deleted?: boolean;
+  search?: string;
+  role?: UserRole;
+  dept_id?: number;
+  status?: 'active' | 'locked' | 'deleted';
+}) {
   return apiClient<Paginated<StaffAccount>>('/staff/auth/accounts', { params });
 }
 

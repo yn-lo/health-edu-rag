@@ -13,7 +13,7 @@ import {
 } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
 import { AppHeader, PageShell, EmptyState, DsPopup } from '@/shared/components'
-import { wikiApi, fmtDateTime, timeAgo } from '@/shared'
+import { wikiApi, usePagedList, fmtDateTime, timeAgo } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { ADMIN_ROLES, SUPER_ADMIN_ROLE } from '@/shared/constants/roles'
@@ -133,11 +133,15 @@ function onStatusChange(status: 'pending' | 'approved' | 'rejected' | 'revoked' 
 // ===== 引用文章（点击即引用） =====
 const showArticlePicker = ref(false)
 const articleSearch = ref('')
-const publicArticles = ref<ArticlePublic[]>([])
-const articlesLoading = ref(false)
-const pickerFailed = ref(false)
-const pickerPage = ref(1)
-const pickerTotal = ref(0)
+const {
+  items: filteredArticles, loading: articlesLoading, failed: pickerFailed,
+  page: pickerPage, total: pickerTotal, load: loadPublicArticles,
+} = usePagedList<ArticlePublic>({
+  pageSize: PAGE_SIZE,
+  fetcher: wikiApi.listReferenceableArticles,
+  search: articleSearch,
+  match: (a, q) => a.title.toLowerCase().includes(q) || a.department_name.toLowerCase().includes(q),
+})
 const applying = ref(false)
 
 function openArticlePicker() {
@@ -146,30 +150,6 @@ function openArticlePicker() {
   showArticlePicker.value = true
   loadPublicArticles()
 }
-
-/** 加载公开可引用的文章（其他科室的 allow_reference=true 文章） */
-async function loadPublicArticles() {
-  articlesLoading.value = true
-  pickerFailed.value = false
-  try {
-    const res = await wikiApi.listReferenceableArticles({ page: pickerPage.value, page_size: PAGE_SIZE })
-    publicArticles.value = res.items
-    pickerTotal.value = res.total
-  } catch (e) {
-    pickerFailed.value = true
-    showFailToast(errmsg(e, "文章加载失败"))
-  } finally {
-    articlesLoading.value = false
-  }
-}
-
-const filteredArticles = computed(() => {
-  const q = articleSearch.value.trim().toLowerCase()
-  if (!q) return publicArticles.value
-  return publicArticles.value.filter(
-    (a) => a.title.toLowerCase().includes(q) || a.department_name.toLowerCase().includes(q),
-  )
-})
 
 /** 选择文章后直接引用 */
 async function selectAndApply(a: ArticlePublic) {
@@ -527,7 +507,7 @@ onMounted(() => {
             <input
               v-model="articleSearch"
               type="text"
-              placeholder="搜索本页标题或科室"
+              placeholder="搜索标题或科室"
               class="ds-search-box__input"
             >
           </div>
@@ -540,7 +520,7 @@ onMounted(() => {
           <button class="ds-btn ds-btn--secondary" @click="loadPublicArticles">重新加载</button>
         </div>
         <div v-else-if="filteredArticles.length === 0" class="py-[var(--spacer-24)] text-center text-body-sm text-text-tertiary">
-          {{ articleSearch ? '本页没有匹配文章' : '暂无公开可引用文章' }}
+          {{ articleSearch ? '没有匹配文章' : '暂无公开可引用文章' }}
         </div>
         <ul v-else class="flex-1 overflow-y-auto list-none m-0 p-0 no-scrollbar">
           <li

@@ -3,6 +3,7 @@ import { createApp, nextTick, type Component } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import * as auth from '@/shared/api/auth'
 import * as staff from '@/shared/api/staffChat'
 import * as wiki from '@/shared/api/wiki'
 import * as config from '@/shared/api/config'
@@ -12,9 +13,10 @@ import Dashboard from '@/staff/views/StaffDashboard.vue'
 import ArticleReader from '@/staff/components/ArticleReader.vue'
 import Review from '@/staff/views/ArticleReview.vue'
 import Crisis from '@/staff/views/CrisisEventList.vue'
+import Accounts from '@/staff/views/config/AccountConfig.vue'
 import ConfigHome from '@/staff/views/config/ConfigHome.vue'
 import Rag from '@/staff/views/config/RAGConfig.vue'
-import type { ArticleStaff, TokenUser, CrisisEventItem } from '@/shared'
+import type { StaffAccount, ArticleStaff, TokenUser, CrisisEventItem } from '@/shared'
 
 const article = {
   id: 18, title: '示例稿件', version: 4, status: 'pending', updated_at: '2026-01-01',
@@ -109,6 +111,28 @@ test('审核先核对版本，展示全文后才可确认发布', async () => {
   await vi.waitFor(() => expect(approve).toHaveBeenCalledWith(18, 4))
 })
 
+test('退回时绑定已审阅的版本，版本冲突后返回列表重新审核', async () => {
+  const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [article], total: 1, page: 1, page_size: 20 })
+  const read = vi.spyOn(wiki, 'getMyArticle').mockResolvedValue(article)
+  const reject = vi.spyOn(wiki, 'rejectArticle').mockRejectedValue({ response: { status: 409 } })
+  const { root } = await mount(Review)
+  await vi.waitFor(() => expect(root.querySelector('.staff-row')).toBeTruthy())
+  root.querySelector<HTMLButtonElement>('.staff-row')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('退回修改'))
+  root.querySelector<HTMLButtonElement>('.staff-actions .ds-btn--secondary')!.click()
+  await nextTick()
+  const reason = root.querySelector('textarea')!
+  reason.value = '请补充来源'
+  reason.dispatchEvent(new Event('input'))
+  await nextTick()
+  root.querySelector<HTMLButtonElement>('.staff-actions .ds-btn--primary')!.click()
+  useDsDialog().confirm()
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+  expect(read).toHaveBeenCalledOnce()
+  expect(reject).toHaveBeenCalledWith(18, 4, '请补充来源')
+  expect(root.querySelector('textarea')).toBeNull()
+})
+
 const rag = { chunk_size: 500, chunk_overlap: 50, max_chunks: 10, top_k: 5, similarity_threshold: 0.5, rerank_enabled: true, rerank_threshold: 0.5, updated_at: '2026-01-01' }
 test('科室管理员只读全院检索设置', async () => {
   vi.spyOn(config, 'getRAGConfig').mockResolvedValue(rag)
@@ -165,4 +189,47 @@ test('危机事件在填写处理记录且确认后才提交', async () => {
   expect(handle).not.toHaveBeenCalled()
   useDsDialog().confirm()
   await vi.waitFor(() => expect(handle).toHaveBeenCalledWith(42, { note: '测试处理记录' }))
+})
+
+test('人员列表保留兼任人员，正常与锁定交给服务端筛选', async () => {
+  const items = [
+    { id: 2, username: '兼任医师', primary_dept_id: 12, role: 'DOCTOR', is_active: true },
+    { id: 3, username: '已锁护士', primary_dept_id: 9, role: 'NURSE', is_active: false },
+  ] as StaffAccount[]
+  const list = vi.spyOn(auth, 'listStaffAccounts').mockResolvedValue({ items, total: 2, page: 1, page_size: 50 })
+  const { root } = await mount(Accounts)
+  await vi.waitFor(() => expect(root.querySelectorAll('article')).toHaveLength(2))
+  expect(list).toHaveBeenCalledWith({ page: 1, page_size: 50 })
+  expect(root.querySelector('[aria-label="主科室"]')).toBeNull()
+  const status = root.querySelector<HTMLSelectElement>('[aria-label="账号状态"]')!
+  for (const [value, account] of [['active', items[0]], ['locked', items[1]]] as const) {
+    list.mockResolvedValueOnce({ items: [account], total: 1, page: 1, page_size: 50 })
+    status.value = value
+    status.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => {
+      expect(root.querySelectorAll('article')).toHaveLength(1)
+      expect(root.querySelector('article')?.textContent).toContain(account.username)
+    })
+    expect(list).toHaveBeenLastCalledWith({ page: 1, page_size: 50, status: value })
+  }
+})
+
+test('用户名跨页搜索与角色组合后重置到首页', async () => {
+  const account = { id: 4, username: '李_医师', role: 'DOCTOR', is_active: true } as StaffAccount
+  const list = vi.spyOn(auth, 'listStaffAccounts').mockResolvedValue({ items: [], total: 105, page: 1, page_size: 50 })
+  const { root } = await mount(Accounts)
+  await vi.waitFor(() => expect(root.textContent).toContain('共 105 条'))
+  const role = root.querySelector<HTMLSelectElement>('[aria-label="角色"]')!
+  role.value = account.role
+  role.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+  root.querySelector<HTMLButtonElement>('nav[aria-label="分页"] button:last-child')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('第 2 / 3 页'))
+  list.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 50 })
+  const search = root.querySelector<HTMLInputElement>('[placeholder="搜索用户名"]')!
+  search.value = ' 李_ '
+  search.dispatchEvent(new Event('input'))
+  await vi.waitFor(() => expect(root.textContent).toContain('李_医师'))
+  expect(list).toHaveBeenLastCalledWith({ page: 1, page_size: 50, role: 'DOCTOR', search: '李_' })
+  expect(root.querySelector('nav[aria-label="分页"]')).toBeNull()
 })

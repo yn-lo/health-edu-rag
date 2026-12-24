@@ -12,7 +12,7 @@
  * - submitArticle(articleId)            POST   /api/staff/wiki/articles/{id}/submit
  * - deleteArticle(articleId)            DELETE /api/staff/wiki/articles/{id}
  * - approveArticle(articleId, note?)    POST   /api/staff/wiki/articles/{id}/approve
- * - rejectArticle(articleId, reason)    POST   /api/staff/wiki/articles/{id}/reject
+ * - rejectArticle(articleId, version, reason)    POST   /api/staff/wiki/articles/{id}/reject
  * - applyReference(data)                POST   /api/staff/wiki/references
  * - listReferences(params?)             GET    /api/staff/wiki/references
  * - approveReference(id, note?)         POST   /api/staff/wiki/references/{id}/approve
@@ -246,15 +246,15 @@ describe('wikiApi 接口契约', () => {
     expect(body).toEqual({ version: 3, note: '通过' })
   })
 
-  it('rejectArticle(articleId, reason) → POST /api/staff/wiki/articles/{id}/reject 且 body 含 reason', async () => {
+  it('rejectArticle(articleId, version, reason) → POST /api/staff/wiki/articles/{id}/reject 且 body 含 version 和 reason', async () => {
     const { rejectArticle } = await import('@/shared/api/wiki')
-    await rejectArticle(9, '内容不准确')
+    await rejectArticle(9, 4, '内容不准确')
 
     const last = router.lastCall()!
     expect(last.url).toBe('/api/staff/wiki/articles/9/reject')
     expect(last.init?.method).toBe('POST')
     const body = JSON.parse(last.init?.body as string)
-    expect(body).toEqual({ reason: '内容不准确' })
+    expect(body).toEqual({ version: 4, reason: '内容不准确' })
   })
 
   // ── 引用授权接口 ──────────────────────────────────────────────────

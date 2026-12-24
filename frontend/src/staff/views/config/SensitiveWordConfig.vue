@@ -22,6 +22,8 @@ const filterCategory = ref('all')
 
 const { items: words, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<SensitiveWord>({
  pageSize: 50,
+ search,
+ match: (w, q) => w.word.toLowerCase().includes(q),
  fetcher: (params) => {
   const p = { ...params, category: filterCategory.value !== 'all' ? (filterCategory.value as SensitiveWordCategory) : undefined }
   return configApi.listSensitiveWords(p)
@@ -54,14 +56,6 @@ const heroStats = computed(() => [
  { value: words.value.filter(w => !w.is_active).length, label: '停用' },
 ])
 
-const filtered = computed(() => {
- let list = words.value
- if (search.value.trim()) {
-  const q = search.value.trim().toLowerCase()
-  list = list.filter((w) => w.word.toLowerCase().includes(q))
- }
- return list
-})
 
 // form 类型取 Required：defaultForm/toForm 始终填充全部字段，用请求类型（字段可选）会让表单字段类型带 undefined
 const { showEditor, editing, form, openCreate, openEdit, submit, remove } = useCrudEditor<SensitiveWord, Required<SensitiveWordCreateRequest>>({
@@ -95,12 +89,12 @@ onMounted(load)
   title="敏感词库"
   :stats="heroStats"
   v-model:search="search"
-  search-placeholder="搜索本页敏感词"
-  :list-count="filtered.length"
+  search-placeholder="搜索敏感词"
+  :list-count="words.length"
   :loading="loading"
   :failed="failed"
   @retry="load"
-  empty-title="本页暂无匹配项"
+  empty-title="暂无匹配项"
   :empty-icon="AlertTriangle"
   :editor-show="showEditor"
   :editor-title="editing ? '编辑敏感词' : '新建敏感词'"
@@ -117,7 +111,7 @@ onMounted(load)
 
   <template #default>
    <article
-    v-for="w in filtered"
+    v-for="w in words"
     :key="w.id"
     class="ds-list-item ds-list-item--divider"
    >

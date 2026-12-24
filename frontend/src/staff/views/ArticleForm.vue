@@ -58,7 +58,7 @@ const validUntil = ref('')
 /** 内容风险等级（high 逾期后退出检索） */
 const contentRisk = ref<ContentRisk>(CONTENT_RISK_DEFAULT)
 const saving = ref(false)
-const { options: departmentOptions, load: loadDepartments } = useDepartmentOptions()
+const { options: departmentOptions, load: loadDepartments, error: departmentError } = useDepartmentOptions()
 /** 编辑模式下的文章状态（决定是否显示删除按钮） */
 const articleStatus = ref<ArticleStatus | null>(null)
 /** 编辑模式下加载到的文章版本号（更新时回传启用乐观锁，防并发编辑丢失更新） */
@@ -338,6 +338,9 @@ onMounted(async () => {
  </div>
 
  <!-- 科室选择 -->
+ <button v-if="departmentError" type="button" class="staff-link" @click="loadDepartments">
+  科室加载失败，点击重试
+ </button>
  <div class="flex flex-col gap-[var(--spacer-8)]">
  <label class="font-heading text-body-base font-medium text-text">
  科室选择<span class="text-[var(--status-error-default)]">*</span>

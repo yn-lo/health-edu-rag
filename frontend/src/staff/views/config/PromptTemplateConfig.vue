@@ -37,6 +37,8 @@ const filterActive = ref<'all' | 'active' | 'inactive'>('all')
 
 const { items: templates, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<PromptTemplate>({
  pageSize: 50,
+ search,
+ match: (t, q) => t.content.toLowerCase().includes(q) || t.description.toLowerCase().includes(q),
  fetcher: (params) => configApi.listPromptTemplates({
   ...params,
   ...(filterActive.value === 'active' ? { is_active: true } : {}),
@@ -47,16 +49,6 @@ const { items: templates, loading, failed, page, pageSize, total, load, onFilter
 const activeCount = computed(() => templates.value.filter(t => t.is_active).length)
 const inactiveCount = computed(() => templates.value.filter(t => !t.is_active).length)
 
-const filtered = computed(() => {
- let list = templates.value
- if (search.value.trim()) {
- const q = search.value.trim().toLowerCase()
- list = list.filter(
- (t) => t.content.toLowerCase().includes(q) || t.description.toLowerCase().includes(q),
- )
- }
- return list
-})
 
 function goDetail(t: PromptTemplate) {
  router.push({ name: 'staff-config-prompt-detail', params: { id: t.id } })
@@ -171,7 +163,7 @@ onMounted(() => {
 
  <div class="ds-search-box mt-[var(--spacer-12)]">
  <Search class="h-4 w-4 shrink-0 text-icon-brand" />
- <input v-model="search" type="text" placeholder="搜索本页内容" class="min-w-0 flex-1 border-none bg-transparent font-heading text-body-base text-text outline-none placeholder:text-text-tertiary">
+ <input v-model="search" type="text" placeholder="搜索内容" class="min-w-0 flex-1 border-none bg-transparent font-heading text-body-base text-text outline-none placeholder:text-text-tertiary">
  </div>
 
  <div class="mt-[var(--spacer-8)]">
@@ -185,10 +177,11 @@ onMounted(() => {
 
  <section class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
  <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
- <button v-if="failed" class="staff-link" @click="load">读取版本失败，点击重试</button>
- <div v-else-if="!loading && filtered.length > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
+ <div v-if="loading" class="staff-state" role="status">加载中…</div>
+ <button v-else-if="failed" class="staff-link" @click="load">读取版本失败，点击重试</button>
+ <div v-else-if="templates.length > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
  <article
- v-for="t in filtered"
+ v-for="t in templates"
  :key="t.id"
  class="ds-list-item ds-list-item--divider"
  role="link"
@@ -221,11 +214,11 @@ onMounted(() => {
  </div>
  </article>
  </div>
- <div v-else-if="!loading" class="flex flex-col items-center py-16">
+ <div v-else class="flex flex-col items-center py-16">
  <span class="flex h-12 w-12 items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-overlay-l2)]">
  <FileText :size="24" class="text-icon-tertiary" />
  </span>
- <p class="mt-[var(--spacer-8)] text-body-sm text-text-tertiary">暂无历史版本</p>
+ <p class="mt-[var(--spacer-8)] text-body-sm text-text-tertiary">{{ search.trim() ? '没有匹配版本' : '暂无历史版本' }}</p>
  </div>
  </section>
  </main>

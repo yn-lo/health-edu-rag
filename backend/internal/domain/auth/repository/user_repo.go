@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"health-edu-rag/internal/domain/auth/entity"
+	"health-edu-rag/internal/platform/postgres"
 )
 
 // UserRepo 用户数据访问对象（pgx 手写 SQL）。
@@ -149,34 +150,34 @@ func (r *UserRepo) UpdateRole(ctx context.Context, userID int64, role string) er
 	return nil
 }
 
-// List 分页查询用户列表（含锁定用户），按 id 升序，LEFT JOIN 取主科室 ID。
-// includeDeleted=true 时包含已删除用户（仅超管使用，用于展示并恢复）；否则仅未删除用户。
-// 返回 (用户切片, 总数, error)。总数为对应过滤条件下的用户计数（不受分页影响），供前端分页展示。
-func (r *UserRepo) List(ctx context.Context, limit, offset int, includeDeleted bool) ([]*entity.User, int64, error) {
-	deletedPred := "is_deleted = false"
-	if includeDeleted {
-		deletedPred = "TRUE"
-	}
-	countQ := `SELECT COUNT(*) FROM users WHERE ` + deletedPred
+// List 先按管理员权限和用户筛选条件过滤，再分页。用户名按字面子串匹配。
+func (r *UserRepo) List(ctx context.Context, memberDeptID *int64, limit, offset int,
+	filter entity.AccountFilter) ([]*entity.User, int64, error) {
+	const from = ` FROM users u
+		LEFT JOIN user_departments ud ON ud.user_id = u.id AND ud.is_primary
+		LEFT JOIN departments d ON d.id = ud.department_id
+		WHERE ($1::bigint IS NULL OR EXISTS (
+			SELECT 1 FROM user_departments m WHERE m.user_id = u.id AND m.department_id = $1
+		))
+		AND ($2::boolean OR NOT u.is_deleted)
+		AND ($3::text = '' OR strpos(lower(u.username), lower($3)) > 0)
+		AND ($4::text = '' OR u.role = $4)
+		AND ($5::bigint = 0 OR ud.department_id = $5)
+		AND ($6::text = ''
+			OR ($6 = 'active' AND u.is_active AND NOT u.is_deleted)
+			OR ($6 = 'locked' AND NOT u.is_active AND NOT u.is_deleted)
+			OR ($6 = 'deleted' AND u.is_deleted))`
+	args := []any{memberDeptID, filter.IncludeDeleted, filter.Search, filter.Role, filter.PrimaryDeptID, filter.Status}
 	var total int64
-	if err := r.pool.QueryRow(ctx, countQ).Scan(&total); err != nil {
+	db := postgres.Q(ctx, r.pool)
+	if err := db.QueryRow(ctx, "SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count users: %w", err)
 	}
-
-	listQ := `
-		SELECT u.id, u.username, u.role, u.password_hash,
-		       u.phone, u.date_of_birth, u.gender, u.emergency_contact, u.emergency_phone,
-		       u.is_active, u.is_deleted, u.token_version,
-		       u.created_at, u.updated_at,
-		       COALESCE(ud.department_id, 0) AS primary_dept_id,
-		       COALESCE(d.name, '') AS primary_dept_name
-		FROM users u
-		LEFT JOIN user_departments ud ON ud.user_id = u.id AND ud.is_primary = TRUE
-		LEFT JOIN departments d ON d.id = ud.department_id
-		WHERE ` + deletedPred + `
-		ORDER BY u.id ASC
-		LIMIT $1 OFFSET $2`
-	rows, err := r.pool.Query(ctx, listQ, limit, offset)
+	const list = `SELECT u.id, u.username, u.role, u.phone, u.date_of_birth, u.gender,
+		u.emergency_contact, u.emergency_phone, u.is_active, u.is_deleted, u.created_at,
+		COALESCE(ud.department_id, 0), COALESCE(d.name, '')` +
+		from + ` ORDER BY u.id LIMIT $7 OFFSET $8`
+	rows, err := db.Query(ctx, list, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query users: %w", err)
 	}
@@ -186,11 +187,9 @@ func (r *UserRepo) List(ctx context.Context, limit, offset int, includeDeleted b
 	for rows.Next() {
 		u := &entity.User{}
 		if err := rows.Scan(
-			&u.ID, &u.Username, &u.Role, &u.PasswordHash,
-			&u.Phone, &u.DateOfBirth, &u.Gender, &u.EmergencyContact, &u.EmergencyPhone,
-			&u.IsActive, &u.IsDeleted, &u.TokenVersion,
-			&u.CreatedAt, &u.UpdatedAt,
-			&u.PrimaryDeptID, &u.PrimaryDeptName,
+			&u.ID, &u.Username, &u.Role, &u.Phone, &u.DateOfBirth, &u.Gender,
+			&u.EmergencyContact, &u.EmergencyPhone, &u.IsActive, &u.IsDeleted,
+			&u.CreatedAt, &u.PrimaryDeptID, &u.PrimaryDeptName,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan user: %w", err)
 		}
@@ -198,59 +197,6 @@ func (r *UserRepo) List(ctx context.Context, limit, offset int, includeDeleted b
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate users: %w", err)
-	}
-	return users, total, nil
-}
-
-// ListByDept 分页查询指定科室的用户列表（含锁定用户，不含已删除用户）。
-// 通过 user_departments 表 JOIN 过滤，不限制 is_primary（覆盖主科室 + 兼任科室）。
-// 返回 (用户切片, 总数, error)。
-func (r *UserRepo) ListByDept(ctx context.Context, deptID, limit, offset int64) ([]*entity.User, int64, error) {
-	const countQ = `SELECT COUNT(*)
-		FROM users u
-		JOIN user_departments ud ON ud.user_id = u.id AND ud.department_id = $1
-		WHERE u.is_deleted = false`
-	var total int64
-	if err := r.pool.QueryRow(ctx, countQ, deptID).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count users by dept: %w", err)
-	}
-
-	const listQ = `
-		SELECT u.id, u.username, u.role, u.password_hash,
-		       u.phone, u.date_of_birth, u.gender, u.emergency_contact, u.emergency_phone,
-		       u.is_active, u.is_deleted, u.token_version,
-		       u.created_at, u.updated_at,
-		       COALESCE(ud2.department_id, 0) AS primary_dept_id,
-		       COALESCE(d2.name, '') AS primary_dept_name
-		FROM users u
-		JOIN user_departments ud ON ud.user_id = u.id AND ud.department_id = $1
-		LEFT JOIN user_departments ud2 ON ud2.user_id = u.id AND ud2.is_primary = TRUE
-		LEFT JOIN departments d2 ON d2.id = ud2.department_id
-		WHERE u.is_deleted = false
-		ORDER BY u.id ASC
-		LIMIT $2 OFFSET $3`
-	rows, err := r.pool.Query(ctx, listQ, deptID, limit, offset)
-	if err != nil {
-		return nil, 0, fmt.Errorf("query users by dept: %w", err)
-	}
-	defer rows.Close()
-
-	users := make([]*entity.User, 0, limit)
-	for rows.Next() {
-		u := &entity.User{}
-		if err := rows.Scan(
-			&u.ID, &u.Username, &u.Role, &u.PasswordHash,
-			&u.Phone, &u.DateOfBirth, &u.Gender, &u.EmergencyContact, &u.EmergencyPhone,
-			&u.IsActive, &u.IsDeleted, &u.TokenVersion,
-			&u.CreatedAt, &u.UpdatedAt,
-			&u.PrimaryDeptID, &u.PrimaryDeptName,
-		); err != nil {
-			return nil, 0, fmt.Errorf("scan user by dept: %w", err)
-		}
-		users = append(users, u)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("iterate users by dept: %w", err)
 	}
 	return users, total, nil
 }

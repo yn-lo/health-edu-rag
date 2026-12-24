@@ -5,16 +5,14 @@
  * Logo / favicon 复用知识库图片上传（wikiApi.uploadArticleImage → /uploads/{name}），避免重复上传链路
  */
 import { ref, reactive, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import { useDsToast } from '@/shared/composables'
-import { AppHeader } from '@/shared/components'
+import SettingsPage from '@/staff/components/SettingsPage.vue'
 import { configApi, wikiApi, BRAND_LIMITS } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { useBrandStore } from '@/stores/brand'
 import type { BrandConfig as BrandConfigData, BrandConfigUpdateRequest } from '@/shared'
 import logoFallback from '@/assets/images/health-edu-rag-logo.webp'
 
-const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 const brandStore = useBrandStore()
 
@@ -59,7 +57,7 @@ const errors = computed<Record<string, string>>(() => {
 const hasError = computed(() => Object.keys(errors.value).length > 0)
 
 async function load() {
- loaded.value = false
+  loaded.value = false
   loading.value = true
   try {
     const c: BrandConfigData = await configApi.getBrandConfig()
@@ -72,7 +70,7 @@ async function load() {
     form.logo_url = c.logo_url
     form.favicon_url = c.favicon_url
     updated_at.value = c.updated_at
- loaded.value = true
+  loaded.value = true
   } catch (e) {
     showFailToast(errmsg(e, '加载失败'))
   } finally {
@@ -125,15 +123,7 @@ onMounted(load)
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
- <AppHeader title="品牌配置" @back="router.back" />
- <div v-if="loading" class="staff-state">读取设置中…</div>
- <div v-else-if="!loaded" role="alert" class="staff-state">
-   设置加载失败
-   <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
- </div>
- <template v-else>
-
+ <SettingsPage title="品牌配置" :loading="loading" :loaded="loaded" @retry="load">
  <section class="px-[var(--spacer-16)] py-[var(--spacer-16)]">
  <div class="mb-[var(--spacer-16)] rounded-[var(--radius-card-soft)] bg-[var(--ai-gradient-soft)] p-[var(--spacer-16)]">
  <h2 class="text-[var(--body-lg-strong-font-size)] font-semibold text-text">品牌配置</h2>
@@ -249,6 +239,5 @@ onMounted(load)
  <button type="button" class="ds-btn ds-btn--primary ml-auto" :disabled="saving || loading || hasError" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
  </div>
  </section>
- </template>
- </main>
+ </SettingsPage>
 </template>

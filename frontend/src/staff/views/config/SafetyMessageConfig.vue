@@ -5,13 +5,11 @@
  * 当前阶段实际消费：通过适配器注入聊天流，Redis 缓存
  */
 import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import { useDsToast } from '@/shared/composables'
-import { AppHeader } from '@/shared/components'
+import SettingsPage from '@/staff/components/SettingsPage.vue'
 import { configApi } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 
-const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 
 const loading = ref(true)
@@ -89,15 +87,7 @@ onMounted(load)
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
- <AppHeader title="安全话术" @back="router.back" />
- <div v-if="loading" class="staff-state">读取设置中…</div>
- <div v-else-if="!loaded" role="alert" class="staff-state">
-   设置加载失败
-   <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
- </div>
- <template v-else>
-
+ <SettingsPage title="安全话术" :loading="loading" :loaded="loaded" @retry="load">
  <section class="px-[var(--spacer-16)] py-[var(--spacer-16)]">
  <!-- 顶部说明：触发场景总览 -->
  <div class="mb-[var(--spacer-16)] rounded-[var(--radius-card-soft)] bg-[var(--ai-gradient-soft)] p-[var(--spacer-16)]">
@@ -135,6 +125,5 @@ onMounted(load)
  <button type="button" class="ds-btn ds-btn--primary ml-auto" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
  </div>
  </section>
- </template>
- </main>
+ </SettingsPage>
 </template>

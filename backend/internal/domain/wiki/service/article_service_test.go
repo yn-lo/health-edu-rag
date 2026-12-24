@@ -22,11 +22,15 @@ import (
 
 // fakeTxRunner 直接同步执行 fn，不开真实事务；记录 fn 是否被调用。
 type fakeTxRunner struct {
-	called bool
+	called   bool
+	beforeTx func()
 }
 
 func (f *fakeTxRunner) WithTx(ctx context.Context, fn func(ctx context.Context) error) error {
 	f.called = true
+	if f.beforeTx != nil {
+		f.beforeTx()
+	}
 	return fn(ctx)
 }
 
@@ -969,6 +973,7 @@ func TestArticleService_Reject_SuperAdmin_CanRejectOwnArticle(t *testing.T) {
 	deptID := int64(10)
 	article := &entity.Article{
 		ID:           42,
+		Version:      3,
 		Status:       constants.ArticleStatusPending,
 		AuthorID:     1,
 		DepartmentID: &deptID,
@@ -976,8 +981,45 @@ func TestArticleService_Reject_SuperAdmin_CanRejectOwnArticle(t *testing.T) {
 	d := buildSvcWithOutbox(article)
 	actor := Actor{UserID: 1, Role: constants.RoleSuperAdmin, DeptID: 10}
 
-	if err := d.svc.Reject(context.Background(), RejectInput{ArticleID: 42, Reason: "不合规", Actor: actor}); err != nil {
+	if err := d.svc.Reject(context.Background(), RejectInput{ExpectedVersion: 3, ArticleID: 42, Reason: "不合规", Actor: actor}); err != nil {
 		t.Fatalf("超级管理员应可驳回自己的文章，实际错误: %v", err)
+	}
+	if version := d.repo.updateStatusOpts.ExpectedVersion; version == nil || *version != 3 {
+		t.Fatal("驳回写入必须限定已读取的版本")
+	}
+}
+
+func TestArticleService_Reject_RequiresReviewedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		version int
+		code    string
+	}{
+		{0, "WIKI_REVIEW_VERSION_REQUIRED"},
+		{-1, "WIKI_REVIEW_VERSION_REQUIRED"},
+		{2, "WIKI_REVIEW_VERSION_CONFLICT"},
+	} {
+		article := &entity.Article{ID: 42, Version: 3, Status: constants.ArticleStatusPending, AuthorID: 1}
+		svc, _, audit, _, tx := buildSvc(article)
+		err := svc.Reject(context.Background(), RejectInput{
+			ArticleID: 42, Reason: "补充来源", ExpectedVersion: tc.version, Actor: Actor{UserID: 2, Role: constants.RoleSuperAdmin},
+		})
+		assertAppErrCode(t, err, tc.code)
+		if tx.called || audit.createCnt != 0 {
+			t.Fatalf("版本 %d 不应进入事务或写入日志", tc.version)
+		}
+	}
+}
+
+func TestArticleService_Reject_ConcurrentEdit(t *testing.T) {
+	article := &entity.Article{ID: 42, Version: 3, Status: constants.ArticleStatusPending, AuthorID: 1}
+	svc, _, audit, _, tx := buildSvc(article)
+	tx.beforeTx = func() { article.Version++ }
+	err := svc.Reject(context.Background(), RejectInput{
+		ExpectedVersion: 3, ArticleID: article.ID, Reason: "需要修改", Actor: Actor{UserID: 2, Role: constants.RoleSuperAdmin},
+	})
+	assertAppErrCode(t, err, "WIKI_INVALID_STATUS")
+	if article.Status != constants.ArticleStatusPending || audit.createCnt != 0 {
+		t.Fatal("并发改稿时不得退回新稿或写入驳回日志")
 	}
 }
 
@@ -992,7 +1034,7 @@ func TestArticleService_Reject_DoctorCannotReject(t *testing.T) {
 	d := buildSvcWithOutbox(article)
 	actor := Actor{UserID: 1, Role: constants.RoleDoctor, DeptID: 10}
 
-	err := d.svc.Reject(context.Background(), RejectInput{ArticleID: 42, Reason: "不合规", Actor: actor})
+	err := d.svc.Reject(context.Background(), RejectInput{ExpectedVersion: 3, ArticleID: 42, Reason: "不合规", Actor: actor})
 	if err == nil {
 		t.Fatal("非管理员不应驳回文章")
 	}

@@ -59,9 +59,8 @@ type mockUserRepo struct {
 	listTotal int64
 	listErr   error
 
-	listByDeptUsers []*entity.User
-	listByDeptTotal int64
-	listByDeptErr   error
+	memberDeptID *int64
+	filter       entity.AccountFilter
 }
 
 func (m *mockUserRepo) GetByUsername(_ context.Context, _ string) (*entity.User, error) {
@@ -144,12 +143,9 @@ func (m *mockUserRepo) UpdateRole(_ context.Context, userID int64, role string) 
 	return m.updateRoleErr
 }
 
-func (m *mockUserRepo) List(_ context.Context, _, _ int, _ bool) ([]*entity.User, int64, error) {
+func (m *mockUserRepo) List(_ context.Context, scope *int64, _, _ int, f entity.AccountFilter) ([]*entity.User, int64, error) {
+	m.memberDeptID, m.filter = scope, f
 	return m.listUsers, m.listTotal, m.listErr
-}
-
-func (m *mockUserRepo) ListByDept(_ context.Context, deptID, limit, offset int64) ([]*entity.User, int64, error) {
-	return m.listByDeptUsers, m.listByDeptTotal, m.listByDeptErr
 }
 
 // mockRedis 实现 RedisClient 接口，用内存 map 模拟。
@@ -469,7 +465,7 @@ func TestListAccounts_HappyPath_ReturnsDTOs(t *testing.T) {
 		listTotal: 2,
 	}
 	svc := newTestAuthService(repo, nil)
-	dtos, total, err := svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 1, 20, false)
+	dtos, total, err := svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 20, 0, entity.AccountFilter{})
 	if err != nil {
 		t.Fatalf("期望 nil，实际 %v", err)
 	}
@@ -481,10 +477,39 @@ func TestListAccounts_HappyPath_ReturnsDTOs(t *testing.T) {
 	}
 }
 
+func TestListAccounts_FilterScope(t *testing.T) {
+	repo := &mockUserRepo{}
+	svc := newTestAuthService(repo, nil)
+	filter := entity.AccountFilter{
+		PrimaryDeptID: 23, IncludeDeleted: true, Search: "Li_", Role: constants.RoleNurse, Status: "locked",
+	}
+	_, _, err := svc.ListAccounts(context.Background(), constants.RoleDeptAdmin, 8, 20, 0, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter.IncludeDeleted = false
+	if repo.memberDeptID == nil || *repo.memberDeptID != 8 || repo.filter != filter {
+		t.Fatalf("筛选不得改变科室范围或显示已删除用户: %+v", repo.filter)
+	}
+	filter.Status = "deleted"
+	_, _, err = svc.ListAccounts(context.Background(), constants.RoleDeptAdmin, 8, 20, 0, filter)
+	assertAppErr(t, err, 403, "AUTH_FORBIDDEN_DEPT")
+	_, _, err = svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 20, 0, filter)
+	if err != nil || repo.memberDeptID != nil || !repo.filter.IncludeDeleted {
+		t.Fatalf("超管查已删除用户失败: %v", err)
+	}
+	filter.Status = "unknown"
+	_, _, err = svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 20, 0, filter)
+	assertAppErr(t, err, 400, "AUTH_STATUS_INVALID")
+	filter.Status, filter.Role = "", "unknown"
+	_, _, err = svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 20, 0, filter)
+	assertAppErr(t, err, 400, "AUTH_ROLE_INVALID")
+}
+
 func TestListAccounts_RepoDown_PropagatesError(t *testing.T) {
 	repo := &mockUserRepo{listErr: errors.New("db down")}
 	svc := newTestAuthService(repo, nil)
-	_, _, err := svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 1, 20, false)
+	_, _, err := svc.ListAccounts(context.Background(), constants.RoleSuperAdmin, 0, 20, 0, entity.AccountFilter{})
 	if err == nil {
 		t.Fatal("期望 error，实际 nil")
 	}

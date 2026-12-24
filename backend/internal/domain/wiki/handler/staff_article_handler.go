@@ -335,9 +335,10 @@ func (h *StaffArticleHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w)
 }
 
-// rejectArticleRequest 驳回请求体（reason 必填，契约 §4.9）。
+// rejectArticleRequest 驳回请求体（version 和 reason 必填，契约 §4.9）。
 type rejectArticleRequest struct {
-	Reason string `json:"reason"`
+	Version int    `json:"version"`
+	Reason  string `json:"reason"`
 }
 
 // Reject POST /api/staff/wiki/articles/{article_id}/reject — 驳回（pending→draft，REQ-WIKI-009/010）。
@@ -358,9 +359,10 @@ func (h *StaffArticleHandler) Reject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.Reject(r.Context(), service.RejectInput{
-		ArticleID: id,
-		Reason:    req.Reason,
-		Actor:     actor,
+		ExpectedVersion: req.Version,
+		ArticleID:       id,
+		Reason:          req.Reason,
+		Actor:           actor,
 	}); err != nil {
 		response.WriteError(w, r, err)
 		return

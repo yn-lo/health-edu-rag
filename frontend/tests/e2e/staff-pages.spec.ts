@@ -1,182 +1,176 @@
-/**
- * 医护端页面 E2E 测试 — 验证所有涉及后端交互的控件和页面返回值
- */
-import { test, expect } from './helpers'
-import { ACCOUNTS, injectAuth } from './helpers'
+import type { Page } from '@playwright/test'
+import { test, expect, ACCOUNTS, injectAuth } from './helpers'
 
-function trackApi(page: import('@playwright/test').Page) {
-  const calls: { method: string; url: string; status: number }[] = []
-  page.on('request', (req) => {
-    if (req.url().includes('/api/')) calls.push({ method: req.method(), url: req.url(), status: 0 })
-  })
-  page.on('response', (res) => {
-    const idx = calls.findIndex((c) => c.url === res.url() && c.status === 0)
-    if (idx >= 0) calls[idx].status = res.status()
-  })
-  return calls
+const articles = '/api/staff/wiki/articles'
+const events = '/api/staff/chat/crisis-events'
+
+function response(page: Page, path: string, method = 'GET') {
+  return page.waitForResponse(res =>
+    new URL(res.url()).pathname === path && res.request().method() === method)
 }
 
-test.describe('医护端 - 仪表盘', () => {
-  test('仪表盘加载 crisis + 文章数据', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    const calls = trackApi(page)
-    await page.goto('/staff')
-    await page.waitForLoadState('networkidle')
+async function checkWidth(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+}
 
-    // 应调用危机事件列表 API
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/staff/chat/crisis-events'))).toHaveLength(1)
-    expect(calls.find((c) => c.url.includes('/api/staff/chat/crisis-events'))?.status).toBeLessThan(400)
-  })
-
-  test('仪表盘显示统计数据', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    await page.goto('/staff')
-    await page.waitForLoadState('networkidle')
-    await expect(page.locator('body')).toContainText(/未处理危机|待审文章|草稿/, { timeout: 10000 })
-  })
+test('医生工作台只显示本人的草稿入口', { tag: '@staff-home' }, async ({ authedPageStaff: page }) => {
+  const counts = Promise.all([response(page, events), response(page, articles)])
+  await page.goto('/staff')
+  const [crisis, drafts] = await counts
+  expect(crisis.status()).toBe(200)
+  expect(drafts.status()).toBe(200)
+  expect(new URL(crisis.url()).searchParams.get('handled')).toBe('false')
+  expect(new URL(drafts.url()).searchParams.get('only_mine')).toBe('true')
+  await expect(page.getByRole('link', { name: /我的草稿/ })).toContainText(String((await drafts.json()).total))
+  await expect(page.getByRole('navigation')).not.toContainText('管理')
+  await checkWidth(page)
 })
 
-test.describe('医护端 - 文章管理', () => {
-  test('文章列表加载', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    const calls = trackApi(page)
-    await page.goto('/staff/articles')
-    await page.waitForLoadState('networkidle')
-
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/staff/wiki/articles'))).toHaveLength(1)
-    expect(calls.find((c) => c.url.includes('/api/staff/wiki/articles'))?.status).toBeLessThan(400)
-  })
-
-  test('新建文章页可访问', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    await page.goto('/staff/articles/new')
-    await page.waitForLoadState('networkidle')
-
-    await expect(page.getByPlaceholder('请输入文章标题')).toBeVisible({ timeout: 10000 })
-  })
-
-  test('创建文章（存为草稿）', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    const calls = trackApi(page)
-    await page.goto('/staff/articles/new')
-    await page.waitForLoadState('networkidle')
-
-    // 填写标题
-    await page.getByPlaceholder('请输入文章标题').fill('E2E测试文章')
-
-    // 填写内容（TipTap 编辑器）
-    const editor = page.locator('.tiptap, [contenteditable]').first()
-    if (await editor.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await editor.click()
-      await editor.fill('这是E2E测试文章的内容')
-    }
-
-    // 点击"存为草稿"按钮
-    const draftBtn = page.getByRole('button', { name: '存为草稿', exact: true })
-    if (await draftBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await draftBtn.click()
-      // 应调用 POST /api/staff/wiki/articles
-      await expect.poll(
-        () => calls.filter((c) => c.url.includes('/api/staff/wiki/articles') && c.method === 'POST'),
-        { timeout: 10000 }
-      ).toHaveLength(1)
-    }
-  })
-
-  test('文章审核页加载待审核文章', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.dept_admin)
-    const calls = trackApi(page)
-    await page.goto('/staff/articles/review')
-    await page.waitForLoadState('networkidle')
-
-    // ArticleReview 复用 listMyArticles API
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/staff/wiki/articles'))).toHaveLength(1)
-  })
+test('危机统计失败能重试，不能显示为零', { tag: '@staff-retry' }, async ({ page }) => {
+  await seedDoctor(page)
+  await page.route('**' + events + '?*', route => route.fulfill({ status: 403, json: { message: '测试拒绝' } }))
+  await page.goto('/staff')
+  const row = page.getByRole('link', { name: /未处理危机/ })
+  await expect(row).toContainText('加载失败')
+  await expect(row.locator('b')).toHaveCount(0)
+  await page.route('**' + events + '?*', route => route.fulfill({ json: { items: [], total: 0 } }))
+  await page.getByRole('button', { name: '刷新待办' }).click()
+  await expect(row.locator('b')).toHaveText('0')
 })
 
-test.describe('医护端 - 危机事件', () => {
-  test('危机事件列表加载', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    const calls = trackApi(page)
-    await page.goto('/staff/crisis-events')
-    await page.waitForLoadState('networkidle')
-
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/staff/chat/crisis-events'))).toHaveLength(1)
-    expect(calls.find((c) => c.url.includes('/api/staff/chat/crisis-events'))?.status).toBeLessThan(400)
-  })
-
-  test('标记危机事件已处理', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    await page.goto('/staff/crisis-events')
-    await page.waitForLoadState('networkidle')
-
-    // 找到第一个"标记已处理"按钮（仅未处理事件才有此按钮）
-    const resolveBtn = page.getByRole('button', { name: '标记已处理' }).first()
-    if (await resolveBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-      const calls = trackApi(page)
-      await expect(resolveBtn).toBeDisabled()
-      await page.getByLabel('处理记录').first().fill('测试环境模拟处理完成')
-      await resolveBtn.click()
-      // showConfirmDialog 弹出确认框
-      const confirmBtn = page.getByRole('button', { name: '确认' }).first()
-      await expect(confirmBtn).toBeVisible({ timeout: 3000 })
-      await confirmBtn.click()
-      // 应调用 handle API
-      await expect.poll(
-        () => calls.filter((c) => c.url.includes('/api/staff/chat/crisis-events') && c.method === 'POST' && c.url.endsWith('/handle')),
-        { timeout: 10000 }
-      ).toHaveLength(1)
-    }
-    // 无未处理事件时跳过 — 列表加载测试已覆盖 API 连通性
-  })
+test('知识库保留从待办进入的筛选范围', { tag: '@staff-filter' }, async ({ authedPageStaff: page }) => {
+  await page.goto('/staff')
+  await expect(page.getByRole('button', { name: '刷新待办' })).toBeEnabled()
+  const list = response(page, articles)
+  await page.getByRole('link', { name: /我的草稿/ }).click()
+  const res = await list
+  expect(res.status()).toBe(200)
+  const query = new URL(res.url()).searchParams
+  expect(query.get('only_mine')).toBe('true')
+  expect(query.get('status')).toBe('draft')
+  await expect(page.getByLabel('仅看我的')).toBeChecked()
+  await checkWidth(page)
 })
 
-test.describe('医护端 - 个人中心', () => {
-  test('医护个人中心渲染（无独立 profile API）', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    await page.goto('/staff/profile')
-    await page.waitForLoadState('networkidle')
-
-    // 极简版个人中心基于 authStore.user 渲染，无独立 API 调用
-    await expect(page.locator('body')).toContainText(/退出登录/, { timeout: 10000 })
-  })
-
-  test('医护退出登录', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    await page.goto('/staff/profile')
-    await page.waitForLoadState('networkidle')
-
-    const calls = trackApi(page)
-    await page.getByText('退出登录').click()
-    await expect.poll(() => calls.filter((c) => c.url.includes('/api/auth/logout'))).toHaveLength(1)
-    await page.waitForURL('**/login', { timeout: 10000 })
-  })
+test('医生新建页显示所属科室', { tag: '@staff-dept' }, async ({ authedPageStaff: page }) => {
+  const visible = response(page, '/api/base/departments')
+  await page.goto('/staff/articles/new')
+  expect((await visible).status()).toBe(200)
+  await expect(page.getByPlaceholder('请输入文章标题')).toBeVisible()
+  await expect(page.locator('select.ds-select').first()).toBeDisabled()
+  await expect(page.locator('select.ds-select').first()).toHaveValue(/^[1-9]\d*$/)
+  await checkWidth(page)
 })
 
-test.describe('医护端 - 完整文章流程', () => {
-  test('创建文章 → 提交审核', async ({ page }) => {
-    await injectAuth(page, ACCOUNTS.doctor_zhang)
-    const calls = trackApi(page)
+async function writeArticle(page: Page, action: string) {
+  await page.goto('/staff/articles/new')
+  const title = '流程验证 ' + Date.now()
+  await page.getByPlaceholder('请输入文章标题').fill(title)
+  const editor = page.locator('.tiptap[contenteditable="true"]')
+  await expect(editor).toBeVisible()
+  await editor.fill('仅供自动化测试使用的示例正文')
+  const created = response(page, articles, 'POST')
+  await page.getByRole('button', { name: action, exact: true }).click()
+  const res = await created
+  expect(res.status()).toBe(201)
+  const article = await res.json()
+  expect(article.title).toBe(title)
+  expect(article.content).toContain('示例正文')
+  expect(article.id).toBeGreaterThan(0)
+  return article.id
+}
 
-    // 1. 创建文章
-    await page.goto('/staff/articles/new')
-    await page.waitForLoadState('networkidle')
-    await page.getByPlaceholder('请输入文章标题').fill('E2E完整流程测试')
-    const editor = page.locator('.tiptap, [contenteditable]').first()
-    if (await editor.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await editor.click()
-      await editor.fill('完整流程测试内容')
-    }
+test('文章存为草稿后回到知识库', { tag: '@staff-draft' }, async ({ authedPageStaff: page }) => {
+  await writeArticle(page, '存为草稿')
+  await expect(page).toHaveURL(/\/staff\/articles$/)
+})
 
-    // 提交审核
-    const submitBtn = page.getByRole('button', { name: '提交审核', exact: true })
-    if (await submitBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await submitBtn.click()
-      // 应 POST 创建文章
-      await expect.poll(
-        () => calls.filter((c) => c.url.includes('/api/staff/wiki/articles') && c.method === 'POST'),
-        { timeout: 15000 }
-      ).toHaveLength(1)
-    }
+test('创建并提交审核的文章 ID 一致', { tag: '@staff-submit' }, async ({ authedPageStaff: page }) => {
+  const submitted = page.waitForResponse(res =>
+    res.request().method() === 'POST' && res.url().endsWith('/submit'))
+  const id = await writeArticle(page, '提交审核')
+  const res = await submitted
+  expect(new URL(res.url()).pathname).toBe(articles + '/' + id + '/submit')
+  expect(res.status()).toBe(200)
+  await expect(page).toHaveURL(/\/staff\/articles$/)
+})
+
+test('管理员审核只查询待审核文章', { tag: '@staff-review' }, async ({ page }) => {
+  await injectAuth(page, ACCOUNTS.dept_admin)
+  const pending = response(page, articles)
+  await page.goto('/staff/articles/review')
+  const res = await pending
+  expect(res.status()).toBe(200)
+  expect(new URL(res.url()).searchParams.get('status')).toBe('pending')
+  await expect(page.getByRole('heading', { name: '文章审核' })).toBeVisible()
+})
+
+test('科室管理员只有全院检索读取权限', { tag: '@staff-permission' }, async ({ page }) => {
+  const { access } = await injectAuth(page, ACCOUNTS.dept_admin)
+  await page.goto('/staff/profile/config')
+  await expect(page.getByRole('link', { name: /模型服务/ })).toHaveCount(0)
+  const path = '/api/staff/config/rag'
+  const read = response(page, path)
+  await page.getByRole('link', { name: /知识检索/ }).click()
+  expect((await read).status()).toBe(200)
+  await expect(page.getByText(/全院共用 · 只读/)).toBeVisible()
+  await expect(page.locator('input')).toHaveCount(0)
+  const denied = await page.request.put(path, { headers: { Authorization: 'Bearer ' + access }, data: {} })
+  expect(denied.status()).toBe(403)
+  await checkWidth(page)
+})
+
+test('危机列表默认查询未处理事件', { tag: '@staff-events' }, async ({ authedPageStaff: page }) => {
+  const list = response(page, events)
+  await page.goto('/staff/crisis-events')
+  const res = await list
+  expect(res.status()).toBe(200)
+  expect(new URL(res.url()).searchParams.get('handled')).toBe('false')
+  await expect(page.getByLabel('处理状态')).toHaveValue('pending')
+})
+
+async function seedDoctor(page: Page) {
+  await page.addInitScript(() => {
+    localStorage.setItem('hn_access_token', 'test')
+    localStorage.setItem('hn_user', JSON.stringify({ id: 7, role: 'DOCTOR', dept_id: 1, username: '测试医生' }))
   })
+  await page.route('**' + articles + '?*', route => route.fulfill({ json: { items: [], total: 0 } }))
+}
+
+test('危机处理要求记录和确认，取消不提交', { tag: '@staff-crisis' }, async ({ page }) => {
+  await seedDoctor(page)
+  const incident = { id: 7, patient_name: '模拟用户', level: 'high', handled: false,
+    triggered_content: '流程测试', created_at: '2026-01-01T10:00:00Z', acknowledge_overdue: true }
+  const records: unknown[] = []
+  await page.route('**' + events + '?*', route => route.fulfill({
+    json: { total: records.length ? 0 : 1, items: records.length ? [] : [incident] },
+  }))
+  await page.route('**' + events + '/7/handle', route => {
+    records.push(route.request().postDataJSON())
+    return route.fulfill({ json: { success: true } })
+  })
+  await page.goto('/staff/crisis-events')
+  await expect(page.getByText('已超时未处理')).toBeVisible()
+  const resolve = page.getByRole('button', { name: '记录并标记已处理' })
+  await expect(resolve).toBeDisabled()
+  await page.getByLabel('处理记录').fill('模拟处理完成')
+  await resolve.click()
+  await page.getByRole('button', { name: '取消' }).click()
+  await expect(resolve).toBeEnabled()
+  expect(records).toEqual([])
+  await resolve.click()
+  await page.getByRole('button', { name: '确认完成' }).click()
+  await expect(page.getByText('没有符合条件的危机事件')).toBeVisible()
+  expect(records).toEqual([{ note: '模拟处理完成' }])
+})
+
+test('个人中心加载资料并退出登录', { tag: '@staff-logout' }, async ({ authedPageStaff: page }) => {
+  const profile = response(page, '/api/auth/profile')
+  await page.goto('/staff/profile')
+  expect((await profile).status()).toBe(200)
+  await expect(page.getByText('doctor_zhang')).toBeVisible()
+  const logout = response(page, '/api/auth/logout', 'POST')
+  await page.getByRole('button', { name: '退出登录' }).click()
+  expect((await logout).ok()).toBeTruthy()
+  await page.waitForURL('**/login')
 })

@@ -59,8 +59,8 @@ type UserRepo interface {
 	SoftDelete(ctx context.Context, userID int64) error
 	Restore(ctx context.Context, userID int64) error
 	UpdateRole(ctx context.Context, userID int64, role string) error
-	List(ctx context.Context, limit, offset int, includeDeleted bool) ([]*entity.User, int64, error)
-	ListByDept(ctx context.Context, deptID, limit, offset int64) ([]*entity.User, int64, error)
+	List(ctx context.Context, memberDeptID *int64, limit, offset int,
+		filter entity.AccountFilter) ([]*entity.User, int64, error)
 }
 
 // InviteRepo 定义 AuthService 所需的邀请码数据访问能力（消费者接口，ISP）。
@@ -599,22 +599,31 @@ func (s *AuthService) UpdateProfile(ctx context.Context, userID int64, phone str
 	return s.GetProfile(ctx, userID)
 }
 
-// ListAccounts 管理员分页查询账户列表。
-// 数据隔离：非 SUPER_ADMIN 仅查看本科室账户（通过 user_departments JOIN 过滤）。
-// includeDeleted 仅对 SUPER_ADMIN 生效：为 true 时包含已删除用户（用于展示并恢复）；非超管忽略该参数。
-func (s *AuthService) ListAccounts(ctx context.Context, actorRole string,
-	actorDeptID, page, pageSize int64, includeDeleted bool) ([]AccountDTO, int64, error) {
-	offset := (page - 1) * pageSize
-	var (
-		users []*entity.User
-		total int64
-		err   error
-	)
-	if actorRole == constants.RoleSuperAdmin {
-		users, total, err = s.repo.List(ctx, int(pageSize), int(offset), includeDeleted)
-	} else {
-		users, total, err = s.repo.ListByDept(ctx, actorDeptID, pageSize, offset)
+// ListAccounts 科室管理范围覆盖主科室和兼任科室，不得由查询参数指定。
+func (s *AuthService) ListAccounts(ctx context.Context, actorRole string, actorDeptID int64,
+	limit, offset int, filter entity.AccountFilter) ([]AccountDTO, int64, error) {
+	var memberDeptID *int64
+	if actorRole != constants.RoleSuperAdmin {
+		if actorRole != constants.RoleDeptAdmin || actorDeptID <= 0 {
+			return nil, 0, apperrors.Forbidden("AUTH_FORBIDDEN_DEPT", "无权查询账户")
+		}
+		memberDeptID = &actorDeptID
+		filter.IncludeDeleted = false
 	}
+	if filter.Role != "" && !validRole(filter.Role) {
+		return nil, 0, apperrors.BadRequest("AUTH_ROLE_INVALID", "角色无效")
+	}
+	switch filter.Status {
+	case "", "active", "locked":
+	case "deleted":
+		if actorRole != constants.RoleSuperAdmin {
+			return nil, 0, apperrors.Forbidden("AUTH_FORBIDDEN_DEPT", "无权查询已删除账户")
+		}
+		filter.IncludeDeleted = true
+	default:
+		return nil, 0, apperrors.BadRequest("AUTH_STATUS_INVALID", "账户状态无效")
+	}
+	users, total, err := s.repo.List(ctx, memberDeptID, limit, offset, filter)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list users: %w", err)
 	}
