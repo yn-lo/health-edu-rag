@@ -115,7 +115,9 @@ func (r *CrisisRepo) List(
 	joinClause := " LEFT JOIN users u ON u.id = c.patient_id"
 	if filter.Search != "" {
 		args = append(args, filter.Search)
-		where = append(where, fmt.Sprintf("(strpos(lower(u.username),lower($%[1]d))>0 OR strpos(lower(c.triggered_content),lower($%[1]d))>0)", len(args)))
+		where = append(where, fmt.Sprintf(
+			"(strpos(lower(u.username), lower($%[1]d)) > 0 OR "+
+				"strpos(lower(c.triggered_content), lower($%[1]d)) > 0)", len(args)))
 	}
 	if filter.Handled != nil {
 		args = append(args, *filter.Handled)

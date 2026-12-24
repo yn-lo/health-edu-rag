@@ -79,7 +79,8 @@ func (h *CrisisHandler) List(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, r, err)
 		return
 	}
-	rows, total, err := h.svc.List(r.Context(), level, strings.TrimSpace(r.URL.Query().Get("search")), handled, actor, p.PageSize, p.Offset())
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	rows, total, err := h.svc.List(r.Context(), level, search, handled, actor, p.PageSize, p.Offset())
 	if err != nil {
 		response.WriteError(w, r, err)
 		return
