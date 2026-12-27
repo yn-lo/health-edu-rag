@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StaffRowActions from '@/staff/components/StaffRowActions.vue'
 import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 安全规则 — CRUD（类别 + 动作）
@@ -7,7 +8,7 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { ShieldBan, Pencil, Trash2 } from '@lucide/vue'
+import { ShieldBan } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
 import { ConfigCrudPage, DsSwitchRow, ConfigFormField, CategoryFilterSelect } from '@/shared/components'
 import { configApi, usePagedList, useCrudEditor } from '@/shared'
@@ -80,9 +81,10 @@ const { showEditor, editing, form, openCreate, openEdit, submit, remove } = useC
 })
 
 async function toggleActive(r: SafetyRule) {
+ const isActive = !r.is_active
  try {
-  await configApi.updateSafetyRule(r.id, { is_active: !r.is_active })
-  r.is_active = !r.is_active
+  await configApi.updateSafetyRule(r.id, { is_active: isActive })
+  r.is_active = isActive
  } catch (e) {
   showFailToast(errmsg(e, '切换失败'))
  }
@@ -113,57 +115,32 @@ onMounted(load)
  >
   <template #header-note>
    <p class="staff-summary mb-3">
-    启用的规则与内置规则共同审查全院问答输出。
+    与内置规则共同审查全院问答。
     <RouterLink :to="{ name: 'staff-config-safety-policy' }" class="underline">查看生效策略</RouterLink>
    </p>
   </template>
 
-  <template #toolbar>
+  <template #pager>
    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
+  </template>
+  <template #toolbar>
    <CategoryFilterSelect v-model="filterCategory" :options="categoryOptions" @change="onFilterChange" />
   </template>
 
   <template #default>
-   <article
-    v-for="r in rules"
-    :key="r.id"
-    class="ds-list-item ds-list-item--divider"
-   >
-    <span
-     class="ds-list-item__icon"
-     :class="r.action === 'block' ? 'ds-list-item__icon--error' : 'ds-list-item__icon--alert'"
-    >
-     <ShieldBan :size="20" />
-    </span>
-    <div class="ds-list-item__content">
-     <span class="ds-list-item__title">{{ r.name }}</span>
-     <span class="ds-list-item__meta">
-      <span>{{ categoryLabel[r.category] }}</span>
-      <span>· {{ actionLabel[r.action] }}</span>
-      <span>· <code class="font-mono">{{ r.pattern }}</code></span>
-      <span v-if="r.action === 'replace'">· 替换为 {{ r.replacement }}</span>
-     </span>
+   <article v-for="r in rules" :key="r.id" class="ds-list-item ds-list-item--divider staff-rule">
+    <div class="staff-rule-heading">
+     <div class="ds-list-item__content">
+      <span class="ds-list-item__title">{{ r.name }}</span>
+      <span class="ds-list-item__meta">
+       <span class="ds-tag" :class="r.action === 'block' ? 'ds-tag--warning' : 'ds-tag--primary'">{{ actionLabel[r.action] }}</span>
+       {{ categoryLabel[r.category] }} · {{ r.is_active ? '启用' : '停用' }}
+      </span>
+     </div>
+     <StaffRowActions :title="r.name" :active="r.is_active" @toggle="toggleActive(r)" @edit="openEdit(r)" @remove="remove(r)" />
     </div>
-    <div class="ds-list-item__trailing">
-     <span class="ds-tag ds-tag--plain" :class="r.is_active ? 'ds-tag--success' : 'ds-tag--default'">{{ r.is_active ? '启用' : '停用' }}</span>
-     <button type="button" class="ds-btn ds-btn--secondary ds-btn--sm" @click="toggleActive(r)">{{ r.is_active ? '停用' : '启用' }}</button>
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      aria-label="编辑"
-      @click="openEdit(r)"
-     >
-      <Pencil :size="16" />
-     </button>
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      aria-label="删除"
-      @click="remove(r)"
-     >
-      <Trash2 :size="16" />
-     </button>
-    </div>
+    <code class="staff-code">{{ r.pattern }}</code>
+    <p v-if="r.action === 'replace'" class="staff-meta">替换为 {{ r.replacement }}</p>
    </article>
   </template>
 
@@ -174,7 +151,7 @@ onMounted(load)
     </ConfigFormField>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">类别</span>
-     <div class="flex gap-[var(--spacer-24)] border-b border-[var(--border-neutral-l1)]">
+     <div class="staff-tabs">
       <button
        v-for="opt in categoryOptions.filter(o => o.value !== 'all')"
        :key="opt.value"
@@ -192,7 +169,7 @@ onMounted(load)
     </div>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">动作</span>
-     <div class="flex gap-[var(--spacer-24)] border-b border-[var(--border-neutral-l1)]">
+     <div class="staff-tabs">
       <button
        type="button"
        :class="form.action === 'replace'

@@ -42,8 +42,8 @@ const outputSideFields: { key: keyof typeof form; label: string; description: st
 
 /** 输入/输出侧话术分组渲染（合并结构相同的两块，消除模板重复） */
 const messageSideSections = [
- { title: '输入侧：患者消息触发时推送', borderClass: 'border-[var(--border-error)]', fields: inputSideFields },
- { title: '输出侧：AI 回答检测 / 系统异常时推送', borderClass: 'border-[var(--border-brand)]', fields: outputSideFields },
+ { title: '患者消息触发', fields: inputSideFields },
+ { title: '回答与服务异常时触发', fields: outputSideFields },
 ]
 
 async function load() {
@@ -87,43 +87,19 @@ onMounted(load)
 </script>
 
 <template>
- <SettingsPage title="安全话术" :loading="loading" :loaded="loaded" @retry="load">
- <section class="px-[var(--spacer-16)] py-[var(--spacer-16)]">
- <!-- 顶部说明：触发场景总览 -->
- <div class="mb-[var(--spacer-16)] rounded-[var(--radius-card-soft)] bg-[var(--ai-gradient-soft)] p-[var(--spacer-16)]">
- <h2 class="text-[var(--body-lg-strong-font-size)] font-semibold text-text">安全话术配置</h2>
- <p class="mt-[var(--spacer-4)] text-body-sm text-text-secondary">
- 患者在聊天中触发特定安全条件时，系统自动推送对应话术（SSE 事件）。读取失败时后端降级使用内置默认值。
- </p>
- <div class="mt-[var(--spacer-12)] flex flex-col gap-[var(--spacer-4)] text-body-sm text-text-secondary">
- <p><span class="font-medium text-text">输入侧触发</span>（患者消息命中敏感词）→ 推送 <span class="text-text-brand">紧急响应</span> / <span class="text-text-brand">危机干预</span> / <span class="text-text-brand">输入拒答</span></p>
- <p><span class="font-medium text-text">输出侧触发</span>（AI 回答检测/系统异常）→ 推送 <span class="text-text-brand">无知识</span> / <span class="text-text-brand">系统异常</span> / <span class="text-text-brand">安全警告</span></p>
- </div>
- </div>
-
- <div class="flex flex-col gap-[var(--spacer-16)]">
- <div v-for="section in messageSideSections" :key="section.title">
- <div class="text-body-sm font-medium text-text-secondary mb-[var(--spacer-8)] pl-[var(--spacer-12)] border-l-2" :class="section.borderClass">{{ section.title }}</div>
- <div class="flex flex-col gap-[var(--spacer-12)]">
- <div
- v-for="f in section.fields"
- :key="f.key"
- class="rounded-[var(--radius-card-soft)] border border-[var(--border-neutral-l1)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]"
- >
- <span class="mb-[var(--spacer-2)] block text-body-sm font-medium text-text">{{ f.label }}<span v-if="f.required" class="text-[var(--status-error-default)]">*</span></span>
- <p class="mb-[var(--spacer-8)] text-body-sm text-text-secondary">{{ f.description }}</p>
- <textarea v-model="form[f.key]" :rows="f.rows" :placeholder="f.placeholder" class="ds-textarea ds-textarea--secondary"></textarea>
- </div>
- </div>
- </div>
- </div>
-
- <div class="mt-[var(--spacer-24)] flex items-center justify-between">
- <span v-if="updated_at" class="text-body-xs text-text-tertiary">
- 上次更新：{{ updated_at.slice(0, 19).replace('T', ' ') }}
- </span>
- <button type="button" class="ds-btn ds-btn--primary ml-auto" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
- </div>
- </section>
- </SettingsPage>
+  <SettingsPage title="安全话术" :loading="loading" :loaded="loaded" :updated-at="updated_at" :saving="saving" @retry="load" @save="save">
+    <p class="staff-summary">患者问答触发以下情况时，系统会自动发送对应话术。读取失败时使用内置默认值。</p>
+    <section v-for="section in messageSideSections" :key="section.title">
+      <h2>{{ section.title }}</h2>
+      <div class="staff-panel staff-form">
+        <label v-for="field in section.fields" :key="field.key">
+          <span class="staff-field-label">
+            <span>{{ field.label }}<span v-if="field.required" class="staff-urgent"> *</span></span>
+          </span>
+          <span class="staff-meta mb-2">{{ field.description }}</span>
+          <textarea v-model="form[field.key]" :rows="field.rows" :placeholder="field.placeholder" class="ds-textarea" />
+        </label>
+      </div>
+    </section>
+  </SettingsPage>
 </template>

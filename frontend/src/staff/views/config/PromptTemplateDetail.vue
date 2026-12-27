@@ -175,7 +175,7 @@ onMounted(() => {
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+ <main class="staff-page">
  <AppHeader :title="isCreate ? '新建模板' : '模板详情'" @back="router.back" />
 
  <LoadingState v-if="loading" />
@@ -255,7 +255,7 @@ onMounted(() => {
 
  <template v-if="!isCreate && template">
  <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)]">
- <h2 class="text-body-sm font-medium text-text-secondary mb-[var(--spacer-8)] pl-[var(--spacer-12)] border-l-2 border-[var(--border-brand)]">模板信息</h2>
+ <h2 class="staff-section-title">模板信息</h2>
  <div class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
  <div class="ds-list-item ds-list-item--divider">
  <span class="ds-list-item__icon">

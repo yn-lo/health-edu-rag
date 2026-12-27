@@ -103,8 +103,8 @@ onMounted(() => {
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
- <AppHeader title="系统提示词" @back="router.back" />
+ <main class="staff-page">
+ <AppHeader title="系统提示词" show-create @create="router.push({ name: 'staff-config-prompt-create' })" @back="router.back" />
 
  <!-- 当前生效提示词（始终存在，不可删除） -->
  <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
@@ -148,47 +148,38 @@ onMounted(() => {
 
  <!-- 历史版本 -->
  <section class="px-[var(--spacer-16)] pt-[var(--spacer-24)]">
- <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
- <span class="block h-4 w-[3px] rounded-[var(--radius-sm)] bg-[var(--border-brand)]" />
- <span class="font-heading text-body-sm font-semibold text-text">版本历史</span>
- </div>
-
- <div class="rounded-[var(--radius-card-large)] bg-[var(--ai-gradient-soft)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
- <StatRow v-if="!loading && !failed" :stats="[
- { value: templates.length, label: '本页' },
- { value: activeCount, label: '生效' },
- { value: inactiveCount, label: '未生效' },
- ]" />
- </div>
-
- <div class="ds-search-box mt-[var(--spacer-12)]">
- <Search class="h-4 w-4 shrink-0 text-icon-brand" />
- <input v-model="search" type="text" placeholder="搜索内容" class="min-w-0 flex-1 border-none bg-transparent font-heading text-body-base text-text outline-none placeholder:text-text-tertiary">
- </div>
-
- <div class="mt-[var(--spacer-8)]">
-  <select v-model="filterActive" class="ds-input" @change="onFilterChange">
+ <h2 class="staff-section-title">版本历史</h2>
+ <div class="staff-search">
+  <div class="ds-search-box">
+   <Search :size="16" />
+   <input v-model="search" type="search" placeholder="搜索内容" class="min-w-0 flex-1">
+  </div>
+  <select v-model="filterActive" aria-label="版本状态" class="ds-input staff-category" @change="onFilterChange">
    <option value="all">全部状态</option>
    <option value="active">生效</option>
    <option value="inactive">未生效</option>
   </select>
  </div>
+ <StatRow v-if="!loading && !failed" :stats="[
+ { value: templates.length, label: '本页' },
+ { value: activeCount, label: '生效' },
+ { value: inactiveCount, label: '未生效' },
+ ]" />
  </section>
 
  <section class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
- <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
  <div v-if="loading" class="staff-state" role="status">加载中…</div>
  <button v-else-if="failed" class="staff-link" @click="load">读取版本失败，点击重试</button>
  <div v-else-if="templates.length > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
  <article
  v-for="t in templates"
  :key="t.id"
- class="ds-list-item ds-list-item--divider"
+ class="ds-list-item ds-list-item--divider staff-version"
  role="link"
  tabindex="0"
  :aria-label="`v${t.version}`"
  @click="goDetail(t)"
- @keydown.enter="goDetail(t)"
+ @keydown.enter.self="goDetail(t)"
  >
  <span
  class="ds-list-item__icon"
@@ -220,6 +211,7 @@ onMounted(() => {
  </span>
  <p class="mt-[var(--spacer-8)] text-body-sm text-text-tertiary">{{ search.trim() ? '没有匹配版本' : '暂无历史版本' }}</p>
  </div>
+ <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
  </section>
  </main>
 </template>

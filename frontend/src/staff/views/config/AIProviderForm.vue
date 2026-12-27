@@ -207,19 +207,19 @@ onMounted(() => {
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+ <main class="staff-page">
  <AppHeader :title="pageTitle" @back="router.back" />
 
  <!-- 表单字段 -->
  <section class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
  <!-- 基本信息 -->
  <div>
- <h3 class="text-body-sm font-medium text-text-secondary mb-[var(--spacer-8)] pl-[var(--spacer-12)] border-l-2 border-[var(--border-brand)]">基本信息</h3>
- <div class="flex flex-col gap-[var(--spacer-20)]">
+ <h3 class="staff-section-title">基本信息</h3>
+ <div class="staff-form staff-panel">
  <!-- 类型 -->
  <div>
  <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">类型</span>
- <div class="flex gap-[var(--spacer-24)] border-b border-[var(--border-neutral-l1)]">
+ <div class="staff-tabs">
  <button
  v-for="opt in typeOptions"
  :key="opt.value"
@@ -295,8 +295,8 @@ onMounted(() => {
 
  <!-- 生效方式：主备链位置与启用开关 -->
  <div>
- <h3 class="text-body-sm font-medium text-text-secondary mb-[var(--spacer-8)] pl-[var(--spacer-12)] border-l-2 border-[var(--border-brand)]">生效方式</h3>
- <div class="flex flex-col gap-[var(--spacer-20)]">
+ <h3 class="staff-section-title">生效方式</h3>
+ <div class="staff-form staff-panel">
  <div class="flex flex-col gap-[var(--spacer-4)]">
  <span class="text-body-sm text-text-secondary">主备链位置</span>
  <input v-model.number="form.priority" type="number" min="0" max="1000" class="ds-input" placeholder="0">
@@ -318,8 +318,8 @@ onMounted(() => {
 
  <!-- 高级配置 -->
  <div>
- <h3 class="text-body-sm font-medium text-text-secondary mb-[var(--spacer-8)] pl-[var(--spacer-12)] border-l-2 border-[var(--border-brand)]">高级配置</h3>
- <div class="flex flex-col gap-[var(--spacer-20)]">
+ <h3 class="staff-section-title">高级配置</h3>
+ <div class="staff-form staff-panel">
  <!-- LLM 类型：独立参数字段 -->
  <template v-if="form.provider_type === 'llm'">
  <div class="flex flex-col gap-[var(--spacer-4)]">

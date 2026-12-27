@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
-  ChartNoAxesColumn, ChevronRight, ClipboardCheck, FilePenLine, Hospital,
-  Link2, MessagesSquare, RefreshCw, SquarePen, TriangleAlert,
+  ChartNoAxesColumn, ChevronRight, ClipboardCheck, FilePenLine,
+  Link2, MessagesSquare, RefreshCw, SquarePen, ShieldAlert,
 } from '@lucide/vue'
 import { staffChatApi, wikiApi } from '@/shared'
 import { ADMIN_ROLES, ROLE_LABEL, SUPER_ADMIN_ROLE } from '@/shared/constants/roles'
+import { useBrandStore } from '@/stores/brand'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
+const brand = useBrandStore()
 const scope = computed(() => auth.user?.role === SUPER_ADMIN_ROLE ? '全院' : '本科室')
 const first = { page: 1, page_size: 1 }
 const tasks = computed(() => [
   {
-    label: '未处理危机', icon: TriangleAlert, to: { name: 'staff-crisis-events' },
+    label: '未处理危机', icon: ShieldAlert, to: { name: 'staff-crisis-events' },
     getCount: () => staffChatApi.listCrisisEvents({ ...first, handled: false }),
   },
   ...(auth.user && ADMIN_ROLES.includes(auth.user.role) ? [{
@@ -57,13 +59,15 @@ onUnmounted(() => document.removeEventListener('visibilitychange', onVisibilityC
 </script>
 
 <template>
-  <main>
+  <main class="staff-home">
     <header class="staff-heading">
-      <div class="staff-line">
-        <strong class="staff-brand"><Hospital :size="21" />健康宣教</strong>
-        <span v-if="auth.user" class="truncate">{{ auth.user.username }} · {{ ROLE_LABEL[auth.user.role] }}</span>
+      <div class="min-w-0">
+        <h1>工作台</h1>
+        <p v-if="auth.user" class="truncate">{{ brand.brand.org_name || brand.brand.name }} · {{ ROLE_LABEL[auth.user.role] }}</p>
       </div>
-      <h1>工作台</h1>
+      <RouterLink v-if="auth.user" :to="{ name: 'staff-profile' }" class="staff-avatar" :aria-label="auth.user.username + ' 的个人中心'">
+        {{ auth.user.username.charAt(0).toUpperCase() }}
+      </RouterLink>
     </header>
     <div class="staff-content">
       <section aria-labelledby="tasks">
@@ -73,29 +77,31 @@ onUnmounted(() => document.removeEventListener('visibilitychange', onVisibilityC
             {{ updating ? '正在更新' : updated }} <RefreshCw :size="14" />
           </button>
         </div>
-        <div class="staff-panel" aria-live="polite">
+        <div class="staff-tasks" aria-live="polite">
           <RouterLink
-            v-for="task in tasks" :key="task.label" :to="task.to" class="staff-row"
-            :class="{ 'staff-urgent': task.to.name === 'staff-crisis-events' && counts[task.label] }"
+            v-for="task in tasks" :key="task.label" :to="task.to" class="staff-task staff-panel"
+            :class="{ 'staff-crisis': task.to.name === 'staff-crisis-events' }"
           >
-            <component :is="task.icon" :size="21" />
-            <div class="grow">
+            <span class="staff-task-label">
+              <component :is="task.icon" :size="19" />
               {{ task.label }}
-              <small v-if="task.to.name === 'staff-crisis-events'">{{ scope }} · {{ counts[task.label] ? '请优先查看' : '危机事件' }}</small>
-            </div>
+            </span>
             <span v-if="counts[task.label] === null" class="staff-warning">加载失败</span>
             <b v-else>{{ counts[task.label] ?? '…' }}</b>
-            <ChevronRight :size="17" />
+            <span v-if="task.to.name === 'staff-crisis-events'" class="staff-crisis-link" :class="{ urgent: counts[task.label] }">
+              {{ scope }} · {{ counts[task.label] ? '优先查看' : '查看记录' }} <ChevronRight :size="15" />
+            </span>
+            <ChevronRight v-else :size="18" />
           </RouterLink>
         </div>
       </section>
       <section>
         <h2>常用工具</h2>
-        <div class="staff-panel staff-tools">
-          <RouterLink :to="{ name: 'staff-article-create' }"><SquarePen />新建文章</RouterLink>
-          <RouterLink :to="{ name: 'staff-references' }"><Link2 />跨科引用</RouterLink>
-          <RouterLink :to="{ name: 'staff-feedback-stats' }"><ChartNoAxesColumn />患者反馈</RouterLink>
-          <a href="/chat"><MessagesSquare />问答预览</a>
+        <div class="staff-tools">
+          <RouterLink :to="{ name: 'staff-article-create' }"><span class="staff-icon"><SquarePen /></span>新建文章</RouterLink>
+          <RouterLink :to="{ name: 'staff-references' }"><span class="staff-icon mint"><Link2 /></span>跨科引用</RouterLink>
+          <RouterLink :to="{ name: 'staff-feedback-stats' }"><span class="staff-icon amber"><ChartNoAxesColumn /></span>患者反馈</RouterLink>
+          <a href="/chat"><span class="staff-icon violet"><MessagesSquare /></span>问答预览</a>
         </div>
       </section>
     </div>

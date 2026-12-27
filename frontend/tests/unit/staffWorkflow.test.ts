@@ -66,7 +66,7 @@ test.each(['DOCTOR', 'DEPT_ADMIN', 'SUPER_ADMIN'] as const)('%s 仅显示有权�
   const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [], total: 6, page: 1, page_size: 1 })
   const { root, router } = await mount(Dashboard, role)
   await vi.waitFor(() => expect(root.textContent).toContain('加载失败'))
-  expect(root.querySelector('.staff-row')!.querySelector('b')).toBeNull()
+  expect(root.querySelector('a[href="/crisis-events"]')!.querySelector('b')).toBeNull()
   expect(root.querySelector('nav')?.textContent?.includes('管理')).toBe(role !== 'DOCTOR')
   expect(root.textContent?.includes('待审文章')).toBe(role !== 'DOCTOR')
   expect(list).toHaveBeenCalledWith(expect.objectContaining({ status: 'draft', only_mine: true }))
@@ -162,7 +162,7 @@ test('检索加载失败禁止保存，重试成功后只提交确认过的修�
 
 test.each(['DEPT_ADMIN', 'SUPER_ADMIN'] as const)('%s 的管理入口和范围相符', async role => {
   const { root } = await mount(ConfigHome, role)
-  const entries = [...root.querySelectorAll<HTMLAnchorElement>('a.staff-row')].map(link => link.getAttribute('href'))
+  const entries = [...root.querySelectorAll<HTMLAnchorElement>('main a')].map(link => link.getAttribute('href'))
   if (role === 'DEPT_ADMIN') {
     expect(entries).toEqual(['/config/accounts', '/config/invite-codes', '/config/rag'])
     expect(root.textContent).toContain('只读')

@@ -24,7 +24,6 @@ const reason = ref('')
 function changePage(next: number) {
   page.value = next
   void load()
-  window.scrollTo(0, 0)
 }
 
 function back() {

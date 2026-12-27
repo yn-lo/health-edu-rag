@@ -2,7 +2,7 @@
 /**
  * ConfigCrudPage — 配置 CRUD 列表页公共脚手架
  * 消除 SensitiveWord / SafetyRule / Department / Account 配置页的平行重复（jscpd clone）：
- * main 外壳 / AppHeader / 统计卡 / 搜索框 / 列表区(含空态) / 编辑弹窗壳(含底部按钮)。
+ * main 外壳 / AppHeader / 统计行 / 搜索框 / 列表区(含空态) / 编辑弹窗壳(含底部按钮)。
  * 页面只通过 props + 插槽提供差异：筛选(#toolbar)、头部备注(#header-note)、列表项(默认槽)、表单(#form)。
  */
 import type { Component } from 'vue'
@@ -57,28 +57,24 @@ defineSlots<{
   default?(): unknown
   /** 搜索框上方的备注/说明（可选） */
   'header-note'?(): unknown
-  /** 搜索框下方的筛选控件（可选，如下拉框/筛选区） */
+  /** 搜索框旁的筛选控件（可选，如下拉框/筛选区） */
   toolbar?(): unknown
+  pager?(): unknown
   /** 编辑弹窗表单主体 */
   form?(): unknown
 }>()
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+ <main class="staff-page">
   <AppHeader :title="title" show-create @create="emit('create')" @back="emit('back')" />
-
-  <section v-if="!loading && !failed && stats.length" class="mx-[var(--spacer-16)] mt-[var(--spacer-12)] rounded-[var(--radius-card-large)] bg-[var(--ai-gradient-soft)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
-   <StatRow :stats="stats" />
-  </section>
-
-  <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)] pb-[var(--spacer-8)]">
+  <div class="staff-content">
    <slot name="header-note" />
-   <DsSearchBox :model-value="search" :placeholder="searchPlaceholder" @update:model-value="emit('update:search', $event)" />
-   <slot name="toolbar" />
-  </section>
-
-  <section class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
+   <div class="staff-search">
+    <DsSearchBox :model-value="search" :placeholder="searchPlaceholder" @update:model-value="emit('update:search', $event)" />
+    <slot name="toolbar" />
+   </div>
+   <StatRow v-if="!loading && !failed && stats.length" :stats="stats" />
    <div v-if="loading" class="staff-state">加载中…</div>
    <div v-else-if="failed" class="staff-state" role="alert">
     列表加载失败
@@ -95,13 +91,14 @@ defineSlots<{
     <p v-if="!search && emptyDesc" class="mt-[var(--spacer-4)] text-body-sm text-text-tertiary">{{ emptyDesc }}</p>
     <button v-if="!search" type="button" class="ds-btn ds-btn--primary ds-btn--sm mt-[var(--spacer-16)]" @click="emit('create')">{{ createLabel }}</button>
    </div>
-  </section>
+   <slot name="pager" />
+  </div>
 
   <DsPopup :show="editorShow" @update:show="v => emit('update:editorShow', v)">
-   <div class="max-h-[85vh] overflow-y-auto p-[var(--spacer-16)] pb-[var(--spacer-24)]">
+   <div class="staff-sheet" role="dialog" :aria-label="editorTitle" :inert="!editorShow">
     <h3 class="mb-[var(--spacer-16)] text-heading-sm font-semibold text-text">{{ editorTitle }}</h3>
     <slot name="form" />
-    <div class="mt-[var(--spacer-16)] flex gap-[var(--spacer-12)]">
+    <div class="staff-commit">
      <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="emit('cancel')">取消</button>
      <button type="button" class="ds-btn ds-btn--primary ds-btn--block" @click="emit('save')">{{ saveLabel }}</button>
     </div>

@@ -2,19 +2,27 @@
 import { useRouter } from 'vue-router'
 import { AppHeader } from '@/shared/components'
 
-defineProps<{ title: string, loading: boolean, loaded: boolean }>()
-defineEmits<{ retry: [] }>()
+defineProps<{ title: string, loading: boolean, loaded: boolean, saving: boolean, disabled?: boolean, updatedAt: string }>()
+defineEmits<{ retry: [], save: [] }>()
 const router = useRouter()
 </script>
 
 <template>
-  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+  <main class="staff-page">
     <AppHeader :title="title" @back="router.back" />
     <div v-if="loading" class="staff-state" role="status">读取设置中…</div>
     <div v-else-if="!loaded" role="alert" class="staff-state">
       设置加载失败
       <button class="ds-btn ds-btn--secondary" @click="$emit('retry')">重新加载</button>
     </div>
-    <slot v-else />
+    <template v-else>
+      <div class="staff-content"><slot /></div>
+      <footer class="staff-save">
+        <span v-if="updatedAt" class="text-body-xs text-text-tertiary">上次更新<br>{{ updatedAt.slice(0, 19).replace('T', ' ') }}</span>
+        <button class="ds-btn ds-btn--primary" :disabled="saving || disabled" @click="$emit('save')">
+          {{ saving ? '保存中…' : '保存' }}
+        </button>
+      </footer>
+    </template>
   </main>
 </template>

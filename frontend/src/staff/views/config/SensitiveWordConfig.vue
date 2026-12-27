@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StaffRowActions from '@/staff/components/StaffRowActions.vue'
 import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 敏感词库 — CRUD（分类 + 分页）
@@ -7,7 +8,7 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, Pencil, Trash2 } from '@lucide/vue'
+import { AlertTriangle } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
 import { ConfigCrudPage, DsSwitchRow, CategoryFilterSelect } from '@/shared/components'
 import { configApi, usePagedList, useCrudEditor } from '@/shared'
@@ -34,19 +35,19 @@ const categoryOptions: { value: SensitiveWordCategory | 'all'; label: string }[]
  { value: 'all', label: '全部' },
  { value: 'suicide', label: '自杀' },
  { value: 'emergency', label: '急诊' },
- { value: 'injection', label: '注射' },
+ { value: 'injection', label: '注入攻击' },
 ]
 
 const formCategoryOptions: { value: SensitiveWordCategory; label: string }[] = [
  { value: 'suicide', label: '自杀' },
  { value: 'emergency', label: '急诊' },
- { value: 'injection', label: '注射' },
+ { value: 'injection', label: '注入攻击' },
 ]
 
 const categoryLabel: Record<SensitiveWordCategory, string> = {
  suicide: '自杀',
  emergency: '急诊',
- injection: '注射',
+ injection: '注入攻击',
 }
 
 
@@ -73,9 +74,10 @@ const { showEditor, editing, form, openCreate, openEdit, submit, remove } = useC
 })
 
 async function toggleActive(w: SensitiveWord) {
+ const isActive = !w.is_active
  try {
-  await configApi.updateSensitiveWord(w.id, { is_active: !w.is_active })
-  w.is_active = !w.is_active
+  await configApi.updateSensitiveWord(w.id, { is_active: isActive })
+  w.is_active = isActive
  } catch (e) {
   showFailToast(errmsg(e, '切换失败'))
  }
@@ -104,49 +106,20 @@ onMounted(load)
   @save="submit"
   @cancel="showEditor = false"
  >
-  <template #toolbar>
+  <template #pager>
    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
+  </template>
+  <template #toolbar>
    <CategoryFilterSelect v-model="filterCategory" :options="categoryOptions" @change="onFilterChange" />
   </template>
 
   <template #default>
-   <article
-    v-for="w in words"
-    :key="w.id"
-    class="ds-list-item ds-list-item--divider"
-   >
-    <span class="ds-list-item__icon ds-list-item__icon--brand">
-     <AlertTriangle :size="20" />
-    </span>
+   <article v-for="w in words" :key="w.id" class="ds-list-item ds-list-item--divider">
     <div class="ds-list-item__content">
      <span class="ds-list-item__title">{{ w.word }}</span>
-     <span class="ds-list-item__meta">
-      <span class="ds-tag ds-tag--default ds-tag--plain">{{ categoryLabel[w.category] }}</span>
-      <span>· {{ w.is_active ? '启用' : '停用' }}</span>
-     </span>
+     <span class="ds-list-item__meta">{{ categoryLabel[w.category] }} · {{ w.is_active ? '启用' : '停用' }}</span>
     </div>
-    <div class="ds-list-item__trailing">
-     <label class="ds-switch">
-      <input type="checkbox" class="ds-switch__input" v-model="w.is_active" @change="toggleActive(w)">
-      <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
-     </label>
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      aria-label="编辑"
-      @click="openEdit(w)"
-     >
-      <Pencil :size="16" />
-     </button>
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      aria-label="删除"
-      @click="remove(w)"
-     >
-      <Trash2 :size="16" />
-     </button>
-    </div>
+    <StaffRowActions :title="w.word" :active="w.is_active" @toggle="toggleActive(w)" @edit="openEdit(w)" @remove="remove(w)" />
    </article>
   </template>
 

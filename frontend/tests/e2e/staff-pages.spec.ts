@@ -1,3 +1,4 @@
+import { SUPER_ADMIN_ROLE } from '../../src/shared/constants/roles'
 import type { Page } from '@playwright/test'
 import { test, expect, ACCOUNTS, injectAuth } from './helpers'
 
@@ -118,6 +119,47 @@ test('科室管理员只有全院检索读取权限', { tag: '@staff-permission'
   const denied = await page.request.put(path, { headers: { Authorization: 'Bearer ' + access }, data: {} })
   expect(denied.status()).toBe(403)
   await checkWidth(page)
+})
+
+test('窄屏安全规则可切换状态、编辑并取消删除', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 })
+  await page.addInitScript(role => {
+    localStorage.setItem('hn_access_token', 'test')
+    localStorage.setItem('hn_user', JSON.stringify({ id: 1, role, username: 'admin' }))
+  }, SUPER_ADMIN_ROLE)
+  const path = '/api/staff/config/safety-rules'
+  const rule = { id: 7, name: '诊断越权检测', category: 'diagnosis', action: 'block',
+    pattern: '示例匹配表达式'.repeat(6), replacement: '', description: '', is_active: true }
+  const writes: string[] = []
+  await page.route('**' + path + '?*', route => route.fulfill({ json: { items: [rule], total: 1 } }))
+  await page.route('**' + path + '/7', route => {
+    writes.push(route.request().method())
+    return route.fulfill({ json: { ...rule, is_active: false } })
+  })
+  await page.goto('/staff/profile/config/safety-rules')
+  const pattern = page.locator('article code')
+  await expect(pattern).toHaveText(rule.pattern)
+  expect(await pattern.evaluate(el => el.clientWidth)).toBeGreaterThan(260)
+  await checkWidth(page)
+  const toggle = page.getByRole('switch', { name: '启用诊断越权检测' })
+  const updated = response(page, path + '/7', 'PUT')
+  await toggle.click()
+  expect((await updated).request().postDataJSON()).toEqual({ is_active: false })
+  await expect(toggle).not.toBeChecked()
+
+  const more = page.getByRole('button', { name: /更多操作/ })
+  await more.click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: '编辑安全规则' })
+  await expect(editor.getByPlaceholder('如 诊断越权检测')).toHaveValue(rule.name)
+  await editor.getByRole('button', { name: '取消' }).click()
+  await expect(editor).toBeHidden()
+  await more.click()
+  await page.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(page.getByText('确认删除')).toBeVisible()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(pattern).toBeVisible()
+  expect(writes).toEqual(['PUT'])
 })
 
 test('危机列表默认查询未处理事件', { tag: '@staff-events' }, async ({ authedPageStaff: page }) => {

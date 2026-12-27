@@ -7,12 +7,12 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  Plus, Ban, Search, ArrowRightLeft,
+  Plus, ChevronRight, Search, ArrowRightLeft,
   FileText, Building2, Clock, User,
-  AlertTriangle, Check, X,
+  AlertTriangle,
 } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
-import { AppHeader, PageShell, EmptyState, DsPopup } from '@/shared/components'
+import { AppHeader, EmptyState, DsPopup } from '@/shared/components'
 import { wikiApi, usePagedList, fmtDateTime, timeAgo } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { useAuthStore } from '@/stores/auth'
@@ -276,7 +276,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageShell :bottom-nav="false">
+  <main class="staff-page">
     <AppHeader title="跨科室引用" @back="router.back">
       <template #right>
         <button
@@ -308,16 +308,12 @@ onMounted(() => {
         >
       </div>
 
-      <!-- 状态胶囊 -->
-      <div class="flex flex-wrap gap-[var(--spacer-8)] mt-[var(--spacer-12)]">
+      <div class="staff-tabs staff-library-tabs mt-2">
         <button
           v-for="opt in statusChips"
           :key="opt.value"
           type="button"
-          class="inline-flex items-center h-8 px-[var(--spacer-12)] rounded-[var(--radius-full)] border text-body-sm font-medium whitespace-nowrap transition-colors"
-          :class="filterStatus === opt.value
-            ? 'border-[var(--brand-glow-border-strong)] bg-[var(--bg-brand-light)] text-text-brand'
-            : 'border-[var(--border-neutral-l1)] bg-transparent text-text-secondary hover:bg-[var(--bg-overlay-l1)] hover:text-text'"
+          :aria-pressed="filterStatus === opt.value"
           @click="onStatusChange(opt.value)"
         >{{ opt.label }}</button>
       </div>
@@ -334,19 +330,11 @@ onMounted(() => {
       </div>
       <EmptyState v-else-if="references.length === 0" :text="search ? '没有匹配的引用记录' : (filterDirection === 'outgoing' ? '暂无被引用记录' : '暂无引用记录，点击右上角 + 引用公开文章')" />
       <div v-else class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
-        <article
-          v-for="r in references"
-          :key="r.id"
-          class="ds-list-item ds-list-item--divider"
-          @click="viewDetail(r)"
+        <button
+          v-for="r in references" :key="r.id"
+          class="ds-list-item ds-list-item--divider text-left" @click="viewDetail(r)"
         >
-          <span
-            class="ds-list-item__icon"
-            :class="r.status === 'approved' ? 'ds-list-item__icon--success' : ''"
-          >
-            <ArrowRightLeft :size="20" />
-          </span>
-          <div class="ds-list-item__content">
+          <span class="ds-list-item__content">
             <span class="ds-list-item__title">
               {{ r.article_title }}
               <!-- 源文章变动提示 -->
@@ -375,38 +363,10 @@ onMounted(() => {
               <span>· {{ r.applicant_name }}</span>
               <span>· {{ timeAgo(r.created_at) }}</span>
             </span>
-          </div>
-          <div class="ds-list-item__trailing" @click.stop>
-            <span class="ds-tag ds-tag--plain" :class="statusTagVariant[r.status] ?? 'ds-tag--default'">{{ statusLabel[r.status] ?? r.status }}</span>
-            <template v-if="canReview && r.status === 'pending' && (isSuperAdmin || filterDirection === 'outgoing')">
-              <button
-                type="button"
-                class="ds-list-item__action-btn"
-                aria-label="通过"
-                @click="approve(r)"
-              >
-                <Check :size="16" />
-              </button>
-              <button
-                type="button"
-                class="ds-list-item__action-btn"
-                aria-label="驳回"
-                @click="reject(r)"
-              >
-                <X :size="16" />
-              </button>
-            </template>
-            <button
-              v-else-if="canReview && r.status === 'approved' && (isSuperAdmin || filterDirection === 'outgoing')"
-              type="button"
-              class="ds-list-item__action-btn"
-              aria-label="撤销"
-              @click="revoke(r)"
-            >
-              <Ban :size="16" />
-            </button>
-          </div>
-        </article>
+          </span>
+          <span class="ds-tag" :class="statusTagVariant[r.status]">{{ statusLabel[r.status] }}</span>
+          <ChevronRight :size="16" class="shrink-0 text-icon-tertiary" />
+        </button>
       </div>
 
       <!-- 分页 -->
@@ -551,5 +511,5 @@ onMounted(() => {
         </div>
       </div>
     </DsPopup>
-  </PageShell>
+  </main>
 </template>

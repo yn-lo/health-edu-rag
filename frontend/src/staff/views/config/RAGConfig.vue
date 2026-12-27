@@ -94,7 +94,7 @@ onMounted(load)
 </script>
 
 <template>
-  <main>
+  <main class="staff-page">
     <AppHeader title="知识检索" @back="router.back" />
     <div v-if="loading" class="staff-state">读取设置中…</div>
     <div v-else-if="!form" class="staff-state" role="alert">
@@ -116,21 +116,24 @@ onMounted(load)
               <small v-if="editable">{{ RAG_LIMITS[field.key].min }} 至 {{ RAG_LIMITS[field.key].max }}</small>
             </span>
             <input
-              v-if="editable" v-model.number="form[field.key]" class="staff-field max-w-24" type="number"
+              v-if="editable" v-model.number="form[field.key]" class="ds-input max-w-24 text-center" type="number"
               :step="RAG_LIMITS[field.key].max === 1 ? 'any' : 1" inputmode="decimal" :disabled="saving"
             >
             <span v-else>{{ form[field.key] }}</span>
           </label>
           <label v-if="section.title === '检索与排序'" class="staff-row">
             <span class="grow">结果重排</span>
-            <input v-if="editable" v-model="form.rerank_enabled" type="checkbox" :disabled="saving">
+            <span v-if="editable" class="ds-switch">
+              <input v-model="form.rerank_enabled" class="ds-switch__input" type="checkbox" :disabled="saving">
+              <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
+            </span>
             <span v-else>{{ form.rerank_enabled ? '已开启' : '已关闭' }}</span>
           </label>
         </div>
       </section>
       <template v-if="editable">
         <p v-for="error in changes.errors" :key="error" class="staff-urgent">{{ error }}</p>
-        <div class="staff-actions">
+        <div class="staff-save">
           <button class="ds-btn ds-btn--primary" :disabled="saving || !!changes.errors.length || !changes.summary.length" @click="save">保存全院设置</button>
         </div>
       </template>

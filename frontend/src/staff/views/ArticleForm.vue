@@ -317,7 +317,7 @@ onMounted(async () => {
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+ <main class="staff-page">
  <!-- 动作统一收敛到底部操作行（存为草稿/提交审核/直接发布），顶栏不再放保存按钮 -->
  <AppHeader :title="pageTitle" @back="router.back" />
 

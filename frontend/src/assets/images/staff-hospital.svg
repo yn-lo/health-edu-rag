@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 172 80" fill="none">
+  <defs>
+    <linearGradient id="walls" x2="0" y2="1">
+      <stop stop-color="#accaff" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#e1efff" stop-opacity=".1"/>
+    </linearGradient>
+    <path id="windows" d="M0 0h6m5 0h6m5 0h6M0 10h6m5 0h6m5 0h6"/>
+  </defs>
+  <circle cx="103" cy="72" r="71" fill="#dceaff"/>
+  <path fill="url(#walls)" d="M0 80V55H9V40H24V21H40V59H60V30H127V46H145V19H162V40H172V80Z"/>
+  <g stroke="#fff" stroke-width="1.5" stroke-linejoin="round" fill="url(#walls)">
+    <path d="M38 77V32L62 24H135L150 33V77"/>
+    <path d="M38 32H135V77H38ZM64 74V13L79 7H114L126 13V74"/>
+    <path d="M64 74V13H110V74"/>
+    <path d="M82 73V58H96V73"/>
+  </g>
+  <g stroke="#fff" stroke-width="5">
+    <path d="M87 21v17M78.5 29.5h17"/>
+    <use href="#windows" x="73" y="46"/>
+    <path d="M45 42h12m-12 10h12m-12 10h12m62-20h10m-10 10h10m-10 10h10"/>
+  </g>
+</svg>

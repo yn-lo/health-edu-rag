@@ -152,7 +152,7 @@ onMounted(load)
 </script>
 
 <template>
-  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+  <main class="staff-page">
     <AppHeader title="模型服务" @back="router.back">
       <template #right>
         <button
@@ -167,12 +167,12 @@ onMounted(load)
     </AppHeader>
 
     <!-- Hero 统计卡片：各能力的生效 provider 数 -->
-    <section v-if="providers.length > 0" class="mx-[var(--spacer-16)] mt-[var(--spacer-8)] rounded-[var(--radius-card-large)] bg-[var(--ai-gradient-soft)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
+    <section v-if="providers.length > 0" class="px-4">
       <StatRow :stats="heroStats" />
     </section>
 
     <!-- 主备链说明 -->
-    <section v-if="providers.length > 0" class="mx-[var(--spacer-16)] mt-[var(--spacer-12)]">
+    <section v-if="providers.length > 0" class="mx-4">
       <div class="flex gap-[var(--spacer-8)] rounded-[var(--radius-8)] bg-[var(--bg-brand-light)] px-[var(--spacer-12)] py-[var(--spacer-8)]">
         <Info :size="16" class="mt-[2px] shrink-0 text-icon-brand" />
         <p class="text-body-xs text-text-secondary">
@@ -195,10 +195,10 @@ onMounted(load)
       模型服务加载失败
       <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
     </div>
-    <section v-else-if="sections.length > 0" class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] pb-[var(--spacer-8)]">
+    <section v-else-if="sections.length > 0" class="flex flex-col gap-5 px-4 pt-2">
       <div v-for="s in sections" :key="s.type">
         <div class="mb-[var(--spacer-8)] flex items-center justify-between px-[var(--spacer-4)]">
-          <h2 class="flex items-center gap-[var(--spacer-6)] text-body-sm font-medium text-text-secondary">
+          <h2 class="flex items-center gap-2 text-heading-sm font-semibold">
             <component :is="s.icon" :size="14" class="text-icon-brand" />
             {{ s.label }}
           </h2>
@@ -213,22 +213,13 @@ onMounted(load)
             v-for="item in s.items"
             :key="item.provider.id"
             class="ds-list-item ds-list-item--divider cursor-pointer"
-            :class="{ 'opacity-60': item.role === 'inactive' }"
             @click="router.push({ name: 'staff-config-ai-provider-edit', params: { id: item.provider.id } })"
           >
-            <span
-              class="ds-list-item__icon"
-              :class="item.role === 'main' ? 'ds-list-item__icon--brand' : item.role === 'backup' ? 'ds-list-item__icon--success' : ''"
-            >
-              <component :is="s.icon" :size="20" />
-            </span>
             <div class="ds-list-item__content">
-              <div class="ds-list-item__title flex items-center gap-[var(--spacer-6)]">
-                <span class="min-w-0 flex-1 truncate">{{ item.provider.name }}</span>
-                <span class="shrink-0" :class="roleClass(item)">{{ roleLabel(item) }}</span>
-              </div>
+              <span class="ds-list-item__title">{{ item.provider.name }}</span>
               <span class="ds-list-item__meta">
-                <span class="truncate">{{ item.provider.model_name }}</span>
+                <span :class="roleClass(item)">{{ roleLabel(item) }}</span>
+                <span>{{ item.provider.model_name }}</span>
                 <span v-if="item.provider.dimension">· 维度 {{ item.provider.dimension }}</span>
                 <span v-if="item.role !== 'main'">· 优先级 {{ item.provider.priority }}</span>
               </span>
@@ -249,7 +240,7 @@ onMounted(load)
                   }"
                 />
               </button>
-              <label class="ds-switch ds-switch--sm">
+              <label class="ds-switch">
                 <input type="checkbox" class="ds-switch__input" :checked="item.provider.is_active" :aria-label="item.provider.name" :disabled="switching" @click.prevent="toggleActive(item.provider)">
                 <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
               </label>

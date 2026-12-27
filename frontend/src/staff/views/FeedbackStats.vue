@@ -8,7 +8,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { CheckCircle2, CircleDot, CircleX } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
-import { AppHeader, PageShell, EmptyState } from '@/shared/components'
+import { AppHeader, EmptyState, StatRow } from '@/shared/components'
 import { staffChatApi, fmtDateTime } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { feedbackLabel } from '@/shared/constants/feedback'
@@ -58,8 +58,8 @@ onMounted(loadStats)
 </script>
 
 <template>
-  <PageShell :bottom-nav="false">
-    <AppHeader title="反馈统计" @back="router.back" />
+  <main class="staff-page">
+    <AppHeader title="患者反馈" @back="router.back" />
 
     <div v-if="loading" class="staff-state">正在加载…</div>
     <div v-else-if="failed" class="staff-state" role="alert">
@@ -67,17 +67,15 @@ onMounted(loadStats)
       <button class="ds-btn ds-btn--secondary" @click="loadStats">重新加载</button>
     </div>
     <div v-else class="staff-content">
-      <h2>患者反馈 · {{ stats.total }} 条</h2>
+      <h2>全部反馈 · {{ stats.total }} 条</h2>
       <div class="staff-panel staff-record">
-        <div class="staff-line">
-          <span>解决率</span>
-          <strong>{{ resolveRate === null ? '暂无数据' : resolveRate + '%' }}</strong>
-        </div>
-        <div class="staff-line mt-4">
-          <span>已解决 {{ stats.solved }}</span>
-          <span>部分解决 {{ stats.partial }}</span>
-          <span>未解决 {{ stats.unsolved }}</span>
-        </div>
+        <span class="staff-meta">解决率</span>
+        <strong class="block text-heading-2xl text-text-brand">{{ resolveRate === null ? '暂无数据' : resolveRate + '%' }}</strong>
+        <StatRow :stats="[
+          { value: stats.solved, label: '已解决' },
+          { value: stats.partial, label: '部分解决' },
+          { value: stats.unsolved, label: '未解决' },
+        ]" />
       </div>
       <h2>最近反馈</h2>
       <EmptyState v-if="recent.length === 0" text="暂无患者反馈" />
@@ -111,5 +109,5 @@ onMounted(loadStats)
         </article>
       </div>
     </div>
-  </PageShell>
+  </main>
 </template>

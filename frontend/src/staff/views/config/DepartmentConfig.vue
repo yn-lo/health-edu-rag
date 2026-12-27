@@ -7,7 +7,8 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { Pencil, Trash2, Building2, ChevronDown } from '@lucide/vue'
+import StaffRowActions from '@/staff/components/StaffRowActions.vue'
+import { Eye, EyeOff, Building2, ChevronDown, CornerDownRight } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
 import { ConfigCrudPage, DsSwitchRow, ConfigFormField } from '@/shared/components'
 import { baseApi, useCrudEditor } from '@/shared'
@@ -153,7 +154,8 @@ const parentCandidates = computed<{ id: number; label: string; depth: number }[]
  return out
 })
 
-async function toggleActive(node: DepartmentTreeNode, isActive: boolean) {
+async function toggleActive(node: DepartmentTreeNode) {
+ const isActive = !node.is_active
  try {
  await baseApi.updateDepartment(node.id, { is_active: isActive })
  node.is_active = isActive
@@ -201,53 +203,22 @@ onMounted(load)
  >
   <template #default>
    <article
-    v-for="row in filteredRows"
-    :key="row.node.id"
-    class="ds-list-item ds-list-item--divider"
-    :style="{ paddingLeft: `calc(var(--spacer-16) + ${row.depth * 20}px)` }"
+    v-for="{ node, depth } in filteredRows"
+    :key="node.id"
+    class="ds-list-item ds-list-item--divider staff-dept"
+    :style="{ '--depth': depth }"
    >
-    <span
-     class="ds-list-item__icon"
-     :class="row.node.is_active ? 'ds-list-item__icon--brand' : 'ds-list-item__icon--medical'"
-    >
-     <Building2 :size="20" />
-    </span>
+    <CornerDownRight v-if="depth" class="shrink-0 text-icon-tertiary" :size="16" />
     <div class="ds-list-item__content">
-     <span class="ds-list-item__title">{{ row.node.name }}</span>
-     <span class="ds-list-item__meta">
-      <span v-if="row.node.description" class="truncate">{{ row.node.description }}</span>
-     </span>
+     <span class="ds-list-item__title">{{ node.name }}</span>
+     <span class="ds-list-item__meta">{{ node.is_public ? '对患者公开' : '私有' }} · {{ node.is_active ? '启用' : '停用' }}</span>
+     <span v-if="node.description" class="text-body-sm text-text-tertiary">{{ node.description }}</span>
     </div>
-    <div class="ds-list-item__trailing">
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      :aria-label="row.node.is_public ? '设为私有' : '设为公开'"
-      @click="togglePublic(row.node)"
-     >
-      <span class="ds-tag ds-tag--plain ds-tag--md" :class="row.node.is_public ? 'ds-tag--primary' : 'ds-tag--default'">{{ row.node.is_public ? '公开' : '私有' }}</span>
+    <StaffRowActions :title="node.name" :active="node.is_active" @toggle="toggleActive(node)" @edit="openEdit(node)" @remove="remove(node)">
+     <button class="ds-menu-row" @click="togglePublic(node)">
+      <component :is="node.is_public ? EyeOff : Eye" :size="19" />{{ node.is_public ? '设为私有' : '设为公开' }}
      </button>
-     <label class="ds-switch">
-      <input type="checkbox" class="ds-switch__input" :checked="row.node.is_active" @change="toggleActive(row.node, ($event.target as HTMLInputElement).checked)">
-      <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
-     </label>
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      aria-label="编辑"
-      @click="openEdit(row.node)"
-     >
-      <Pencil :size="16" />
-     </button>
-     <button
-      type="button"
-      class="ds-list-item__action-btn"
-      aria-label="删除"
-      @click="remove(row.node)"
-     >
-      <Trash2 :size="16" />
-     </button>
-    </div>
+    </StaffRowActions>
    </article>
   </template>
 

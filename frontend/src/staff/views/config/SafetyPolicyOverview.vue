@@ -130,7 +130,7 @@ onMounted(load)
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+ <main class="staff-page">
  <AppHeader title="安全策略总览" @back="router.back" />
 
  <div v-if="loading" class="flex items-center justify-center py-[var(--spacer-48)]">
@@ -139,21 +139,21 @@ onMounted(load)
 
  <div v-else-if="policy" class="px-[var(--spacer-16)] pt-[var(--spacer-8)] pb-[var(--spacer-16)] flex flex-col gap-[var(--spacer-24)]">
  <!-- Hero -->
- <div class="ds-card p-[var(--spacer-20)] bg-[var(--ai-gradient-soft)]">
+ <div class="staff-panel px-4">
  <StatRow :stats="heroStats" />
  </div>
 
  <!-- 输入敏感词 -->
  <section>
- <div class="flex items-center justify-between mb-[var(--spacer-8)]">
+ <div class="staff-line">
  <SectionHeading text="输入敏感词" />
- <button type="button" class="text-body-xs text-text-brand" @click="goEdit('staff-config-sensitive-words')">管理 →</button>
+ <button type="button" class="staff-link" @click="goEdit('staff-config-sensitive-words')">管理 →</button>
  </div>
  <div class="flex flex-col gap-[var(--spacer-12)]">
  <div
  v-for="sec in wordSections"
  :key="sec.category"
- class="rounded-[var(--radius-card-soft)] border border-[var(--border-neutral-l1)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]"
+ class="staff-panel p-4"
  >
  <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
  <AlertTriangle class="h-4 w-4 text-[var(--status-error-default)]" />
@@ -179,15 +179,15 @@ onMounted(load)
 
  <!-- 输出安全规则 -->
  <section>
- <div class="flex items-center justify-between mb-[var(--spacer-8)]">
+ <div class="staff-line">
  <SectionHeading text="输出安全规则" />
- <button type="button" class="text-body-xs text-text-brand" @click="goEdit('staff-config-safety-rules')">管理 →</button>
+ <button type="button" class="staff-link" @click="goEdit('staff-config-safety-rules')">管理 →</button>
  </div>
  <div class="flex flex-col gap-[var(--spacer-12)]">
  <div
  v-for="group in groupedRules"
  :key="group.category"
- class="rounded-[var(--radius-card-soft)] border border-[var(--border-neutral-l1)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]"
+ class="staff-panel p-4"
  >
  <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
  <ShieldCheck class="h-4 w-4 text-icon-brand" />
@@ -197,7 +197,7 @@ onMounted(load)
  <div
  v-for="(rule, idx) in group.rules"
  :key="idx"
- class="rounded-[var(--radius-card-soft)] bg-[var(--bg-base-default)] px-[var(--spacer-10)] py-[var(--spacer-8)]"
+ class="rounded-xl bg-surface p-3"
  >
  <div class="flex items-center gap-[var(--spacer-6)] mb-[var(--spacer-4)]">
  <span class="inline-block rounded-[var(--radius-full)] px-[var(--spacer-6)] py-[1px] text-body-xs font-medium leading-none"
@@ -215,15 +215,15 @@ onMounted(load)
 
  <!-- 安全话术 -->
  <section>
- <div class="flex items-center justify-between mb-[var(--spacer-8)]">
+ <div class="staff-line">
  <SectionHeading text="安全话术" />
- <button type="button" class="text-body-xs text-text-brand" @click="goEdit('staff-config-safety-messages')">管理 →</button>
+ <button type="button" class="staff-link" @click="goEdit('staff-config-safety-messages')">管理 →</button>
  </div>
  <div class="flex flex-col gap-[var(--spacer-8)]">
  <div
  v-for="f in messageFields"
  :key="f.key"
- class="rounded-[var(--radius-card-soft)] border border-[var(--border-neutral-l1)] bg-[var(--bg-base-secondary)] px-[var(--spacer-12)] py-[var(--spacer-10)]"
+ class="staff-panel p-4"
  >
  <div class="flex items-center gap-[var(--spacer-6)] mb-[var(--spacer-4)]">
  <MessageSquareWarning class="h-3.5 w-3.5 text-icon-brand" />

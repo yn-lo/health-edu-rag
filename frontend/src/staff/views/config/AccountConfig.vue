@@ -7,9 +7,9 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  */
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { UserCog, Eye, EyeOff } from '@lucide/vue'
+import { UserCog } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
-import { ConfigCrudPage } from '@/shared/components'
+import { ConfigCrudPage, DsPasswordField } from '@/shared/components'
 import { authApi, errmsg, usePagedList, useDepartmentOptions } from '@/shared'
 import { useAuthStore } from '@/stores/auth'
 import { ROLE_LABEL, STAFF_ROLES, PATIENT_ROLES, SUPER_ADMIN_ROLE, DEFAULT_STAFF_ROLE, type UserRole } from '@/shared/constants/roles'
@@ -69,7 +69,6 @@ const heroStats = computed(() => [
 
 
 const showEditor = ref(false)
-const showPassword = ref(false)
 const form = ref<StaffAccountCreateRequest>(defaultForm())
 
 function defaultForm(): StaffAccountCreateRequest {
@@ -158,9 +157,11 @@ onMounted(() => {
   @save="submit"
   @cancel="showEditor = false"
  >
-  <template #toolbar>
+  <template #pager>
    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
-   <div class="mt-[var(--spacer-12)] grid grid-cols-2 gap-[var(--spacer-8)]">
+  </template>
+  <template #toolbar>
+   <div class="staff-selects">
     <select v-model="filterRole" aria-label="角色" class="ds-input min-w-0">
      <option value="all">全部角色</option>
      <option v-for="r in ALL_ROLES" :key="r" :value="r">{{ ROLE_LABEL[r] }}</option>
@@ -171,8 +172,8 @@ onMounted(() => {
      <option value="locked">已锁定</option>
      <option v-if="isSuperAdmin" value="deleted">已删除</option>
     </select>
-    <button v-if="deptError" type="button" class="staff-link col-span-2" @click="loadDepts">科室加载失败，点击重试</button>
-    <select v-else-if="isSuperAdmin" v-model="filterDept" aria-label="主科室" class="ds-input col-span-2 min-w-0">
+    <button v-if="deptError" type="button" class="staff-link" @click="loadDepts">科室加载失败，点击重试</button>
+    <select v-else-if="isSuperAdmin" v-model="filterDept" aria-label="主科室" class="ds-input min-w-0">
      <option value="all">全部科室</option>
      <option v-for="opt in deptOptions" :key="String(opt.id)" :value="opt.id">{{ opt.label }}</option>
     </select>
@@ -183,21 +184,23 @@ onMounted(() => {
    <article
     v-for="a in accounts"
     :key="a.id"
-    class="ds-list-item ds-list-item--divider cursor-pointer"
-    @click="router.push({ name: 'staff-config-account-detail', params: { id: a.id } })"
+    class="ds-list-item ds-list-item--divider"
    >
-    <div class="ds-list-item__content">
-     <span class="ds-list-item__title">
-      {{ a.username }}<span v-if="a.id === currentUserId" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
+    <button class="staff-person" @click="router.push({ name: 'staff-config-account-detail', params: { id: a.id } })">
+     <span class="staff-initial" aria-hidden="true">{{ a.username.charAt(0).toUpperCase() }}</span>
+     <span class="ds-list-item__content">
+      <span class="ds-list-item__title">
+       {{ a.username }}<span v-if="a.id === currentUserId" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
+      </span>
+      <span class="ds-list-item__meta flex-wrap">
+       <span class="ds-tag ds-tag--primary ds-tag--plain">{{ ROLE_LABEL[a.role] }}</span>
+       <span v-if="a.primary_dept_name" class="text-body-xs text-text-tertiary">{{ a.primary_dept_name }}</span>
+       <span class="whitespace-nowrap" :class="{ 'staff-urgent': a.is_deleted || !a.is_active }">{{ a.is_deleted ? '已删除' : (a.is_active ? '正常' : '已锁定') }}</span>
+      </span>
      </span>
-     <span class="ds-list-item__meta flex-wrap">
-      <span class="ds-tag ds-tag--primary ds-tag--plain">{{ ROLE_LABEL[a.role] }}</span>
-      <span v-if="a.primary_dept_name" class="text-body-xs text-text-tertiary">{{ a.primary_dept_name }}</span>
-      <span class="whitespace-nowrap">{{ a.is_deleted ? '已删除' : (a.is_active ? '正常' : '已锁定') }}</span>
-     </span>
-    </div>
-    <div class="ds-list-item__trailing" @click.stop>
-     <label class="ds-switch ds-switch--sm" :class="{ 'pointer-events-none opacity-50': a.id === currentUserId || a.is_deleted }">
+    </button>
+    <div class="ds-list-item__trailing">
+     <label class="ds-switch" :class="{ 'pointer-events-none opacity-50': a.id === currentUserId || a.is_deleted }">
       <input type="checkbox" class="ds-switch__input" :aria-label="`启用账号 ${a.username}`" :checked="a.is_active" :disabled="a.id === currentUserId || a.is_deleted || pendingLock !== null" @click.prevent="toggleLock(a)">
       <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
      </label>
@@ -213,17 +216,11 @@ onMounted(() => {
     </div>
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">密码<span class="text-[var(--status-error-default)]">*</span></span>
-     <div class="ds-field-wrap">
-      <input v-model="form.password" :type="showPassword ? 'text' : 'password'" placeholder="至少 8 位，含字母和数字">
-      <button type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center p-0 text-icon-tertiary hover:text-icon" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
-       <Eye v-if="showPassword" class="h-4 w-4" />
-       <EyeOff v-else class="h-4 w-4" />
-      </button>
-     </div>
+     <DsPasswordField v-if="showEditor" v-model="form.password" aria-label="密码" autocomplete="new-password" placeholder="至少 8 位，含字母和数字" />
     </div>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">角色</span>
-     <div class="flex gap-[var(--spacer-24)] border-b border-[var(--border-neutral-l1)] no-scrollbar overflow-x-auto">
+     <div class="staff-tabs">
       <button
        v-for="opt in formRoleOptions"
        :key="opt.value"

@@ -36,7 +36,6 @@ function filter() {
 function changePage(next: number) {
   page.value = next
   void load()
-  window.scrollTo(0, 0)
 }
 
 async function handle(event: CrisisEventItem) {

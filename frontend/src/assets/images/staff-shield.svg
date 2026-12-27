@@ -1,0 +1,38 @@
+<svg viewBox="0 0 200 172" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <defs>
+    <linearGradient id="glass" x2=".8" y2=".9">
+      <stop stop-color="#fff" stop-opacity=".94"/>
+      <stop offset=".52" stop-color="#b2efff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#70b6ff" stop-opacity=".22"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".4" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".67" stop-color="#b3eaff" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#def8ff"/>
+    </linearGradient>
+    <linearGradient id="face" x2=".65" y2="1">
+      <stop stop-color="#f2ffff"/>
+      <stop offset="1" stop-color="#a6ddff"/>
+    </linearGradient>
+    <path id="shield" d="M0-57C16-46 33-42 48-40Q54-39 54-32V-9C54 24 32 49 4 63Q0 65-4 63C-32 49-54 24-54-9V-32Q-54-39-48-40C-33-42-16-46 0-57Z"/>
+    <path id="cross" d="M-10-22Q-10-26-6-26H6Q10-26 10-22V-10H22Q26-10 26-6V6Q26 10 22 10H10V22Q10 26 6 26H-6Q-10 26-10 22V10H-22Q-26 10-26 6V-6Q-26-10-22-10H-10Z"/>
+  </defs>
+  <g stroke="#e4fbff">
+    <ellipse cx="113" cy="91" rx="108" ry="55" transform="rotate(-34 113 91)" opacity=".35"/>
+    <circle cx="112" cy="86" r="86" opacity=".14"/>
+    <circle cx="112" cy="86" r="76" opacity=".15" stroke-dasharray="2 6"/>
+    <path d="M8 84H23L30 72 40 101 48 84H60M160 84H172L180 66 190 95 197 84H209" opacity=".7" stroke-width="1.8" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(111 84) rotate(11) skewY(-6) scale(.94 1)">
+    <use href="#shield" x="8" y="5" fill="#165bd4" fill-opacity=".45" stroke="#c4f7ff" stroke-opacity=".6"/>
+    <use href="#shield" fill="url(#glass)" stroke="url(#edge)" stroke-width="2"/>
+    <use href="#shield" transform="scale(.84)" fill="#1469f6" fill-opacity=".24" stroke="url(#edge)"/>
+    <use href="#cross" x="4" y="6" fill="#166bdc" fill-opacity=".55"/>
+    <use href="#cross" x="2" y="3" fill="url(#face)"/>
+    <use href="#cross" fill="#fff"/>
+  </g>
+  <path d="M21 132C23 155 69 145 114 121S197 53 196 32" stroke="url(#edge)" stroke-width="1.4"/>
+  <circle cx="75" cy="138" r="4" fill="#fff"/>
+  <circle cx="174" cy="43" r="5" fill="url(#face)"/>
+  <path d="M46 24Q47 34 56 35Q47 36 46 46Q45 36 36 35Q45 34 46 24ZM174 117Q175 124 182 125Q175 126 174 133Q173 126 166 125Q173 124 174 117Z" fill="#fff" opacity=".88"/>
+</svg>

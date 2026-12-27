@@ -33,6 +33,14 @@ const form = reactive({
   favicon_url: '',
 })
 
+const identityFields = [
+  { key: 'name', label: '品牌名称', hint: '显示在 Logo 旁，留空使用默认名称。' },
+  { key: 'wordmark', label: '品牌字标', hint: '显示在登录、注册和关于我们页面。' },
+  { key: 'org_name', label: '单位名称', hint: '用于机构署名，留空则隐藏。' },
+  { key: 'slogan', label: '系统标语', hint: '用于登录页和关于我们页面，可输入 \\n 换行。' },
+  { key: 'site_title', label: '站点标题', hint: '显示在患者端和医护端的浏览器标签上。' },
+] as const
+
 const logoPreview = computed(() => form.logo_url || logoFallback)
 
 /** URL 校验：空串允许（回退默认），否则须为站内路径或 http(s) 地址（与后端一致，拒绝伪协议）。 */
@@ -70,7 +78,7 @@ async function load() {
     form.logo_url = c.logo_url
     form.favicon_url = c.favicon_url
     updated_at.value = c.updated_at
-  loaded.value = true
+    loaded.value = true
   } catch (e) {
     showFailToast(errmsg(e, '加载失败'))
   } finally {
@@ -123,121 +131,57 @@ onMounted(load)
 </script>
 
 <template>
- <SettingsPage title="品牌配置" :loading="loading" :loaded="loaded" @retry="load">
- <section class="px-[var(--spacer-16)] py-[var(--spacer-16)]">
- <div class="mb-[var(--spacer-16)] rounded-[var(--radius-card-soft)] bg-[var(--ai-gradient-soft)] p-[var(--spacer-16)]">
- <h2 class="text-[var(--body-lg-strong-font-size)] font-semibold text-text">品牌配置</h2>
- <p class="mt-[var(--spacer-4)] text-body-sm text-text-secondary">单例配置，影响患者端与医护端的 Logo、品牌名称、单位名称、浏览器标题与 favicon。仅超级管理员可修改。</p>
- </div>
-
- <div class="flex flex-col gap-[var(--spacer-12)]">
- <!-- 品牌名称 -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">品牌名称</span>
- <span class="ds-pill ds-pill--sm">≤ {{ BRAND_LIMITS.name }}</span>
- </div>
- <input v-model="form.name" type="text" class="ds-input ds-input--secondary" placeholder="如：Health Edu RAG">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">展示于 Logo 旁的主名称；留空则回退默认值。</p>
- <p v-if="errors.name" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.name }}</p>
- </div>
-
- <!-- 品牌字标 -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">品牌字标</span>
- <span class="ds-pill ds-pill--sm">≤ {{ BRAND_LIMITS.wordmark }}</span>
- </div>
- <input v-model="form.wordmark" type="text" class="ds-input ds-input--secondary" placeholder="如：HEALTH EDU RAG">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">登录/注册页与「关于我们」页顶部的横排字标，建议大写；留空则回退默认值。</p>
- <p v-if="errors.wordmark" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.wordmark }}</p>
- </div>
-
- <!-- 单位名称 -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">单位名称</span>
- <span class="ds-pill ds-pill--sm">≤ {{ BRAND_LIMITS.org_name }}</span>
- </div>
- <input v-model="form.org_name" type="text" class="ds-input ds-input--secondary" placeholder="如：某某市第一人民医院">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">展示于登录 / 注册 / 忘记密码页的品牌行与标语之间；留空则不显示。</p>
- <p v-if="errors.org_name" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.org_name }}</p>
- </div>
-
- <!-- 系统标语 -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">系统标语</span>
- <span class="ds-pill ds-pill--sm">≤ {{ BRAND_LIMITS.slogan }}</span>
- </div>
- <input v-model="form.slogan" type="text" class="ds-input ds-input--secondary" placeholder="例如：智能健康\n宣教平台">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">统一驱动登录页大标题与「关于我们」页副标题；留空则两处各自使用默认文案。</p>
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">支持用 \n 表示换行：输入「智能健康\n宣教平台」即显示为两行。</p>
- <p v-if="errors.slogan" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.slogan }}</p>
- </div>
-
- <!-- 站点标题 -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">站点标题</span>
- <span class="ds-pill ds-pill--sm">≤ {{ BRAND_LIMITS.site_title }}</span>
- </div>
- <input v-model="form.site_title" type="text" class="ds-input ds-input--secondary" placeholder="如：健康宣教平台">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">浏览器标签标题。患者端显示为「患者端 - 站点标题」，医护端为「医护端 - 站点标题」；留空则回退默认标题。</p>
- <p v-if="errors.site_title" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.site_title }}</p>
- </div>
-
- <!-- Logo -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-8)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">Logo 图片</span>
- <span class="ds-pill ds-pill--sm">≤ 5MB</span>
- </div>
- <div class="mb-[var(--spacer-8)] flex items-center gap-[var(--spacer-12)]">
- <img :src="logoPreview" alt="Logo 预览" class="h-16 w-16 shrink-0 rounded-[var(--radius-card-soft)] bg-[var(--bg-base-default)] object-contain p-[var(--spacer-4)] shadow-[var(--shadow-sm)]">
- <label class="ds-btn ds-btn--secondary ds-btn--sm">
-  {{ uploading ? '上传中…' : '上传图片' }}
-  <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" :disabled="uploading" @change="onPick('logo_url', $event)">
- </label>
- </div>
- <input v-model="form.logo_url" type="text" class="ds-input ds-input--secondary" placeholder="留空使用默认 Logo，或填写图片地址">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">建议正方形 PNG，透明背景更佳。留空则使用内置 Logo。</p>
- <p v-if="errors.logo_url" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.logo_url }}</p>
- </div>
-
- <!-- favicon -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-8)] flex items-center gap-[var(--spacer-8)]">
- <span class="text-body-sm text-text-secondary">favicon（浏览器图标）</span>
- </div>
- <div class="mb-[var(--spacer-8)] flex items-center gap-[var(--spacer-12)]">
- <img v-if="form.favicon_url" :src="form.favicon_url" alt="favicon 预览" class="h-8 w-8 shrink-0 rounded-[var(--radius-card-soft)] bg-[var(--bg-base-default)] object-contain p-[var(--spacer-4)] shadow-[var(--shadow-sm)]">
- <label class="ds-btn ds-btn--secondary ds-btn--sm">
-  上传图片
-  <input type="file" accept="image/png,image/x-icon" class="hidden" :disabled="uploading" @change="onPick('favicon_url', $event)">
- </label>
- </div>
- <input v-model="form.favicon_url" type="text" class="ds-input ds-input--secondary" placeholder="留空则使用浏览器默认，或填写图标地址">
- <p v-if="errors.favicon_url" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.favicon_url }}</p>
- </div>
-
- <!-- 官网链接 -->
- <div class="rounded-[var(--radius-card-soft)] border border-[var(--border-brand)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
- <div class="mb-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">官网链接</span>
- </div>
- <input v-model="form.site_url" type="text" class="ds-input ds-input--secondary" placeholder="如：https://www.example.com">
- <p class="mt-[var(--spacer-4)] text-body-xs text-text-tertiary">展示于「关于我们」页底部；留空则隐藏该行。须为 http(s) 绝对地址。</p>
- <p v-if="errors.site_url" class="mt-[var(--spacer-4)] text-body-xs text-[var(--status-error-default)]">{{ errors.site_url }}</p>
- </div>
- </div>
-
- <div class="mt-[var(--spacer-24)] flex items-center justify-between">
- <span v-if="updated_at" class="ds-pill ds-pill--sm">
- 上次更新：{{ updated_at.slice(0, 19).replace('T', ' ') }}
- </span>
- <button type="button" class="ds-btn ds-btn--primary ml-auto" :disabled="saving || loading || hasError" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
- </div>
- </section>
- </SettingsPage>
+  <SettingsPage title="医院品牌" :loading="loading" :loaded="loaded" :updated-at="updated_at" :saving="saving" :disabled="hasError || uploading" @retry="load" @save="save">
+    <p class="staff-summary">全院共用，保存后会同步更新患者端和医护端。</p>
+    <section>
+      <h2>品牌信息</h2>
+      <div class="staff-panel staff-form">
+        <label v-for="field in identityFields" :key="field.key">
+          <span class="staff-field-label">
+            {{ field.label }}
+            <small>{{ form[field.key].length }} / {{ BRAND_LIMITS[field.key] }}</small>
+          </span>
+          <input v-model="form[field.key]" class="ds-input" :placeholder="field.label">
+          <span v-if="errors[field.key]" class="ds-field-error">{{ errors[field.key] }}</span>
+          <span v-else class="staff-meta">{{ field.hint }}</span>
+        </label>
+        <label>
+          <span class="staff-field-label">官网链接</span>
+          <input v-model="form.site_url" class="ds-input" placeholder="https://www.example.com">
+          <span v-if="errors.site_url" class="ds-field-error">{{ errors.site_url }}</span>
+          <span v-else class="staff-meta">显示在关于我们页面，留空则隐藏。</span>
+        </label>
+      </div>
+    </section>
+    <section>
+      <h2>品牌图标</h2>
+      <div class="staff-panel staff-form">
+        <div>
+          <label for="logo-url" class="staff-field-label">Logo 图片 <small>最大 5 MB</small></label>
+          <div class="mb-3 flex items-center gap-3">
+            <img :src="logoPreview" alt="Logo 预览" class="h-16 w-16 rounded-xl object-contain">
+            <label class="ds-btn ds-btn--secondary">
+              {{ uploading ? '上传中…' : '上传图片' }}
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" :disabled="uploading" @change="onPick('logo_url', $event)">
+            </label>
+          </div>
+          <input id="logo-url" v-model="form.logo_url" class="ds-input" placeholder="图片地址，留空使用默认 Logo">
+          <p v-if="errors.logo_url" class="ds-field-error">{{ errors.logo_url }}</p>
+          <p v-else class="staff-meta">建议使用正方形透明背景 PNG。</p>
+        </div>
+        <div>
+          <label for="favicon-url" class="staff-field-label">浏览器图标</label>
+          <div class="mb-3 flex items-center gap-3">
+            <img v-if="form.favicon_url" :src="form.favicon_url" alt="浏览器图标预览" class="h-8 w-8 object-contain">
+            <label class="ds-btn ds-btn--secondary">
+              上传图片
+              <input type="file" accept="image/png,image/x-icon" class="hidden" :disabled="uploading" @change="onPick('favicon_url', $event)">
+            </label>
+          </div>
+          <input id="favicon-url" v-model="form.favicon_url" class="ds-input" placeholder="图标地址，留空使用浏览器默认图标">
+          <p v-if="errors.favicon_url" class="ds-field-error">{{ errors.favicon_url }}</p>
+        </div>
+      </div>
+    </section>
+  </SettingsPage>
 </template>

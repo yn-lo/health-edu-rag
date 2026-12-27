@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 医护端文章管理列表
- * 信息架构：搜索/科室筛选 → 状态 chips → 置顶组（可排序）→ 文章列表（滚动加载）
+ * 信息架构：搜索/科室筛选 → 状态标签 → 置顶组（可排序）→ 文章列表（滚动加载）
  * - 服务端列表同样置顶优先，因此 ↑↓ 调整后卡片位置会真实变化，操作反馈可见
  * - 行内操作统一收进 ⋮ 动作面板，破坏性操作（删除）与常用操作不再同权重
  * API: wikiApi.listMyArticles() + 置顶/归档/删除接口
@@ -11,7 +11,7 @@ import ArticleReader from '@/staff/components/ArticleReader.vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Plus, Trash2, Search, FileText, ChevronUp, ChevronDown,
-  Archive, ArchiveRestore, PenLine, Pin, EllipsisVertical,
+  Archive, ArchiveRestore, PenLine, Pin, Ellipsis, Link2, ClipboardCheck,
 } from '@lucide/vue'
 import { useDsToast, useDsDialog, useDepartmentOptions } from '@/shared/composables'
 import { DepartmentTabs, DsPopup } from '@/shared/components'
@@ -92,14 +92,6 @@ const statusTagType: Record<ArticleStatus, 'success' | 'primary' | 'default'> = 
   draft: 'default',
   archived: 'default',
   deleted: 'default',
-}
-
-const statusDotClass: Record<ArticleStatus, string> = {
-  published: 'bg-[var(--status-success-default)]',
-  pending: 'bg-[var(--bg-brand)]',
-  draft: 'bg-[var(--text-tertiary)]',
-  archived: 'bg-[var(--border-neutral-l2)]',
-  deleted: 'bg-[var(--border-neutral-l2)]',
 }
 
 /** 已发布显示发布日期，其余显示最近更新时间 */
@@ -377,18 +369,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
-    <header class="staff-heading staff-line">
+  <main class="staff-home staff-library">
+    <header class="staff-heading">
       <h1>知识库</h1>
       <button class="ds-btn ds-btn--primary" @click="goCreate"><Plus :size="18" />新建文章</button>
     </header>
-    <div class="staff-line px-4">
-      <label class="staff-link">
-        <input type="checkbox" :checked="onlyMine" @change="router.replace({ query: { ...route.query, only_mine: onlyMine ? undefined : 'true' } })">仅看我的
-      </label>
-      <RouterLink v-if="canManageFeatured" class="staff-link" :to="{ name: 'staff-article-review' }">文章审核</RouterLink>
-      <RouterLink class="staff-link" :to="{ name: 'staff-references' }">跨科引用</RouterLink>
-    </div>
     <DsPopup v-if="preview" :show="true" height="88dvh" @update:show="preview = undefined">
       <div class="h-full overflow-y-auto px-4 pb-8">
         <div class="staff-line">
@@ -417,23 +402,28 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 状态筛选：胶囊横滑，替代原生 select（计数随分页变化，不再展示避免误导） -->
-    <section class="px-[var(--spacer-16)] pb-[var(--spacer-12)]">
-      <div class="flex items-center gap-[var(--spacer-8)] overflow-x-auto no-scrollbar">
+    <!-- 状态筛选 -->
+    <section class="px-4">
+      <div class="staff-tabs staff-library-tabs">
         <button
           v-for="tab in tabItems"
           :key="tab.key"
           type="button"
-          class="ds-pill ds-pill--sm shrink-0"
-          :class="activeTab === tab.key ? 'ds-pill--selected' : 'ds-pill--unselected'"
           :aria-pressed="activeTab === tab.key"
-            @click="router.replace({ query: { ...route.query, status: tab.key } })"
+          @click="router.replace({ query: { ...route.query, status: tab.key } })"
         >
           {{ tab.label }}
         </button>
       </div>
     </section>
 
+    <div class="staff-line staff-library-tools">
+      <label class="staff-link">
+        <input type="checkbox" :checked="onlyMine" @change="router.replace({ query: { ...route.query, only_mine: onlyMine ? undefined : 'true' } })">仅看我的
+      </label>
+      <RouterLink v-if="canManageFeatured" class="staff-link" :to="{ name: 'staff-article-review' }"><ClipboardCheck :size="16" />文章审核</RouterLink>
+      <RouterLink class="staff-link" :to="{ name: 'staff-references' }"><Link2 :size="16" />跨科引用</RouterLink>
+    </div>
     <section class="px-[var(--spacer-16)]">
       <!-- 骨架屏：与紧凑行同形态，避免加载时布局跳动 -->
       <div v-if="loading" class="flex flex-col gap-[var(--spacer-8)]">
@@ -458,18 +448,18 @@ onMounted(async () => {
             置顶 · {{ featuredGroup.length }}
             <span class="font-normal">（患者端按此顺序展示）</span>
           </p>
-          <ul class="m-0 p-0 list-none flex flex-col gap-[var(--spacer-8)]">
+          <ul class="ds-list">
             <li
               v-for="(article, index) in featuredGroup"
               :key="article.id"
-              class="ds-list-item ds-list-item--compact"
+              class="ds-list-item ds-list-item--divider staff-pinned"
               tabindex="0" @keydown.enter.self="openArticle(article)" @click="openArticle(article)"
             >
               <span class="w-5 shrink-0 text-center font-metric text-body-sm font-semibold text-text-brand tabular-nums">
                 {{ index + 1 }}
               </span>
               <div class="min-w-0 flex-1">
-                <p class="m-0 truncate font-heading text-body-base font-medium text-text">{{ article.title }}</p>
+                <p class="ds-list-item__title">{{ article.title }}</p>
                 <p class="m-0 mt-[var(--spacer-2)] truncate text-body-xs text-text-tertiary">
                   {{ article.department_name }}
                 </p>
@@ -513,50 +503,30 @@ onMounted(async () => {
           全部文章
         </p>
 
-        <!-- 紧凑行：标题 + 状态圆点 / 科室·日期·阅读量 + ⋮ -->
-        <ul v-if="plainArticles.length" class="m-0 p-0 list-none flex flex-col">
+        <!-- 文章标题与状态、科室、日期分行展示 -->
+        <ul v-if="plainArticles.length" class="ds-list">
           <li
             v-for="article in plainArticles"
             :key="article.id"
-            class="ds-list-item"
-            tabindex="0" @keydown.enter.self="openArticle(article)" @click="openArticle(article)"
+            class="ds-list-item ds-list-item--divider"
           >
-            <span
-              class="h-2 w-2 shrink-0 rounded-[var(--radius-full)]"
-              :class="statusDotClass[article.status]"
-              aria-hidden="true"
-            />
-            <div class="min-w-0 flex-1">
-              <p class="m-0 flex items-center gap-[var(--spacer-4)] font-heading text-body-base font-medium text-text">
-                <Pin
-                  v-if="article.featured_rank > 0"
-                  :size="12"
-                  class="shrink-0 text-text-brand"
-                  aria-label="已置顶"
-                />
-                <span class="truncate">{{ article.title }}</span>
-              </p>
-              <p class="m-0 mt-[var(--spacer-2)] truncate text-body-xs text-text-tertiary">
-                {{ article.department_name }} · {{ metaText(article) }}
-                <template v-if="article.status === 'published' && article.view_count > 0">
-                  · {{ fmtCompact(article.view_count) }} 阅读
-                </template>
-              </p>
-            </div>
-            <span
-              class="ds-tag ds-tag--plain shrink-0"
-              :class="'ds-tag--' + statusTagType[article.status]"
-            >
-              {{ statusConfig[article.status].label }}
-            </span>
+            <button type="button" class="ds-list-item__content text-left" @click="openArticle(article)">
+              <span class="ds-list-item__title">
+                <Pin v-if="article.featured_rank > 0" :size="15" class="inline text-text-brand" aria-label="已置顶" />
+                {{ article.title }}
+              </span>
+              <span class="ds-list-item__meta">
+                <span class="ds-tag" :class="'ds-tag--' + statusTagType[article.status]">{{ statusConfig[article.status].label }}</span>
+                <span>{{ article.department_name }}</span>
+                <span>{{ metaText(article) }}</span>
+                <span v-if="article.status === 'published' && article.view_count > 0">{{ fmtCompact(article.view_count) }} 阅读</span>
+              </span>
+            </button>
             <button
-              v-if="canManage(article)"
-              type="button"
-              class="ds-list-item__action-btn shrink-0"
-              aria-label="更多操作"
-              @click.stop="openActions(article)"
+              v-if="canManage(article)" type="button" class="ds-list-item__action-btn shrink-0"
+              aria-label="更多操作" @click="openActions(article)"
             >
-              <EllipsisVertical :size="16" />
+              <Ellipsis :size="20" />
             </button>
           </li>
         </ul>

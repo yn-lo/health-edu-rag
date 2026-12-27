@@ -7,7 +7,7 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { KeyRound, Plus, Copy, Check } from '@lucide/vue'
+import { KeyRound, Plus, Copy } from '@lucide/vue'
 import { AppHeader } from '@/shared/components'
 import { useDsToast } from '@/shared/composables'
 import { authApi, errmsg, usePagedList } from '@/shared'
@@ -45,8 +45,8 @@ async function generate() {
 }
 
 function statusOf(c: InviteCode) {
-  if (c.used_at) return { text: '已使用', cls: 'ds-tag--neutral ds-tag--plain' }
-  if (new Date(c.expires_at).getTime() <= Date.now()) return { text: '已过期', cls: 'ds-tag--error ds-tag--plain' }
+  if (c.used_at) return { text: '已使用', cls: 'ds-tag--default ds-tag--plain' }
+  if (new Date(c.expires_at).getTime() <= Date.now()) return { text: '已过期', cls: 'ds-tag--danger ds-tag--plain' }
   return { text: '未使用', cls: 'ds-tag--success ds-tag--plain' }
 }
 
@@ -72,7 +72,7 @@ onMounted(() => load())
 </script>
 
 <template>
- <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+ <main class="staff-page">
   <AppHeader title="邀请码管理" @back="router.back" />
 
   <div class="px-[var(--spacer-16)] pt-[var(--spacer-8)] pb-[var(--spacer-16)] flex flex-col gap-[var(--spacer-24)]">
@@ -92,7 +92,7 @@ onMounted(() => load())
       {{ generating ? '生成中…' : '生成' }}
      </button>
     </div>
-    <p class="mt-[var(--spacer-8)] text-body-xs text-text-tertiary">每个码 6 位数字、有效期 30 天、一次性，仅限生成 1-100 个</p>
+    <p class="mt-[var(--spacer-8)] text-body-xs text-text-tertiary">每次 1–100 个，每码限用一次，30 天内有效。</p>
    </section>
 
    <!-- 本次生成的新码（点击复制） -->
@@ -117,29 +117,26 @@ onMounted(() => load())
      </span>
     </div>
 
-    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
     <p v-if="loading" class="text-body-sm text-text-tertiary">加载中…</p>
     <button v-else-if="failed" class="staff-link" @click="load">加载失败，点击重试</button>
     <p v-else-if="!codes.length" class="text-body-sm text-text-tertiary">暂无邀请码，请先生成</p>
 
-    <article v-for="c in (loading || failed ? [] : codes)" :key="c.id" class="ds-list-item ds-list-item--divider">
-     <span class="ds-list-item__icon ds-list-item__icon--brand">
-      <KeyRound :size="18" />
-     </span>
-     <div class="ds-list-item__content">
-      <span class="ds-list-item__title font-mono tracking-widest">{{ c.code }}</span>
-      <span class="ds-list-item__meta">
-       <span class="ds-tag ds-tag--plain" :class="statusOf(c).cls">{{ statusOf(c).text }}</span>
-       <span class="text-body-xs text-text-tertiary">过期 {{ new Date(c.expires_at).toLocaleDateString() }}</span>
-       <span v-if="c.used_at" class="text-body-xs text-text-tertiary">· {{ new Date(c.used_at).toLocaleString() }} 已用</span>
-      </span>
-     </div>
-     <div class="ds-list-item__trailing">
-      <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" aria-label="复制邀请码" @click="copy(c.code)">
-       <Check class="h-4 w-4" />
+    <div v-if="!loading && !failed && codes.length" class="ds-list">
+     <article v-for="c in codes" :key="c.id" class="ds-list-item ds-list-item--divider">
+      <div class="ds-list-item__content">
+       <div class="flex items-center gap-3">
+        <span class="ds-list-item__title font-mono tracking-widest">{{ c.code }}</span>
+        <span class="ds-tag" :class="statusOf(c).cls">{{ statusOf(c).text }}</span>
+       </div>
+       <span class="ds-list-item__meta">过期时间 {{ new Date(c.expires_at).toLocaleDateString() }}</span>
+       <span v-if="c.used_at" class="ds-list-item__meta">使用时间 {{ new Date(c.used_at).toLocaleString() }}</span>
+      </div>
+      <button type="button" class="ds-list-item__action-btn" aria-label="复制邀请码" @click="copy(c.code)">
+       <Copy :size="18" />
       </button>
-     </div>
-    </article>
+     </article>
+    </div>
+    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
    </section>
   </div>
  </main>

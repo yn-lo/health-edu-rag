@@ -5,9 +5,9 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { UserCog, Shield, Building2, Lock, Unlock, RotateCcw, Trash2, Eye, EyeOff, Pencil, RotateCcwSquare } from '@lucide/vue'
+import { UserCog, Shield, Building2, Lock, Unlock, RotateCcw, Trash2, Pencil, RotateCcwSquare } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
-import { AppHeader, PasswordStrength, DsPopup, LoadingState } from '@/shared/components'
+import { AppHeader, DsPasswordField, PasswordStrength, DsPopup, LoadingState } from '@/shared/components'
 import { authApi, errmsg, fmtDateTime, useDepartmentOptions } from '@/shared'
 import { getUserStored } from '@/shared/api/client'
 import { ROLE_LABEL, SUPER_ADMIN_ROLE, STAFF_ROLES, PATIENT_ROLES, DEFAULT_STAFF_ROLE, type UserRole } from '@/shared/constants/roles'
@@ -153,7 +153,6 @@ async function toggleLock() {
 }
 
 const showResetDialog = ref(false)
-const showPassword = ref(false)
 const newPassword = ref('')
 const resetting = ref(false)
 
@@ -208,21 +207,19 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="mx-auto min-h-screen min-h-dvh max-w-[480px] bg-[var(--bg-base-default)] pb-24">
+  <main class="staff-page">
     <AppHeader title="账号详情" @back="router.back" />
 
     <LoadingState v-if="loading" />
 
-    <template v-else-if="account">
-      <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
-        <div class="flex items-center gap-[var(--spacer-16)]">
-          <span class="flex h-14 w-14 items-center justify-center rounded-[var(--radius-full)] bg-[var(--ai-gradient-soft)]">
-            <UserCog :size="28" class="text-icon-brand" />
-          </span>
-          <div>
-            <h1 class="text-heading-sm font-semibold text-text">
+    <div v-else-if="account" class="staff-content">
+      <section class="staff-panel staff-profile">
+        <div class="staff-row">
+          <span class="staff-avatar" aria-hidden="true">{{ account.username.charAt(0).toUpperCase() }}</span>
+          <div class="min-w-0">
+            <h2>
               {{ account.username }}<span v-if="isSelf" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
-            </h1>
+            </h2>
             <div class="mt-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
               <span class="ds-tag ds-tag--primary ds-tag--plain">{{ ROLE_LABEL[account.role] }}</span>
               <span class="text-body-sm" :class="account.is_deleted ? 'text-[var(--status-error-default)]' : (account.is_active ? 'text-[var(--status-success-default)]' : 'text-text-tertiary')">
@@ -233,8 +230,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <section class="px-[var(--spacer-16)] pt-[var(--spacer-24)]">
-        <h3 class="mb-[var(--spacer-8)] text-body-sm font-medium text-text-tertiary">账户信息</h3>
+      <section>
+        <h2>账户信息</h2>
         <div class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
           <div class="ds-list-item ds-list-item--divider" :class="{ 'cursor-pointer': isSuperAdmin && !isSelf }" @click="isSuperAdmin && !isSelf && openRoleDialog()">
             <span class="ds-list-item__icon">
@@ -270,8 +267,8 @@ onMounted(() => {
               <span class="ds-list-item__meta">{{ account.is_deleted ? '已删除' : (account.is_active ? '正常' : '已锁定') }}</span>
             </div>
             <div class="ds-list-item__trailing">
-              <label class="ds-switch ds-switch--sm" :class="{ 'pointer-events-none opacity-50': isSelf || account.is_deleted }">
-                <input type="checkbox" class="ds-switch__input" :checked="account.is_active" :disabled="isSelf || account.is_deleted" @change="toggleLock">
+              <label class="ds-switch" :class="{ 'pointer-events-none opacity-50': isSelf || account.is_deleted }">
+                <input type="checkbox" class="ds-switch__input" :checked="account.is_active" :disabled="isSelf || account.is_deleted" aria-label="启用账号" @click.prevent="toggleLock">
                 <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
               </label>
             </div>
@@ -291,8 +288,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)]">
-        <h3 class="mb-[var(--spacer-8)] text-body-sm font-medium text-text-tertiary">系统信息</h3>
+      <section>
+        <h2>系统信息</h2>
         <div class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
           <div class="ds-list-item">
             <span class="ds-list-item__content">
@@ -303,17 +300,17 @@ onMounted(() => {
         </div>
       </section>
 
-      <section v-if="!isSelf" class="px-[var(--spacer-16)] pt-[var(--spacer-24)]">
+      <section v-if="!isSelf">
         <button v-if="account.is_deleted && isSuperAdmin" type="button" class="ds-btn ds-btn--primary ds-btn--block" :disabled="restoring" @click="restoreAccount">
           <RotateCcwSquare :size="16" />
           {{ restoring ? '恢复中…' : '恢复账户' }}
         </button>
-        <button v-else type="button" class="ds-btn ds-btn--danger-outline ds-btn--block" @click="deleteAccount">
+        <button v-else type="button" class="ds-btn ds-btn--block staff-urgent staff-panel" @click="deleteAccount">
           <Trash2 :size="16" />
           删除账户
         </button>
       </section>
-    </template>
+    </div>
 
     <div v-else class="flex flex-col items-center py-20">
       <span class="flex h-14 w-14 items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-brand-light)]">
@@ -333,13 +330,7 @@ onMounted(() => {
         </p>
         <div class="flex flex-col gap-[var(--spacer-4)]">
           <span class="text-body-sm text-text-secondary">新密码<span class="text-[var(--status-error-default)]">*</span></span>
-          <div class="ds-field-wrap">
-            <input v-model="newPassword" :type="showPassword ? 'text' : 'password'" placeholder="至少 8 位，含字母和数字">
-            <button type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center p-0 text-icon-tertiary hover:text-icon" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
-              <Eye v-if="showPassword" class="h-4 w-4" />
-              <EyeOff v-else class="h-4 w-4" />
-            </button>
-          </div>
+          <DsPasswordField v-if="showResetDialog" v-model="newPassword" aria-label="新密码" autocomplete="new-password" placeholder="至少 8 位，含字母和数字" />
         </div>
         <div class="mt-[var(--spacer-8)]">
           <PasswordStrength :password="newPassword" />
