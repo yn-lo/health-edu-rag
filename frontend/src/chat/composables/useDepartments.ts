@@ -30,13 +30,14 @@ interface UseDepartmentsOptions {
 export function useDepartments(options: UseDepartmentsOptions = {}) {
   const { initialDepartmentId = 0, autoFetch = true, filter = 'public', includeAll = true } = options
   const departments = ref<Department[]>(includeAll ? [ALL_DEPARTMENTS] : [])
+  const departmentError = ref(false)
   const selectedDepartmentId = ref(initialDepartmentId)
 
   const activeDepartment = computed(() => {
     return departments.value.find((item) => item.id === selectedDepartmentId.value) ?? departments.value[0]
   })
 
-  async function fetchDepartments() {
+  async function fetchDepartments(): Promise<void> {
     const apply = (data: Department[]) => {
       const filtered = filter === 'public' ? data.filter((d) => d.is_public)
         : filter === 'active' ? data.filter((d) => d.is_active)
@@ -49,16 +50,17 @@ export function useDepartments(options: UseDepartmentsOptions = {}) {
         selectedDepartmentId.value = fallback ? fallback.id : 0
       }
     }
+    departmentError.value = false
+    const authenticated = isAuthenticated.value
     try {
-      apply(isAuthenticated.value ? await baseApi.listDepartments() : await baseApi.listPublicDepartments())
+      apply(authenticated ? await baseApi.listDepartments() : await baseApi.listPublicDepartments())
     } catch {
-      // 登录态失效时 client.ts 已清除 token：降级公开接口，保证匿名仍可选用科室。
-      try {
-        apply(await baseApi.listPublicDepartments())
-      } catch {
-        departments.value = [ALL_DEPARTMENTS]
-      }
+      // 仅在登录状态已失效时重新请求公开科室。
+      if (authenticated && !isAuthenticated.value) return fetchDepartments()
+      departmentError.value = true
+      return
     }
+    departmentError.value = !includeAll && !departments.value.length
   }
 
   function selectDepartment(id: number) {
@@ -69,6 +71,7 @@ export function useDepartments(options: UseDepartmentsOptions = {}) {
 
   return {
     departments,
+    departmentError,
     selectedDepartmentId,
     activeDepartment,
     selectDepartment,

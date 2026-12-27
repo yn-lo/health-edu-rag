@@ -1767,62 +1767,6 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   聊天页共用卡片效果 — Context card 微交互 + 磨玻璃输入卡片
-   从 ChatHome / AboutUs / ChatInputBar 提取（消除 scoped 重复）
-   ═══════════════════════════════════════════════════════════════ */
-.ai-context-card {
-  box-shadow: var(--shadow-xs);
-  transition: transform var(--micro-duration) var(--micro-ease),
-              box-shadow var(--micro-duration) var(--micro-ease);
-}
-.ai-context-card:hover {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-glow-card);
-}
-.ai-context-card:active {
-  transform: translateY(0) scale(0.99);
-}
-.ai-context-icon {
-  transition: background-color var(--micro-duration) var(--micro-ease),
-              color var(--micro-duration) var(--micro-ease);
-}
-.ai-context-card:hover .ai-context-icon {
-  background: var(--ai-accent);
-  color: var(--text-onbrand);
-}
-.ai-input-card {
-  border: 1px solid var(--brand-glow-border);
-  box-shadow: var(--shadow-glow-input);
-  backdrop-filter: blur(8px);
-  transition: box-shadow var(--micro-duration) var(--micro-ease),
-              border-color var(--micro-duration) var(--micro-ease);
-}
-.ai-input-card:focus-within {
-  border-color: var(--brand-glow-border-strong);
-  box-shadow: var(--shadow-glow-input-focus);
-}
-
-/* 焦点光晕由外层 .ai-input-card:focus-within 承担，textarea 不再单独亮环 */
-.ai-textarea:focus-visible {
-  outline: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ai-context-card,
-  .ai-context-icon,
-  .ai-input-card {
-    transition: none;
-  }
-  .ai-context-card:hover {
-    transform: none;
-  }
-  .ai-orb-pulse-outer,
-  .ai-orb-pulse-inner {
-    animation: none;
-  }
-}
-
-/* ═══════════════════════════════════════════════════════════════
    ds-toast / ds-dialog Vue Transition 动画 ─────────────── */
 .ds-toast-enter-active,
 .ds-toast-leave-active {
@@ -2293,23 +2237,6 @@
   max-width: 100%;
 }
 
-.chat-assistant-name {
-  display: flex;
-  align-items: baseline;
-  gap: var(--spacer-6);
-  margin-bottom: var(--spacer-4);
-}
-.chat-assistant-name .chat-time {
-  font-size: var(--body-xs-font-size);
-  color: var(--text-tertiary);
-}
-
-.chat-time {
-  font-size: var(--body-xs-font-size);
-  color: var(--text-tertiary);
-  line-height: 1.2;
-}
-
 @keyframes message-fade-in {
   from {
     opacity: 0;
@@ -2328,27 +2255,16 @@
 }
 
 .feedback-btn {
-  width: 36px;
-  height: 36px;
-}
-.feedback-pill,
-.feedback-btn {
   border-radius: var(--radius-full);
   transition: transform var(--micro-duration) var(--micro-ease),
               background-color var(--micro-duration) var(--micro-ease),
               color var(--micro-duration) var(--micro-ease);
 }
-.feedback-btn:hover,
-.feedback-pill:hover {
+.feedback-btn:hover {
   background: var(--bg-overlay-l1);
 }
-.feedback-btn:active,
-.feedback-pill:active {
+.feedback-btn:active {
   transform: scale(var(--press-scale));
-}
-.feedback-pill {
-  height: 28px;
-  padding: 0 var(--spacer-10);
 }
 
 /* ── 引用来源卡片：编号徽章 + 高亮闪烁 ───────────────────── */
@@ -2402,42 +2318,6 @@
 .markdown-content .cite-chip--plain {
   cursor: default;
   opacity: 0.75;
-}
-
-/* ── 固定底部输入栏 ─────────────────────────────────────── */
-.chat-conversation-input-bar {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 20;
-}
-
-/* ── 自动增高 textarea / 发送按钮 ────────────────────────── */
-.ai-textarea {
-  max-height: 40vh;
-  padding: 0;
-  overflow-y: auto;
-}
-.ai-send-btn {
-  width: var(--ds-control-height-md);
-  height: var(--ds-control-height-md);
-  transition: transform var(--micro-duration) var(--micro-ease),
-              background-color var(--micro-duration) var(--micro-ease),
-              box-shadow var(--micro-duration) var(--micro-ease);
-}
-.ai-send-btn:hover:not(:disabled) {
-  transform: scale(var(--hover-scale-strong));
-}
-.ai-send-btn:active:not(:disabled) {
-  transform: scale(var(--press-scale));
-}
-.ai-send-btn:disabled {
-  box-shadow: none;
-  cursor: not-allowed;
-}
-.ai-send-btn svg {
-  padding: 1px;
 }
 
 /* ── 向上分页入口 ───────────────────────────────────────── */
@@ -2596,22 +2476,17 @@
   .ref-card--flash {
     animation: none;
   }
-  .feedback-btn,
-  .feedback-pill,
-  .ai-send-btn {
+  .feedback-btn {
     transition: none;
   }
-  .feedback-btn:active,
-  .feedback-pill:active,
-  .ai-send-btn:hover:not(:disabled) {
+  .feedback-btn:active {
     transform: none;
   }
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   页面骨架 — ChatHome / AboutUs / TermsOfService / PrivacyPolicy
+   页面骨架 — AboutUs / TermsOfService / PrivacyPolicy
    ═══════════════════════════════════════════════════════════════ */
-.chat-home,
 .about-page,
 .terms-page,
 .privacy-page {
@@ -2621,7 +2496,6 @@
   flex-direction: column;
 }
 
-.chat-home-body,
 .about-page-body,
 .terms-body,
 .privacy-body {
@@ -2632,77 +2506,6 @@
 .terms-body,
 .privacy-body {
   padding-bottom: var(--spacer-32);
-}
-
-/* 聊天模式：内容区可滚动，输入栏悬浮底部 */
-.chat-home-body {
-  padding-bottom: 120px;
-}
-
-.chat-home-input-bar {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 20;
-  background: var(--bg-base-default);
-}
-
-/* ── Hero-Centric：96px orb + 双层 pulse 光晕 ─────────────── */
-.ai-orb-wrapper {
-  position: relative;
-  width: var(--hero-orb-size);
-  height: var(--hero-orb-size);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ai-orb {
-  position: relative;
-  z-index: 2;
-  width: 70px;
-  height: 70px;
-  border-radius: var(--radius-full);
-  background: var(--ai-avatar-gradient);
-  box-shadow:
-    0 8px 24px var(--hero-glow-color),
-    0 2px 8px var(--hero-glow-color-soft);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ai-orb-pulse-outer {
-  position: absolute;
-  inset: 0;
-  border-radius: var(--radius-full);
-  background: var(--hero-glow-color-soft);
-  animation: ai-pulse-outer var(--hero-orb-pulse-duration) ease-out infinite;
-}
-
-.ai-orb-pulse-inner {
-  position: absolute;
-  inset: 8px;
-  border-radius: var(--radius-full);
-  background: var(--hero-glow-color);
-  animation: ai-pulse-inner var(--hero-orb-pulse-inner-duration) ease-out infinite;
-}
-
-@keyframes ai-pulse-outer {
-  0% { transform: scale(0.9); opacity: 0.7; }
-  100% { transform: scale(1.4); opacity: 0; }
-}
-
-@keyframes ai-pulse-inner {
-  0% { transform: scale(0.95); opacity: 0.6; }
-  100% { transform: scale(1.25); opacity: 0; }
-}
-
-/* Hero 标题：品牌色点睛词（克制，仅一处强调） */
-.hero-headline-accent {
-  color: var(--text-brand);
-  font-weight: 600;
 }
 
 /* ── 关于页 ──────────────────────────────────────────────── */
@@ -3097,6 +2900,17 @@
   height: 70%;
   object-fit: contain;
   margin: auto;
+}
+
+/* 内置 HN 字标自带圆形底色。 */
+.brand-logo--builtin .brand-logo__icon-wrapper {
+  background: transparent;
+  box-shadow: none;
+}
+
+.brand-logo--builtin .brand-logo__img {
+  width: 100%;
+  height: 100%;
 }
 
 /* 品牌文字 — AI 渐变 */

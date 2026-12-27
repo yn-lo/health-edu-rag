@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
+import defaultLogo from '@/assets/images/health-edu-rag-logo.svg'
 import { useBrandStore } from '@/stores/brand'
 import type { BrandConfig } from '@/shared/types/config'
 
@@ -36,7 +37,7 @@ describe('useBrandStore', () => {
     const store = useBrandStore()
     expect(store.brand.name).toBe('Health Edu RAG')
     expect(store.brand.site_title).toBe('健康宣教平台')
-    expect(store.logoUrl).toContain('health-edu-rag-logo')
+    expect(store.logoUrl).toBe(defaultLogo)
   })
 
   it('ensureLoaded 拉取后覆盖品牌，并按前缀应用浏览器标题', async () => {

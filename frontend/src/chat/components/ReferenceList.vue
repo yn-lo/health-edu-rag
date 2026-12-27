@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { BookOpen, ChevronDown, ChevronRight } from '@lucide/vue'
 import { computed } from 'vue'
 import { citedRefs, type CitationProps } from '@/shared/utils/citations'
 import type { Reference } from '@/shared/types/chat'
@@ -12,21 +13,13 @@ const items = computed(() => citedRefs(content, references))
 </script>
 
 <template>
-  <div v-if="items.length" class="mt-[var(--spacer-12)]">
-    <p class="text-body-xs text-text-tertiary m-0 mb-[var(--spacer-6)]">参考来源</p>
-    <div class="flex flex-col gap-[var(--spacer-6)]">
-      <div
-        v-for="(ref, idx) in items"
-        :key="ref.article_id"
-        :data-article-id="String(ref.article_id)"
-        class="ref-card group flex items-center gap-[var(--spacer-10)] rounded-[var(--radius-12)] bg-[var(--bg-overlay-l1)] px-[var(--spacer-12)] py-[var(--spacer-8)] ring-1 ring-[var(--border-neutral-l1)] transition-all active:scale-[0.98]"
-        @click="emit('open', ref)"
-      >
-        <span class="ref-card__idx">{{ idx + 1 }}</span>
-        <p class="flex-1 min-w-0 text-body-sm text-text-secondary m-0 leading-snug line-clamp-2">
-          {{ ref.article_title }}
-        </p>
-      </div>
-    </div>
-  </div>
+  <details v-if="items.length" class="care-sources">
+    <summary><BookOpen :size="16" />查看 {{ items.length }} 篇参考资料<ChevronDown :size="16" /></summary>
+    <button v-for="(ref, idx) in items" :key="ref.article_id" type="button"
+      :data-article-id="String(ref.article_id)" class="ref-card" @click="emit('open', ref)">
+      <span class="ref-card__idx">{{ idx + 1 }}</span>
+      <span class="grow">{{ ref.article_title }}</span>
+      <ChevronRight :size="16" class="shrink-0" />
+    </button>
+  </details>
 </template>

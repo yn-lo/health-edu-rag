@@ -35,7 +35,7 @@ function render(text: string, refs: Reference[]): string {
       const article = String(raw)
       if (SAFE_ARTICLE_ID.test(article)) {
         const label = posByArticle.get(raw) ?? n
-        return `<sup class="cite-chip" data-cite-article="${article}" role="button">${label}</sup>`
+        return `<sup class="cite-chip" data-cite-article="${article}"><button type="button" aria-label="查看资料 ${label}">${label}</button></sup>`
       }
     }
     return `<sup class="cite-chip cite-chip--plain">${n}</sup>`

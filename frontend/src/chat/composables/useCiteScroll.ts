@@ -5,7 +5,10 @@ export function useCiteScroll(root: Ref<HTMLElement | null | undefined>) {
   function scrollToCite(articleId: string) {
     const card = root.value?.querySelector(`[data-article-id="${articleId}"]`) as HTMLElement | null
     if (!card) return
-    card.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const details = card.closest('details')!
+    details.open = true
+    card.focus({ preventScroll: true })
+    card.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' })
     card.classList.add('ref-card--flash')
     window.setTimeout(() => card.classList.remove('ref-card--flash'), 1200)
   }

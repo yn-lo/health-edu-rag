@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 患者端布局 — 无底部 tabbar，导航由 header 胶囊切换 + 头像按钮承担 */
+/** 患者端布局 — 无底部 tabbar，顶部切换问答与知识浏览 */
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ConsentNotice } from '@/shared/components'
@@ -15,7 +15,7 @@ const inChatPortal = computed(() => route.path === '/chat' || route.path.startsW
 
 <template>
   <div class="ds-app-shell">
-    <router-view />
+    <router-view v-if="!inChatPortal || !showConsent" />
     <ConsentNotice v-if="inChatPortal" v-model:show="showConsent" gate />
   </div>
 </template>

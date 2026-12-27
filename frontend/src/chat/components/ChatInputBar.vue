@@ -1,116 +1,141 @@
 <script setup lang="ts">
-/**
- * ChatInputBar - 患者端统一底部输入栏
- *
- * 复用于 ChatHome 和 ChatConversation，保持输入区样式一致。
- * - 磨玻璃 ai-input-card 容器
- * - 科室选择 pill
- * - textarea 自动增高（上限 40vh）
- * - 发送/停止按钮（流式中变为停止按钮，emit('stop')）
- * 通过 emit('send', text) 向父组件传递输入内容
- */
-import { computed, nextTick, ref } from 'vue'
-import { Send, Square, Stethoscope } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ChevronDown, Mic, Send, Square, Stethoscope } from '@lucide/vue'
+import { useDsDialog, useDsToast, useFontScale } from '@/shared'
 
 const props = withDefaults(defineProps<{
- /** 科室名称 */
- departmentName?: string
- /** 发送按钮 loading（流式中） */
- loading?: boolean
- /** 禁止发送（如会话历史加载中）：仅禁用发送，不切换为停止按钮 */
- disabled?: boolean
- /** 占位文字 */
- placeholder?: string
+  departmentName?: string
+  loading?: boolean
+  disabled?: boolean
+  home?: boolean
+  placeholder?: string
+  limit?: number
 }>(), {
- departmentName: '选择科室',
- loading: false,
- disabled: false,
- placeholder: '请输入健康问题或就诊疑问...',
+  departmentName: '选择科室',
+  placeholder: '请输入您的健康问题…',
+  limit: 2000,
 })
+const emit = defineEmits<{ send: [text: string], stop: [], openDeptPicker: [] }>()
+const inputText = defineModel<string>({ required: true })
+const field = ref<HTMLTextAreaElement>()
+const { showFailToast } = useDsToast()
+const { showConfirmDialog } = useDsDialog()
+const { scale, careMode } = useFontScale()
 
-const emit = defineEmits<{
- send: [text: string]
- stop: []
- openDeptPicker: []
-}>()
+// 仅在用户主动开启后调用浏览器的语音服务，转写后仍需手动发送。
+type Recognizer = {
+  lang: string
+  start(): void
+  stop(): void
+  abort(): void
+  onresult: (event: SpeechRecognitionEvent) => void
+  onend: () => void
+  onerror: (event: SpeechRecognitionErrorEvent) => void
+}
+const web = window as Window & { SpeechRecognition?: new () => Recognizer, webkitSpeechRecognition?: new () => Recognizer }
+const Recognition = web.SpeechRecognition ?? web.webkitSpeechRecognition
+let recognition: Recognizer | undefined
+const listening = ref(false)
+const canSend = computed(() => !!inputText.value.trim() && !props.disabled && !listening.value && inputText.value.length <= props.limit)
 
-const inputText = ref('')
-const textareaRef = ref<HTMLTextAreaElement | null>(null)
+function cancelVoice() {
+  const current = recognition
+  recognition = undefined
+  current?.abort()
+  listening.value = false
+}
+onUnmounted(cancelVoice)
 
-const canSend = computed(() => inputText.value.trim().length > 0 && !props.loading && !props.disabled)
-
-function autoResize() {
- const el = textareaRef.value
- if (!el) return
- el.style.height = 'auto'
- el.style.height = `${Math.min(el.scrollHeight, window.innerHeight * 0.4)}px`
+async function dictate() {
+  if (recognition) {
+    recognition.stop()
+    return
+  }
+  if (!Recognition) return
+  try {
+    await showConfirmDialog({
+      title: '使用语音输入',
+      message: '浏览器可能将语音发送到其识别服务。请避免说出姓名、证件号等信息。识别后请核对文字再发送。',
+      confirmButtonText: '开始说话',
+    })
+  } catch (error) {
+    if (error === 'cancel') return
+    throw error
+  }
+  if (!field.value) return
+  const session = new Recognition()
+  recognition = session
+  session.lang = 'zh-CN'
+  session.onresult = e => {
+    if (recognition !== session) return
+    const transcript = e.results[0]![0]!.transcript
+    if (inputText.value.length + transcript.length > props.limit) {
+      showFailToast('语音内容超出字数限制，请分段输入')
+      return
+    }
+    inputText.value += transcript
+  }
+  session.onend = () => {
+    if (recognition !== session) return
+    listening.value = false
+    recognition = undefined
+  }
+  session.onerror = e => {
+    if (recognition !== session) return
+    showFailToast(e.error === 'not-allowed' ? '请允许麦克风权限或使用文字输入' : '未能识别语音，请重试或使用文字输入')
+    session.onend()
+  }
+  try {
+    listening.value = true
+    session.start()
+  } catch (error) {
+    session.onend()
+    if (!(error instanceof DOMException)) throw error
+    showFailToast('无法启动语音输入，请使用键盘输入')
+  }
 }
 
-function onInputKeydown(e: KeyboardEvent) {
- if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
- e.preventDefault()
- doSend()
- }
+function resize() {
+  const el = field.value!
+  el.style.height = 'auto'
+  el.style.height = el.scrollHeight + 'px'
 }
+onMounted(resize)
+watch([inputText, scale, careMode], resize, { flush: 'post' })
 
-function doSend() {
- const text = inputText.value.trim()
- if (!text || props.loading || props.disabled) return
- emit('send', text)
- inputText.value = ''
- nextTick(() => autoResize())
+function send() {
+  if (canSend.value && !props.loading) emit('send', inputText.value.trim())
 }
-
-/** 父组件可调用以设置初始问题 */
-function setText(text: string) {
- inputText.value = text
- nextTick(() => autoResize())
+function enter(e: KeyboardEvent) {
+  if (e.shiftKey || e.isComposing) return
+  e.preventDefault()
+  send()
 }
-
-defineExpose({ setText, inputText })
+function focus() {
+  nextTick(() => field.value?.focus())
+}
+defineExpose({ focus })
 </script>
 
 <template>
- <div class="chat-input-bar px-[var(--spacer-20)] pb-[calc(var(--spacer-16)+env(safe-area-inset-bottom,0px))]">
- <div class="ai-input-card bg-[var(--bg-base-default)] rounded-[var(--radius-20)] p-[var(--spacer-12)]">
- <!-- 输入区（置于工具行上方） -->
- <textarea
- ref="textareaRef"
- v-model="inputText"
- rows="1"
- class="ai-textarea w-full min-w-0 resize-none bg-transparent border-none outline-none text-body-base text-text placeholder:text-text-tertiary"
- :placeholder="placeholder"
- aria-label="输入健康问题"
- :maxlength="2000"
- @input="autoResize"
- @keydown="onInputKeydown"
- />
-
- <!-- 工具行：科室选择（左）/ 发送或停止（右） -->
- <div class="flex items-end justify-between gap-[var(--spacer-8)] mt-[var(--spacer-10)]">
- <button
- class="inline-flex items-center gap-[var(--spacer-4)] h-[26px] px-[var(--spacer-10)] rounded-[var(--radius-full)] bg-[var(--bg-brand-light)] text-text-brand text-body-xs-strong font-medium whitespace-nowrap transition-colors"
- :style="{ transitionDuration: 'var(--micro-duration)' }"
- aria-label="选择科室"
- @click="emit('openDeptPicker')"
- >
- <Stethoscope :size="12" class="text-icon-brand" />
- <span class="text-text-brand">{{ departmentName }}</span>
- </button>
-
- <button
- class="ai-send-btn shrink-0 flex items-center justify-center rounded-[var(--radius-full)]"
- :class="canSend ? 'bg-brand text-onbrand shadow-[var(--shadow-glow-btn)]' : 'bg-brand-light text-icon-brand disabled:bg-brand-disabled disabled:text-tertiary'"
- :aria-label="loading ? '停止生成' : '发送'"
- :disabled="!canSend && !loading"
- @click="loading ? emit('stop') : doSend()"
- >
- <Square v-if="loading" :size="12" fill="currentColor" />
- <Send v-else :size="20" class="text-current" />
- </button>
- </div>
- </div>
- </div>
+  <div class="care-composer" :class="{ 'care-start': home || careMode }">
+    <textarea ref="field" v-model="inputText" :rows="1" :placeholder="placeholder"
+      aria-label="输入健康问题" :maxlength="limit" :disabled="disabled" @keydown.enter="enter" />
+    <button class="care-dept" aria-label="选择科室" :title="departmentName" :disabled="loading || listening" @click="emit('openDeptPicker')">
+      <Stethoscope :size="18" /><span>{{ departmentName }}</span><ChevronDown :size="14" />
+    </button>
+    <button v-if="Recognition && !loading && (!inputText.trim() || home || careMode || listening)"
+      class="care-icon care-mic" :aria-label="listening ? '结束录音' : '语音输入'"
+      :disabled="disabled" :aria-pressed="listening" @click="dictate">
+      <Square v-if="listening" :size="18" fill="currentColor" /><Mic v-else :size="22" />
+      <span v-if="careMode">{{ listening ? '结束' : '语音' }}</span>
+    </button>
+    <button v-if="loading || inputText.trim() || careMode" class="care-send" :aria-label="loading ? '停止生成' : '发送'"
+      :disabled="!loading && !canSend" @click="loading ? emit('stop') : send()">
+      <Square v-if="loading" :size="16" fill="currentColor" /><Send v-else :size="20" :stroke-width="2" aria-hidden="true" />
+      <span v-if="careMode">{{ loading ? '停止' : '发送' }}</span>
+    </button>
+    <p v-if="listening" role="status" class="care-muted">正在听，请说话…</p>
+    <p v-if="inputText.length > limit" role="alert">请将问题缩短至 {{ limit }} 字以内</p>
+  </div>
 </template>
-
-

@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Copy, Sparkles } from '@lucide/vue'
+import { Copy, MessageSquareText } from '@lucide/vue'
 import MessageContent from './MessageContent.vue'
+import ReadAloud from './ReadAloud.vue'
 import ReferenceList from './ReferenceList.vue'
-import { fmtChatTime } from '@/shared/utils/format'
 import { useCiteScroll } from '@/chat/composables/useCiteScroll'
-import { FEEDBACK_OPTIONS, type MessageFeedback } from '@/shared/constants/feedback'
+import { FEEDBACK_OPTIONS, feedbackLabel, type MessageFeedback } from '@/shared/constants/feedback'
 import type { Message, Reference } from '@/shared/types/chat'
 
-defineProps<{
+withDefaults(defineProps<{
+  active: boolean
+  topicMatch?: boolean
   message: Message
   feedback?: string
   canFeedback: boolean
   grouped: boolean
-}>()
+}>(), { topicMatch: undefined })
 
 const emit = defineEmits<{
   feedback: [value: MessageFeedback]
@@ -21,7 +23,14 @@ const emit = defineEmits<{
   openArticle: [source: Reference]
 }>()
 
+const showFeedback = ref(false)
 const root = ref<HTMLElement | null>(null)
+function speechText() {
+  const body = root.value!.querySelector<HTMLElement>('.markdown-content')!.cloneNode(true) as HTMLElement
+  body.querySelectorAll('.cite-chip').forEach(chip => chip.remove())
+  body.querySelectorAll('p, li, br, h1, h2, h3, h4').forEach(node => node.after('\n'))
+  return body.textContent!
+}
 const { scrollToCite } = useCiteScroll(root)
 </script>
 
@@ -36,7 +45,6 @@ const { scrollToCite } = useCiteScroll(root)
       <div class="ds-bubble ds-bubble--user">
         <MessageContent :content="message.content" />
       </div>
-      <span class="chat-time">{{ fmtChatTime(message.created_at) }}</span>
     </div>
   </div>
 
@@ -46,16 +54,8 @@ const { scrollToCite } = useCiteScroll(root)
     class="chat-row chat-row--ai"
     :class="{ 'chat-row--grouped': grouped }"
   >
-    <div class="ds-avatar ds-avatar--brand mt-[var(--spacer-4)]">
-      <Sparkles :size="14" />
-    </div>
     <div class="flex-1 min-w-0 chat-row__content">
-      <div class="chat-assistant-name">
-        <span class="font-medium text-text">健康助手</span>
-        <span class="chat-time">{{ fmtChatTime(message.created_at) }}</span>
-        <!-- 结果码来自服务端权威结果：截断的回答标注不完整，刷新后仍然可见 -->
-        <span v-if="message.result_code === 'PARTIAL'" class="chat-incomplete">回答不完整</span>
-      </div>
+      <span v-if="message.result_code === 'PARTIAL'" class="chat-incomplete">回答不完整</span>
       <div class="ds-bubble ds-bubble--ai">
         <MessageContent
           :content="message.content"
@@ -64,38 +64,34 @@ const { scrollToCite } = useCiteScroll(root)
         />
       </div>
 
+      <p v-if="topicMatch !== undefined" class="care-verification">
+        {{ topicMatch ? '已引用本文，版本一致' : '本次回答未引用所选版本，请以实际来源为准。' }}
+      </p>
       <ReferenceList
         :content="message.content"
         :references="message.references"
         @open="emit('openArticle', $event)"
       />
 
-      <!-- 反馈栏（匿名/未同步消息无服务端持久化，仅保留复制）：三态靠左、"/" 分隔；复制固定最右 -->
-      <div class="feedback-bar flex items-center mt-[var(--spacer-10)]">
-        <div v-if="canFeedback" class="flex items-center gap-[var(--spacer-4)]">
-          <template v-for="(opt, idx) in FEEDBACK_OPTIONS" :key="opt.value">
-            <span v-if="idx > 0" class="text-body-xs text-icon-tertiary select-none" aria-hidden="true">/</span>
-            <button
-              type="button"
-              class="feedback-pill text-body-xs"
-              :class="feedback === opt.value
-                ? 'bg-[var(--bg-brand-light)] text-text-brand'
-                : 'text-icon-tertiary'"
-              :aria-pressed="feedback === opt.value"
-              :aria-label="opt.label"
-              @click="emit('feedback', opt.value)"
-            >
-              {{ opt.label }}
-            </button>
-          </template>
-        </div>
-        <button
-          class="feedback-btn ml-auto flex items-center justify-center text-icon-tertiary"
-          aria-label="复制内容"
-          @click="emit('copy', message.content)"
-        >
-          <Copy :size="15" />
+      <div class="feedback-bar">
+        <button class="feedback-btn" aria-label="复制内容" @click="emit('copy', message.content)">
+          <Copy :size="17" /><span class="care-label">复制</span>
         </button>
+        <ReadAloud v-if="active" :text="speechText" />
+        <button v-if="canFeedback" class="feedback-btn" aria-label="评价回答" :aria-expanded="showFeedback"
+          @click="showFeedback = !showFeedback">
+          <MessageSquareText :size="18" /><span class="care-label">评价</span>
+        </button>
+      </div>
+      <div v-if="canFeedback && showFeedback" class="care-feedback">
+        <span v-if="feedback">已评价为「{{ feedbackLabel(feedback) }}」</span>
+        <template v-else>
+          <span>回答解决了你的问题吗？</span>
+          <div class="care-scale">
+            <button v-for="opt in FEEDBACK_OPTIONS" :key="opt.value" type="button"
+              @click="emit('feedback', opt.value)">{{ opt.label }}</button>
+          </div>
+        </template>
       </div>
     </div>
   </div>

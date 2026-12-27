@@ -4,6 +4,7 @@ import { router } from './router'
 import { bootstrapApp } from '@/shared/bootstrap'
 import { initFontScale } from '@/shared/composables'
 import '@/assets/styles/main.css'
+import '@/assets/styles/patient-theme.css'
 
 initFontScale()
 

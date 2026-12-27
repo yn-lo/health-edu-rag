@@ -5,6 +5,8 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { SquarePen } from '@lucide/vue'
+import { citedRefs } from '@/shared/utils/citations'
 import { useDepartments } from '@/chat/composables/useDepartments'
 import { useSSEChat } from '@/chat/composables/useSSEChat'
 import { useChatMode } from '@/chat/composables/useChatMode'
@@ -28,12 +30,9 @@ const router = useRouter()
 const route = useRoute()
 const chatStore = useChatStore()
 const { showToast, showFailToast } = useDsToast()
-const { showDialog } = useDsDialog()
+const { showDialog, showConfirmDialog } = useDsDialog()
 
-const inputBarRef = ref<InstanceType<typeof ChatInputBar> | null>(null)
 const messageListRef = ref<HTMLDivElement>()
-const inputBarHeight = ref(120)
-let inputBarObserver: ResizeObserver | null = null
 const showHistory = ref(false)
 const showDeptPicker = ref(false)
 /** 本轮用户消息的本地乐观 ID：result 事件到达后替换为服务端权威 ID（反馈等操作据此定位真实消息） */
@@ -42,6 +41,9 @@ let pendingUserLocalId = ''
 const { activeMode, setMode } = useChatMode()
 
 const initialDepartmentId = Number(route.query.department ?? 0)
+let questionTopic = chatStore.pendingQuestion ? chatStore.topic : null
+const topicAnswerId = ref('')
+const topicMatched = ref(false)
 // 问答必须聚焦具体责任科室：不提供"全部科室"。未指定时由科室列表的 is_default（公共科室）预选。
 const { departments, selectedDepartmentId, activeDepartment, selectDepartment } = useDepartments({ initialDepartmentId, includeAll: false })
 
@@ -56,6 +58,12 @@ const {
 } = useSSEChat(sseOptions)
 
 const conversationId = computed(() => (route.params.id as string) ?? '')
+const locked = computed(() => !!(conversationId.value || sseConversationId.value))
+const draftKey = computed(() => 'conversation-' + conversationId.value)
+const draft = computed({
+  get: () => chatStore.drafts.get(draftKey.value) ?? '',
+  set: (text: string) => chatStore.drafts.set(draftKey.value, text),
+})
 const sessionEnded = ref(false)
 const startedAuthenticated = isAuthenticated.value
 
@@ -102,33 +110,39 @@ function onHistorySelect(id: string) {
 }
 
 /** 新建对话：回到 /chat 首页（真正的全新对话入口）；流式中先中止并复位当前会话 */
-function startNewChat() {
+function startNewChat(id = selectedDepartmentId.value) {
   if (isStreaming.value) {
     abort()
     currentContent.value = ''
   }
   showHistory.value = false
+  chatStore.topic = null
   sseConversationId.value = ''
   sseOptions.conversationId = ''
   sseOptions.selectedDeptId = selectedDepartmentId.value
   // 作废在途的会话加载：否则加载态会残留（输入栏被永久禁用），且其响应回来会把旧会话历史写回
   chatStore.cancelConversationLoad()
-  router.replace({ name: 'chat-home' })
+  router.replace({ name: 'chat-home', query: { department: id } })
 }
 
-function openDeptPicker() {
-  // 会话已开始（有会话 ID）后禁止切换科室：科室范围随会话锁定，保持多轮上下文一致性。
-  // 后端同样拦截（CHAT_DEPT_LOCKED），此处前端先拦截，避免无效弹窗。
-  if (conversationId.value || sseConversationId.value) {
-    showFailToast('会话中禁止切换知识库')
+async function onDeptSelect(id: number) {
+  if (id === selectedDepartmentId.value) return
+  if (!locked.value) {
+    selectDepartment(id)
     return
   }
-  showDeptPicker.value = true
-}
-
-function onDeptSelect(id: number) {
-  selectDepartment(id)
-  sseOptions.selectedDeptId = id
+  const name = departments.value.find(d => d.id === id)!.name
+  try {
+    await showConfirmDialog({
+      title: '切换至' + name,
+      message: '新对话不会带入原对话记录。当前未发送的文字会留在原对话中。',
+      confirmButtonText: '开启新对话',
+    })
+  } catch (error) {
+    if (error === 'cancel') return
+    throw error
+  }
+  startNewChat(id)
 }
 
 /** 距底部小于该阈值视为"跟随中"，用户上滑回看时不强制拉回 */
@@ -166,6 +180,7 @@ function sendMessage(text: string) {
     return
   }
 
+  chatStore.drafts.delete(draftKey.value)
   pendingUserLocalId = `local-${crypto.randomUUID()}`
   chatStore.addMessage({
     id: pendingUserLocalId,
@@ -236,6 +251,8 @@ async function openConversation(id: string, jumpToBottom = false) {
 watch(conversationId, (newId) => {
   // SSE conversation 事件触发的路由同步：sseConversationId 已是最新，跳过避免中断流
   if (newId === sseConversationId.value) return
+  questionTopic = null
+  topicAnswerId.value = ''
   if (isStreaming.value) {
     abort()
     currentContent.value = ''
@@ -257,7 +274,15 @@ watch(conversationId, (newId) => {
 // 后端 conversation 事件下发新会话 ID → 更新路由（URL 反映真实会话，后续消息自动携带）
 watch(sseConversationId, (id) => {
   if (id && id !== conversationId.value) {
-    router.replace({ name: 'chat-conversation', params: { id } })
+    const pendingDraft = draft.value
+    if (pendingDraft && !conversationId.value) {
+      chatStore.drafts.set('conversation-' + id, pendingDraft)
+      chatStore.drafts.delete(draftKey.value)
+    }
+    router.replace({ name: 'chat-conversation', params: { id }, query: {
+      department: selectedDepartmentId.value || undefined,
+      mode: activeMode.value === 'knowledge' ? 'knowledge' : undefined,
+    } })
   }
 })
 
@@ -295,28 +320,32 @@ watch(isStreaming, (streaming, prev) => {
     references: res.references,
     created_at: new Date().toISOString(),
   })
+  if (questionTopic && !topicAnswerId.value && chatStore.messages.length === 2) {
+    topicAnswerId.value = res.assistant_message_id
+    const { id, version } = questionTopic
+    topicMatched.value = citedRefs(currentContent.value, res.references).some(source =>
+      Number(source.article_id) === id && source.article_version === version)
+  }
   chatStore.remapMessageId(pendingUserLocalId, res.user_message_id)
   pendingUserLocalId = ''
-  scrollToBottom()
+  // 长答案从首段读起，回看历史时不抢滚动位置。
+  if (isNearBottom()) {
+    nextTick(() => {
+      messageListRef.value?.querySelector<HTMLElement>('.chat-row--ai:last-child')?.scrollIntoView({ block: 'start' })
+    })
+  }
   persistAnonMessages()
 })
 
 onMounted(async () => {
-  const barEl = inputBarRef.value?.$el as HTMLElement | undefined
-  if (barEl) {
-    inputBarHeight.value = barEl.offsetHeight + 16
-    inputBarObserver = new ResizeObserver(() => {
-      inputBarHeight.value = barEl.offsetHeight + 16
-    })
-    inputBarObserver.observe(barEl)
-  }
-
-  const initialQuestion = route.query.q as string | undefined
+  const initialQuestion = chatStore.pendingQuestion || (route.query.q as string | undefined)
+  chatStore.pendingQuestion = ''
+  if (questionTopic) chatStore.topic = null
   if (initialQuestion) {
     if (!conversationId.value) {
       chatStore.messages = []
     }
-    await router.replace({ name: 'chat-conversation', params: { id: conversationId.value || undefined } })
+    if (route.query.q) await router.replace({ name: 'chat-conversation', params: { id: conversationId.value || undefined } })
     sendMessage(initialQuestion)
     return
   }
@@ -332,22 +361,23 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  inputBarObserver?.disconnect()
   if (isAnon.value) chatStore.messages = []
 })
 </script>
 
 <template>
-  <div class="chat-conversation flex flex-col h-[100dvh] bg-[var(--bg-base-secondary)]">
-    <!-- 顶部栏 - 磨玻璃半透明（AppHeader frosted 变体） -->
-    <ChatHeader variant="frosted" @open-history="openHistory">
+  <div class="care-shell care-conversation">
+    <ChatHeader @open-history="openHistory">
+      <template #left>
+        <button class="care-icon" aria-label="新对话" @click="startNewChat()">
+          <SquarePen :size="21" /><span class="care-label">新对话</span>
+        </button>
+      </template>
       <template #center>
         <ChatModeSwitcher :active-mode="activeMode" @update:mode="setMode" />
       </template>
     </ChatHeader>
-
-    <!-- 消息列表 - AI-Native：分组留白 + 15px 阅读字号 -->
-    <main v-if="activeMode === 'chat'" ref="messageListRef" class="flex-1 overflow-y-auto px-[var(--spacer-16)] py-[var(--spacer-20)] no-scrollbar" :style="{ paddingBottom: `${inputBarHeight}px` }">
+    <main v-show="activeMode === 'chat'" ref="messageListRef" class="care-thread">
       <div class="flex flex-col">
         <!-- 向上分页：仅在还有更早记录时展示（匿名无公开拉取端点，不展示） -->
         <div v-if="!isAnon && chatStore.hasMoreMessages" class="load-earlier flex justify-center">
@@ -365,6 +395,8 @@ onUnmounted(() => {
           v-for="(msg, idx) in chatStore.messages"
           :key="msg.id"
           :message="msg"
+          :active="activeMode === 'chat'"
+          :topic-match="msg.id === topicAnswerId ? topicMatched : undefined"
           :feedback="feedbackMap[msg.id]"
           :can-feedback="canFeedback(msg)"
           :grouped="isGroupedWithNext(idx)"
@@ -375,8 +407,6 @@ onUnmounted(() => {
 
         <ChatStreamingMessage v-if="isStreaming && !crisis" :label="thinkingLabel" />
 
-        <!-- 免责声明 -->
-        <DisclaimerFooter />
       </div>
     </main>
 
@@ -384,7 +414,7 @@ onUnmounted(() => {
     <KnowledgeBrowser v-if="activeMode === 'knowledge'" embedded />
 
     <!-- 独立提示（紧急就医 / 超时）：不进入答案正文，可关闭 -->
-    <div v-if="notices.length" class="chat-notice" :style="{ bottom: `${inputBarHeight}px` }" role="status">
+    <div v-if="notices.length" class="chat-notice" role="status">
       <div
         v-for="(notice, idx) in notices"
         :key="`${notice.kind}-${idx}`"
@@ -396,19 +426,15 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- 底部输入栏 - AI-Native：fixed bottom -->
-    <ChatInputBar
-      v-if="activeMode === 'chat'"
-      ref="inputBarRef"
-      class="chat-conversation-input-bar"
-      :department-name="activeDepartment?.name"
-      :loading="isStreaming"
-      :disabled="chatStore.messagesLoading || sessionEnded"
-      placeholder="输入您的健康问题..."
-      @send="sendMessage"
-      @stop="abort"
-      @open-dept-picker="openDeptPicker"
-    />
+    <div v-if="activeMode === 'chat'" class="care-bottom">
+      <ChatInputBar :key="draftKey" v-model="draft"
+        :department-name="activeDepartment?.name"
+        :loading="isStreaming"
+        :disabled="chatStore.messagesLoading || sessionEnded"
+        placeholder="输入您的健康问题…"
+        @send="sendMessage" @stop="abort" @open-dept-picker="showDeptPicker = true" />
+      <DisclaimerFooter />
+    </div>
 
     <!-- 历史抽屉 -->
     <ChatHistoryDrawer
@@ -422,6 +448,7 @@ onUnmounted(() => {
       v-model:show="showDeptPicker"
       :departments="departments"
       :selected-id="selectedDepartmentId"
+      :locked="locked"
       @select="onDeptSelect"
     />
   </div>

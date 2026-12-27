@@ -29,6 +29,34 @@ describe('useFontScale', () => {
     expect(document.documentElement.classList.contains(LARGE_CLASS)).toBe(true)
   })
 
+  it('刷新后恢复特大字，切换档位只保留一种字号类', () => {
+    const { scale, setFontScale } = useFontScale()
+    setFontScale('extra-large')
+    expect(localStorage.getItem(FONT_SCALE_KEY)).toBe('extra-large')
+    const classes = document.documentElement.classList
+    classes.remove('font-scale-extra-large')
+    initFontScale()
+    expect(scale.value).toBe('extra-large')
+    expect(classes.contains('font-scale-extra-large')).toBe(true)
+    setFontScale('large')
+    expect(classes.contains('font-scale-extra-large')).toBe(false)
+    expect(classes.contains(LARGE_CLASS)).toBe(true)
+  })
+
+  it('关怀模式首次使用大字，两个模式分别记住用户选择', () => {
+    const { scale, setFontScale, careMode, setCareMode } = useFontScale()
+    setFontScale('extra-large')
+    setCareMode(true)
+    expect(scale.value).toBe('large')
+    setFontScale('standard')
+    initFontScale()
+    expect(careMode.value).toBe(true)
+    expect(scale.value).toBe('standard')
+    setCareMode(false)
+    expect(document.documentElement.classList.contains('care-mode')).toBe(false)
+    expect(scale.value).toBe('extra-large')
+  })
+
   it('切回标准档移除根节点类并更新存储', () => {
     const { scale, setFontScale } = useFontScale()
     setFontScale('large')

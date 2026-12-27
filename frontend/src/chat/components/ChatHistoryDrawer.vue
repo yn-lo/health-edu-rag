@@ -8,7 +8,7 @@ import { timeAgo } from '@/shared'
 import { getUserStored, isAuthenticated } from '@/shared/api/client'
 import { STAFF_ROLES, ROLE_LABEL, DEFAULT_STAFF_LABEL, type UserRole } from '@/shared/constants/roles'
 import { EmptyState, DsPopup, DsSwipeCell } from '@/shared/components'
-import { useDsDialog } from '@/shared/composables'
+import { useDsDialog, useDsToast, useFontScale } from '@/shared/composables'
 
 const props = withDefaults(defineProps<{
   visible: boolean
@@ -26,18 +26,19 @@ const chatStore = useChatStore()
 const router = useRouter()
 const route = useRoute()
 const { showConfirmDialog } = useDsDialog()
+const { showFailToast } = useDsToast()
+const { careMode } = useFontScale()
 
-/** 匿名（无 token）：会话索引来自 localStorage；已登录：来自服务端 */
+/** 匿名（无 token）：会话索引来自 sessionStorage；已登录：来自服务端 */
 const isAnon = computed(() => !isAuthenticated.value)
 /** 匿名历史列表（本地索引）与登录会话列表合并展示 */
 const displayList = computed(() => (isAnon.value ? chatStore.anonSessions : chatStore.conversations))
-/** 当前高亮会话 id：匿名用路由参数，登录用 store 中的 currentConversation */
+/** 当前高亮会话 id：以路由为准，包括刚发出首条提问的会话 */
 const activeConvId = computed(() => {
-  if (isAnon.value) return (route.params.id as string) || ''
-  return chatStore.currentConversation?.id
+  return route.name === 'chat-conversation' ? route.params.id : undefined
 })
 
-const user = computed(() => getUserStored())
+const user = computed(() => isAnon.value ? null : getUserStored())
 const userInitial = computed(() => (user.value?.username ?? '?').charAt(0).toUpperCase())
 const userRoleLabel = computed(() => {
   const role = user.value?.role as UserRole | undefined
@@ -48,7 +49,7 @@ const userRoleLabel = computed(() => {
 watch(() => props.visible, (visible) => {
   if (!visible) return
   if (isAnon.value) chatStore.loadAnonSessionsList()
-  else chatStore.fetchConversations()
+  else chatStore.fetchConversations().catch(() => showFailToast('无法读取对话记录'))
 })
 
 /** 是否医护角色：仅医护可从对话抽屉直达工作台 */
@@ -68,7 +69,9 @@ function onSelect(id: string) {
 
 function goProfile() {
   onClose()
-  if (isStaff.value) {
+  if (isAnon.value) {
+    router.push({ name: 'login' })
+  } else if (isStaff.value) {
     window.location.href = '/staff/profile' // ponytail:allow-location 跨 MPA 跳转
   } else {
     router.push({ name: 'personal-center' })
@@ -90,15 +93,17 @@ async function onDelete(id: string) {
       try {
         await deleteAnonConversation(id)
       } catch {
-        /* 服务端上下文清理失败：本地照常删除，服务端 12h TTL 兜底 */
+        showFailToast('服务端清理失败，仅删除本机记录')
       }
       removeAnonSession(id)
       chatStore.loadAnonSessionsList()
-      return
+    } else {
+      await chatStore.deleteConversation(id)
     }
-    await chatStore.deleteConversation(id)
-  } catch {
-    // 用户取消
+    chatStore.drafts.delete('conversation-' + id)
+    if (activeConvId.value === id) emit('newChat')
+  } catch (e) {
+    if (e !== 'cancel') showFailToast('删除失败')
   }
 }
 
@@ -111,20 +116,21 @@ async function loadMore() {
   try {
     await chatStore.loadMoreConversations()
   } catch {
-    // 分页失败保留已加载内容
+    showFailToast('加载更多对话失败')
   }
 }
 </script>
 
 <template>
   <DsPopup
+    v-if="visible"
     :show="visible"
     position="right"
-    width="80vw"
+    width="min(90vw, 420px)"
     height="100%"
     @update:show="onClose"
   >
-    <div class="history-drawer">
+    <div class="history-drawer" role="dialog" aria-label="历史记录">
       <!-- 顶部栏：左侧折叠关闭 + 用户信息区 -->
       <div class="history-drawer__topbar">
         <!-- 折叠按钮：点击关闭整个抽屉 -->
@@ -132,11 +138,11 @@ async function loadMore() {
           <PanelRightClose :size="18" />
         </button>
         <!-- 用户信息区：头像 + 用户名 + 个人中心（整卡可点击） -->
-        <button type="button" class="history-drawer__user" aria-label="个人中心" @click="goProfile">
-          <span class="ds-avatar ds-avatar--brand text-body-sm-strong font-semibold">{{ userInitial }}</span>
+        <button type="button" class="history-drawer__user" :aria-label="isAnon ? '登录' : '个人中心'" @click="goProfile">
+          <span class="ds-avatar ds-avatar--brand text-body-sm-strong font-semibold">{{ isAnon ? '访' : userInitial }}</span>
           <span class="history-drawer__user-info">
-            <span class="history-drawer__user-name">{{ user?.username }}</span>
-            <span class="history-drawer__user-sub">{{ userRoleLabel }}</span>
+            <span class="history-drawer__user-name">{{ user?.username || '访客' }}</span>
+            <span class="history-drawer__user-sub">{{ isAnon ? '登录账号' : userRoleLabel }}</span>
           </span>
         </button>
         <!-- 工作台入口：仅医护可见，点击直接回到医护端工作台 -->
@@ -151,13 +157,12 @@ async function loadMore() {
         </button>
       </div>
 
-      <!-- 新对话入口（Qwen 风格）：整行按钮，点击发起全新对话 -->
       <button type="button" class="history-drawer__new" aria-label="新对话" @click="emit('newChat')">
         <SquarePen :size="16" />
         <span>新对话</span>
       </button>
 
-      <!-- 分隔线：用户区与对话列表之间 -->
+      <p v-if="isAnon" class="care-muted px-4 pt-3">本标签页仅临时保留近期提问，历史回答无法重新核验。</p>
       <div class="history-drawer__divider" />
 
       <div v-if="chatStore.loading" class="ds-loading py-4">
@@ -170,11 +175,14 @@ async function loadMore() {
       />
 
       <ul v-else class="ds-list history-drawer__list">
+        <li v-if="!careMode" class="care-muted px-4 pb-2">向左滑动可删除对话</li>
         <DsSwipeCell
           v-for="conv in displayList"
           :key="conv.id"
+          role="listitem"
+          :disabled="careMode"
         >
-          <li
+          <button
             class="ds-list-item ds-list-item--compact"
             :class="{ 'ds-list-item--active': conv.id === activeConvId }"
             @click="onSelect(conv.id)"
@@ -186,10 +194,11 @@ async function loadMore() {
               <span class="ds-list-item__title">{{ conv.title || '未命名对话' }}</span>
               <span class="ds-list-item__meta">{{ timeAgo(conv.last_message_at ?? conv.created_at) }}</span>
             </div>
-          </li>
+          </button>
           <template #right>
-            <button class="history-item__delete" @click="onDelete(conv.id)">
-              <Trash2 :size="16" />
+            <button aria-label="删除对话" class="history-item__delete" @click="onDelete(conv.id)">
+              <span v-if="careMode">删除</span>
+              <Trash2 v-else :size="18" />
             </button>
           </template>
         </DsSwipeCell>

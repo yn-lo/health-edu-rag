@@ -107,7 +107,7 @@ test.each([2, 3])('引用版本为 2，读取到版本 %i', async version => {
       await vi.waitFor(() => expect(root.textContent).toContain('资料原文'))
       expect(ui.showFailToast).not.toHaveBeenCalled()
     } else {
-      await vi.waitFor(() => expect(ui.showFailToast).toHaveBeenCalledWith('引用的资料版本已变更，请重新提问'))
+      await vi.waitFor(() => expect(root.querySelector('[role=alert]')?.textContent).toContain('引用的资料版本已变更，请重新提问'))
       expect(root.textContent).not.toContain('资料原文')
     }
   } finally {

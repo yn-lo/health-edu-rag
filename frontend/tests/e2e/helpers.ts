@@ -5,7 +5,7 @@ import { test as base, expect, type Page, type APIRequestContext } from '@playwr
 
 // 镜像 src/shared/utils/consent.ts 的私有常量（该模块不导出：仅测试引用的导出会命中 AC-ARCH-FE-12 死代码门禁）。
 // 漂移自检：版本/键名不一致时 hasAcceptedConsent() 失效，患者端用例会因同意弹层拦截点击而显式失败。
-const CONSENT_VERSION = '2026-09-23'
+const CONSENT_VERSION = '2026-12-27'
 const CONSENT_STORAGE_KEY = 'hn_consent_version'
 
 /** 测试账号凭据（来自 TestAccounts.vue / 后端种子数据） */

@@ -1,289 +1,169 @@
 <script setup lang="ts">
-/**
- * KnowledgeBrowser 健康知识库浏览器（页面与对话内嵌共用）- v3 风格（Content-First + Accessible & Ethical）
- * 风格升级要点：
- * - 触摸目标全部 ≥44pt（搜索/分类按钮）- WCAG AAA
- * - 置顶与全部文章合并为单一列表，置顶仅以图标底色（alert vs brand）区分
- * - 列表卡片化容器 + hover 阴影微反馈
- * - meta 用图标点分隔，提升可读性
- * - 加载骨架屏（pulse 动画，避免空白闪烁）
- * - 搜索栏常驻 + 服务端搜索（title/summary ILIKE + debounce 300ms）
- * - 科室筛选使用 DepartmentTabs 共享组件（后端按 department_id 筛选 + 真分页）
- * - 列表项可展开摘要（右侧 chevron，点击 @click.stop 仅展开/收起，不跳转）
- * 保留功能: wikiApi.listArticles, 分类筛选, 搜索, goArticle 跳转
- */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
-import { Search, BookOpen } from '@lucide/vue'
-import { wikiApi } from '@/shared'
+import { BookOpen, ChevronLeft, ChevronDown, Search, X } from '@lucide/vue'
+import { useRoute } from 'vue-router'
+import { wikiApi, type ArticlePublic } from '@/shared'
 import { useDepartments } from '@/chat/composables/useDepartments'
-import { EmptyState, DepartmentTabs, DsPullRefresh } from '@/shared/components'
+import { DsPullRefresh } from '@/shared/components'
 import { useDsToast } from '@/shared/composables'
-import KnowledgeListItem from '@/chat/components/KnowledgeListItem.vue'
-import type { ArticlePublic } from '@/shared'
+import { useChatStore } from '@/stores/chat'
+import ReadingSize from '@/shared/components/ReadingSize.vue'
+import DeptPickerPopup from './DeptPickerPopup.vue'
+import KnowledgeListItem from './KnowledgeListItem.vue'
+import ReadingList from './ReadingList.vue'
 
-withDefaults(defineProps<{
-  /** 嵌入模式：隐藏自带 header，由父组件提供导航 */
-  embedded?: boolean
-}>(), {
-  embedded: false,
-})
-
-const router = useRouter()
+defineProps<{ embedded?: boolean }>()
+const route = useRoute()
+const chat = useChatStore()
 const { showFailToast } = useDsToast()
-
-const { departments, fetchDepartments } = useDepartments({ autoFetch: false, filter: 'active' })
+const { departments, fetchDepartments, departmentError } = useDepartments({ autoFetch: false, filter: 'active' })
 
 const PAGE_SIZE = 20
-const SEARCH_DEBOUNCE_MS = 300
-
+const SEARCH_DELAY = 300
+const saved = chat.browse
+const department = ref(saved.department)
+const query = ref(saved.query)
+const picker = ref(false)
+const container = ref<HTMLElement>()
+const tabs = ref<HTMLElement>()
+const sentinel = ref<HTMLElement>()
 const articles = ref<ArticlePublic[]>([])
 const total = ref(0)
-const page = ref(1)
-const loading = ref(false)
+const loading = ref(true)
 const refreshing = ref(false)
-const listLoading = ref(false)
-const listFinished = ref(false)
-const activeDepartmentId = ref(0) // 0 = 全部
-const searchQuery = ref('')
-/** 展开摘要的文章 ID 集合 */
-const expandedIds = ref<Set<number>>(new Set())
+const appending = ref(false)
+const failed = ref(false)
+const more = computed(() => articles.value.length < total.value)
+let page = 0
+let sequence = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+let observer: IntersectionObserver
 
-/** DepartmentTabs 选项：直接复用 useDepartments 的列表（首项为 ALL_DEPARTMENTS, id=0） */
-const tabOptions = computed(() =>
-  departments.value.map((d) => ({ id: d.id, label: d.name })),
-)
-
-/** 置顶排序由服务端处理：选定具体科室时置顶文章按科室顺序排在最前；全部科室保持发布时间序。 */
-
-/** 跳转文章详情 */
-function goArticle(id: number) {
-  router.push({ name: 'wiki-article', params: { id } })
+function revealTab() {
+  tabs.value?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
-/** 切换某篇文章的摘要展开状态（不影响整行跳转） */
-function toggleExpand(id: number) {
-  const next = new Set(expandedIds.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  expandedIds.value = next
-}
-
-/** 拉取指定页（按当前科室 + 搜索词），拼接或替换 articles */
-async function fetchPage(targetPage: number, replace: boolean) {
-  const params: { page: number; page_size: number; department_id?: number; search?: string } = {
-    page: targetPage,
-    page_size: PAGE_SIZE,
-  }
-  if (activeDepartmentId.value !== 0) params.department_id = activeDepartmentId.value
-  const q = searchQuery.value.trim()
-  if (q) params.search = q
-  const res = await wikiApi.listArticles(params)
-  if (replace) {
-    articles.value = res.items
-  } else {
-    articles.value.push(...res.items)
-  }
-  total.value = res.total
-  page.value = targetPage
-  listFinished.value = articles.value.length >= res.total
-}
-
-/** 下拉刷新：重置到第 1 页 */
-async function onRefresh() {
-  refreshing.value = true
+// 筛选和请求共享代次，迟到的结果不会覆盖新关键词或新科室。
+async function load(mode: 'reset' | 'append' | 'refresh' | 'restore') {
+  const seq = ++sequence
+  clearTimeout(timer)
+  observer.disconnect()
+  loading.value = mode === 'reset' || mode === 'restore'
+  refreshing.value = mode === 'refresh'
+  appending.value = mode === 'append'
+  failed.value = false
+  const start = appending.value ? page + 1 : 1
+  const last = mode === 'restore' ? saved.page : start
+  const fetched: ArticlePublic[] = []
   try {
-    await fetchPage(1, true)
-  } catch {
-    showFailToast('刷新失败')
-  } finally {
-    refreshing.value = false
-  }
-}
-
-/** 触底加载：哨兵进入视口（提前 120px）时拉下一页 */
-const loadSentinel = ref<HTMLDivElement | null>(null)
-const containerRef = ref<HTMLElement | null>(null)
-let loadObserver: IntersectionObserver | null = null
-
-function observeSentinel() {
-  loadObserver?.disconnect()
-  if (loadSentinel.value) {
-    loadObserver = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) void onLoad()
-      },
-      { root: containerRef.value, rootMargin: '120px' },
-    )
-    loadObserver.observe(loadSentinel.value)
-  }
-}
-
-/** 加载下一页拼接 */
-async function onLoad() {
-  if (listLoading.value || listFinished.value || refreshing.value) return
-  listLoading.value = true
-  try {
-    await fetchPage(page.value + 1, false)
-  } catch {
-    showFailToast('加载失败')
-  } finally {
-    listLoading.value = false
-  }
-}
-
-// 首次/科室切换/搜索加载完成后再挂载哨兵观察；重新加载时先断开
-watch(loading, (val) => {
-  if (val) {
-    loadObserver?.disconnect()
-  } else {
-    nextTick(observeSentinel)
-  }
-})
-
-/** 切换科室：重置分页并拉取第 1 页 */
-async function onDepartmentChange() {
-  loading.value = true
-  try {
-    await fetchPage(1, true)
-  } catch {
-    showFailToast('加载失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-/** 搜索词变更（debounce）：重置分页并拉取第 1 页 */
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-watch(searchQuery, () => {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(async () => {
-    expandedIds.value = new Set()
-    loading.value = true
-    try {
-      await fetchPage(1, true)
-    } catch {
-      showFailToast('搜索失败')
-    } finally {
-      loading.value = false
+    for (let i = start; i <= last; i++) {
+      const res = await wikiApi.listArticles({
+        page: i, page_size: PAGE_SIZE,
+        department_id: department.value || undefined, search: query.value.trim() || undefined,
+      })
+      if (seq !== sequence) return
+      fetched.push(...res.items)
+      page = i
+      total.value = res.total
+      if (i * PAGE_SIZE >= res.total) break
     }
-  }, SEARCH_DEBOUNCE_MS)
-})
+    articles.value = mode === 'append' ? articles.value.concat(fetched) : fetched
+  } catch {
+    if (seq !== sequence) return
+    if (mode === 'refresh') showFailToast('刷新失败，仍显示上次的文章')
+    else failed.value = true
+  } finally {
+    if (seq === sequence) {
+      loading.value = refreshing.value = appending.value = false
+      await nextTick()
+      if (seq === sequence && container.value) {
+        if (mode === 'restore') container.value.scrollTop = saved.top
+        if (mode === 'reset') container.value.scrollTop = 0
+        if (sentinel.value && more.value && !failed.value) observer.observe(sentinel.value)
+      }
+    }
+  }
+}
 
-/** 骨架占位条数 */
-const skeletonRows = [0, 1, 2, 3]
+watch([department, query], ([id], [prev]) => {
+  sequence++
+  clearTimeout(timer)
+  observer.disconnect()
+  articles.value = []
+  page = 0
+  failed.value = false
+  total.value = 0
+  loading.value = true
+  if (id !== prev) {
+    void load('reset')
+    nextTick(revealTab)
+  } else timer = setTimeout(() => load('reset'), SEARCH_DELAY)
+})
 
 onMounted(async () => {
-  loading.value = true
-  try {
-    // 并行拉取文章和科室列表；科室失败时仅退化分类筛选，不阻塞文章展示
-    await Promise.all([
-      fetchPage(1, true),
-      fetchDepartments().catch(() => {}),
-    ])
-  } catch {
-    showFailToast('加载失败')
-  } finally {
-    loading.value = false
-  }
+  observer = new IntersectionObserver(entries => {
+    if (entries.some(e => e.isIntersecting) && more.value && !loading.value && !appending.value && !refreshing.value && !failed.value) void load('append')
+  }, { root: container.value, rootMargin: '120px' })
+  void load('restore')
+  await fetchDepartments()
+  if (!departmentError.value && !departments.value.some(item => item.id === department.value)) department.value = 0
+  await nextTick()
+  revealTab()
 })
 
 onBeforeUnmount(() => {
-  if (searchTimer) clearTimeout(searchTimer)
-  loadObserver?.disconnect()
+  chat.browse = { department: department.value, query: query.value, page: Math.max(1, page), top: container.value!.scrollTop }
+  sequence++
+  clearTimeout(timer)
+  observer.disconnect()
 })
 </script>
 
 <template>
-  <div ref="containerRef" class="knowledge-list flex flex-col bg-[var(--bg-base-secondary)] overflow-y-auto no-scrollbar" :class="embedded ? 'flex-1 min-h-0' : 'min-h-[calc(100dvh-var(--layout-tabbar-height))]'">
-    <!-- 顶部栏（白色背景，与下方内容区分）- 嵌入模式由父组件提供 -->
-    <header v-if="!embedded" class="sticky top-0 z-30 flex items-center justify-between px-[var(--spacer-16)] py-[var(--spacer-12)] border-b border-[var(--border-neutral-l1)] bg-[var(--bg-base-default)]">
-      <h1 class="truncate font-heading text-heading-md font-semibold text-text">
-        健康知识库
-      </h1>
+  <div class="care-browser" :class="{ 'care-shell': !embedded }">
+    <header v-if="!embedded" class="care-top">
+      <RouterLink class="care-icon" :to="{name: 'chat-home'}" aria-label="返回健康问答"><ChevronLeft :size="22" /></RouterLink>
+      <h1>健康知识库</h1>
+      <ReadingSize />
     </header>
-
-    <!-- 科室筛选（下拉）+ 搜索栏 - 同一行，科室在左，搜索框占满剩余 -->
-    <div class="flex items-center gap-[var(--spacer-8)] px-[var(--spacer-16)] py-[var(--spacer-8)] bg-[var(--bg-base-default)] border-b border-[var(--border-neutral-l1)]">
-      <DepartmentTabs
-        v-model="activeDepartmentId"
-        :options="tabOptions"
-        @update:model-value="onDepartmentChange"
-      />
-      <div class="ds-search-box ds-search-box--md flex-1 min-w-0">
-        <Search class="ds-search-box__icon h-4 w-4" />
-        <input
-          v-model="searchQuery"
-          type="text"
-          inputmode="search"
-          placeholder="搜索健康文章标题或摘要"
-          class="ds-search-box__input"
-        >
-      </div>
+    <div class="care-search-row">
+      <label class="care-search">
+        <Search :size="19" />
+        <input v-model="query" type="search" placeholder="搜索文章" aria-label="搜索健康文章">
+      </label>
+      <ReadingList />
     </div>
-
-    <!-- 内容区 -->
-    <section class="flex-1 px-[var(--spacer-16)] py-[var(--spacer-16)]">
-      <!-- 骨架屏 - loading 期间显示，避免空白闪烁 -->
-      <div v-if="loading" class="space-y-[var(--spacer-16)]">
-        <!-- 列表骨架 -->
-        <div class="rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
-          <div
-            v-for="i in skeletonRows"
-            :key="i"
-            class="flex items-center gap-[var(--spacer-12)] px-[var(--spacer-16)] py-[var(--spacer-12)] border-b border-[var(--border-neutral-l1)]"
-          >
-            <div class="w-12 h-12 rounded-full bg-[var(--bg-overlay-l2)] skeleton-pulse shrink-0" />
-            <div class="flex-1 space-y-[var(--spacer-6)]">
-              <div class="h-4 w-3/4 rounded-[var(--radius-4)] bg-[var(--bg-overlay-l2)] skeleton-pulse" />
-              <div class="h-3 w-1/2 rounded-[var(--radius-4)] bg-[var(--bg-overlay-l1)] skeleton-pulse" />
-            </div>
-          </div>
-        </div>
+    <div class="care-filter">
+      <div ref="tabs" class="care-categories no-scrollbar" aria-label="科室分类">
+        <button v-for="opt in departments" :key="opt.id" :aria-pressed="department === opt.id" @click="department = opt.id">
+          {{ opt.name }}
+        </button>
+        <button v-if="departmentError" class="care-link" @click="fetchDepartments">重新加载科室</button>
       </div>
-
-      <!-- 分隔标题 -->
-      <div v-if="!loading && articles.length" class="flex items-center justify-between mb-[var(--spacer-12)]">
-        <h2 class="truncate font-heading text-heading-sm font-semibold text-text">
-          {{ searchQuery.trim() ? '搜索结果' : '全部文章' }}
-        </h2>
-        <span class="shrink-0 text-body-sm text-text-tertiary">
-          共 {{ total }} 篇
-        </span>
+      <button class="care-icon" aria-label="选择浏览科室" @click="picker = true"><ChevronDown :size="19" /></button>
+    </div>
+    <div ref="container" class="care-results">
+      <p v-if="query.trim() && !loading && !failed" class="care-muted mt-4" role="status">找到 {{ total }} 篇文章</p>
+      <div v-if="loading" class="care-empty" role="status">正在查找文章…</div>
+      <div v-else-if="failed && !articles.length" class="care-empty" role="alert">
+        加载失败<button class="care-link" @click="load('reset')">重新加载</button>
       </div>
-
-      <!-- 文章列表 - 具体科室时置顶由服务端排在前面；全部科室按时间序，置顶仅用图标底色区分 -->
-      <DsPullRefresh v-if="!loading" :loading="refreshing" @refresh="onRefresh">
-        <div class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden shadow-[var(--shadow-xs)]">
-          <div
-            v-for="article in articles"
-            :key="article.id"
-            class="ds-list-item--divider"
-          >
-            <KnowledgeListItem
-              :article="article"
-              :icon="BookOpen"
-              :tone="article.featured_rank > 0 ? 'alert' : 'brand'"
-              :expanded="expandedIds.has(article.id)"
-              @open="goArticle"
-              @toggle="toggleExpand"
-            />
-          </div>
+      <DsPullRefresh v-else :loading="refreshing" @refresh="load('refresh')">
+        <div v-if="articles.length">
+          <KnowledgeListItem v-for="article in articles" :key="article.id" :article="article" />
         </div>
-
-        <!-- 触底哨兵 + 加载状态 -->
-        <div ref="loadSentinel" class="py-[var(--spacer-8)] min-h-[2px]">
-          <div v-if="listLoading" class="ds-loading py-[var(--spacer-8)]">
-            <span class="ds-loading__spinner ds-loading__spinner--sm" />
-          </div>
-          <p v-else-if="listFinished && articles.length" class="text-center text-body-xs text-text-tertiary m-0 py-[var(--spacer-8)]">
-            没有更多了
-          </p>
+        <div v-else class="care-empty">
+          <BookOpen :size="32" />
+          {{ query.trim() ? '未找到匹配的文章' : '暂无文章' }}
+          <button v-if="department || query" class="care-link" @click="department = 0; query = ''"><X :size="16" />清除筛选</button>
+          <RouterLink v-else class="care-link" :to="{ name: route.params.id ? 'chat-conversation' : 'chat-home', params: route.params }">返回健康问答</RouterLink>
+        </div>
+        <div ref="sentinel" class="care-paging" role="status">
+          <button v-if="more" class="care-link" :disabled="appending" @click="load('append')">{{ appending ? '加载中…' : failed ? '重试加载' : '加载更多' }}</button>
+          <span v-else-if="articles.length">已显示全部文章</span>
         </div>
       </DsPullRefresh>
-
-      <!-- 空状态 - v3 风格：图标 + 文案 -->
-      <EmptyState v-if="!loading && articles.length === 0" :text="searchQuery.trim() ? '未找到相关文章' : '暂无文章'" />
-    </section>
+    </div>
+    <DeptPickerPopup v-model:show="picker" :departments="departments" :selected-id="department" @select="department = $event" />
   </div>
 </template>

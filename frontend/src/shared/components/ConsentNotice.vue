@@ -2,9 +2,10 @@
 /**
  * ConsentNotice 知情告知层 — 首次进入时强制确认（gate），日常可随时回看（非 gate）。
  * 内容要点：AI 非医生、不做个体化诊疗/用药调整、急症走急诊、知识库可能不完整、
- * 匿名不转交医护也不留记录、数据用途。版本号仅记入本地（匿名不落库）。
+ * 匿名不转交医护、本标签页临时记录、数据用途。版本号仅记入本地（匿名不落库）。
  */
 import { ref, watch } from 'vue'
+import ReadingSize from './ReadingSize.vue'
 import DsPopup from './DsPopup.vue'
 import { acceptConsent } from '@/shared/utils/consent'
 
@@ -24,7 +25,7 @@ const NOTICE_ITEMS = [
   '不提供个体化的诊疗判断或用药调整建议（加量、减量、停药、换药），此类问题请咨询您的主治医生或药师。',
   '如出现胸痛、呼吸困难、意识不清等急症，请立即前往急诊或拨打 120，不要依赖本服务。',
   '回答基于本院已审核的知识库，可能不完整，也不一定完全适用于您的情况。',
-  '未登录（匿名）时，您的提问不会转交医护人员，也不会留下记录、不会有人跟进；如需医护介入请登录后咨询。',
+  '未登录时，提问不会转交医护人员跟进。本标签页会临时保留近期提问，关闭后清空。如需医护介入请登录后咨询。',
   '您输入的健康问题会用于生成回答；脱敏后的对话数据可能用于服务优化，详见《隐私政策》。',
 ]
 
@@ -49,11 +50,12 @@ function onAccept() {
 </script>
 
 <template>
-  <DsPopup :show="show" position="center" @update:show="onBackdropClose">
-    <div class="px-[var(--spacer-24)] pt-[var(--spacer-24)] pb-[calc(var(--spacer-24)+env(safe-area-inset-bottom,0px))]">
-      <h2 class="m-0 font-heading text-heading-sm font-semibold text-text">
-        使用前请了解
-      </h2>
+  <DsPopup v-if="show" :show="show" position="center" @update:show="onBackdropClose">
+    <div class="care-consent" role="dialog" aria-label="使用前请了解">
+      <div class="care-between">
+        <h2>使用前请了解</h2>
+        <ReadingSize>字号</ReadingSize>
+      </div>
 
       <ul class="mt-[var(--spacer-16)] mb-0 list-none p-0 flex flex-col gap-[var(--spacer-12)]">
         <li

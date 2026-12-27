@@ -6,6 +6,7 @@
  */
 import { ref } from 'vue'
 
+const props = defineProps<{ disabled?: boolean }>()
 const rightRef = ref<HTMLElement | null>(null)
 
 /** 当前滑动偏移（负数表示左滑露出右侧操作区） */
@@ -25,6 +26,7 @@ function getActionWidth(): number {
 }
 
 function onTouchStart(e: TouchEvent) {
+  if (props.disabled) return
   const touch = e.touches[0]
   if (!touch) return
   startX = touch.clientX

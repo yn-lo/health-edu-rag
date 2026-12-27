@@ -1,24 +1,8 @@
 <script setup lang="ts">
-/**
- * ChatHome 聊天首页 - AI Healthcare Native 综合风格
- *
- * 融合 4 种风格特长：
- * - AI-Native UI -> 浅灰底 #F5F5F5 / clean input / context cards border-left
- * - Hero-Centric -> 96px hero orb + 双层 pulse 光晕 + 渐变头像
- * - Micro-interactions-> 100ms hover scale 1.02 / press scale 0.97 / 输入卡片 focus 增强
- * - Accessible & Ethical -> 3px focus ring / 44px 触摸目标 / reduced-motion
- * 保留功能：科室选择、历史抽屉、推荐阅读、SSE 触发
- */
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
-import {
- BookOpen,
- ChevronRight,
- Sparkles,
-} from '@lucide/vue'
-import { useDsToast } from '@/shared/composables/useDsToast'
-import { wikiApi } from '@/shared'
+import { computed, defineAsyncComponent, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { CalendarDays, ClipboardList, FileSearch, X } from '@lucide/vue'
+import { useChatStore } from '@/stores/chat'
 import { useDepartments } from '@/chat/composables/useDepartments'
 import { useChatMode } from '@/chat/composables/useChatMode'
 import { DisclaimerFooter } from '@/shared/components'
@@ -27,219 +11,90 @@ import ChatModeSwitcher from '@/chat/components/ChatModeSwitcher.vue'
 import ChatInputBar from '@/chat/components/ChatInputBar.vue'
 import ChatHistoryDrawer from '@/chat/components/ChatHistoryDrawer.vue'
 import DeptPickerPopup from '@/chat/components/DeptPickerPopup.vue'
-import { useBrandStore } from '@/stores/brand'
 
+const KnowledgeList = defineAsyncComponent(() => import('./KnowledgeList.vue'))
 const router = useRouter()
-const { brand } = storeToRefs(useBrandStore())
-/** 助手称呼：配置了单位名称则落款到机构（{单位名称}智能助手），否则回退「智能健康助手」 */
-const assistantName = computed(() =>
-  brand.value.org_name ? `${brand.value.org_name}智能助手` : '智能健康助手',
-)
-const { departments, selectedDepartmentId, activeDepartment, selectDepartment } = useDepartments({ initialDepartmentId: 0, includeAll: false })
-
-/** 知识库模式才渲染，异步加载避免首屏白拉 markdown-it（~98KB）。 */
-const KnowledgeList = defineAsyncComponent(() => import('@/chat/views/KnowledgeList.vue'))
-
-const { showToast } = useDsToast()
-/** 提示当前生效的知识库；科室未加载完成时静默，等 name watcher 首次就绪再提示 */
-function notifyCurrentDept() {
-  const name = activeDepartment.value?.name
-  if (name) showToast(`当前知识库：${name}`)
-}
-
-// 知识库提示改为一过式 toast：进入页面（科室加载完成）自动提示一次，切换科室后再提示一次。
-// 监听 name 而非整个对象，避免科室数组被重新赋值时同样的名字重复弹窗。
-watch(
- () => activeDepartment.value?.name,
- (name) => {
-  if (name) notifyCurrentDept()
- },
-)
-
+const route = useRoute()
+const chat = useChatStore()
+const { departments, selectedDepartmentId, activeDepartment, selectDepartment, fetchDepartments, departmentError } = useDepartments({
+  initialDepartmentId: chat.topic?.department_id ?? Number(route.query.department ?? 0), includeAll: false,
+})
 const showHistory = ref(false)
 const showDeptPicker = ref(false)
-
-/** 视图模式：聊天 / 知识库 — 同步到 URL query，跨导航（如文章详情返回）可恢复 */
+const bar = ref<InstanceType<typeof ChatInputBar>>()
 const { activeMode, setMode } = useChatMode()
-
-// 从知识库切回聊天模式时，即使科室没有变化也提示一次当前知识库
-watch(activeMode, (mode, prev) => {
-  if (mode === 'chat' && prev === 'knowledge') notifyCurrentDept()
+const draftKey = computed(() => chat.topic ? 'article-' + chat.topic.id : 'home')
+const draft = computed({
+  get: () => chat.drafts.get(draftKey.value) ?? '',
+  set: (text: string) => chat.drafts.set(draftKey.value, text),
 })
+const topicPrefix = computed(() => chat.topic ? '关于《' + chat.topic.title + '》（第' + chat.topic.version + '版），' : '')
+const examples = [
+  { icon: CalendarDays, text: '怎么查预约记录？' },
+  { icon: ClipboardList, text: '复诊要带什么？' },
+  { icon: FileSearch, text: '在哪里看检验报告？' },
+]
 
-interface QuickAction {
- label: string
- id: number
- version: number
-}
-
-/** 推荐位最多展示 3 条，避免挤压首屏输入区。 */
-const MAX_RECOMMENDATIONS = 3
-/** 扫描当前科室已发布文章，用于判断推荐主题是否有知识库来源。 */
-const RECOMMENDATION_SCAN_SIZE = 50
-/** 命中这些词的标题不进入推荐位：避免把用户引导到受限的用药/诊断话题。 */
-const RESTRICTED_TITLE_RE = /用药|药物|剂量|停药|处方|诊断|确诊|急救|抢救/
-
-const recommendedArticles = ref<QuickAction[]>([])
-const recommendationsLoading = ref(true)
-const recommendationsEmpty = ref(false)
-/** 未聚焦具体科室（id=0）时不要误称“当前科室”。 */
-const recommendationEmptyText = computed(() =>
- selectedDepartmentId.value > 0 ? '当前科室知识库暂无可用推荐内容' : '知识库暂无可用推荐内容',
-)
-
-/** 请求序号：切换科室时丢弃旧科室的迟到响应。 */
-let recommendationSeq = 0
-
-// 推荐直接打开已审核原文，不依据关键词推测可回答的问题。
-async function loadRecommendations() {
- const seq = ++recommendationSeq
- recommendedArticles.value = []
- recommendationsLoading.value = true
- try {
-  const res = await wikiApi.listArticles({
-   department_id: selectedDepartmentId.value > 0 ? selectedDepartmentId.value : undefined,
-   page_size: RECOMMENDATION_SCAN_SIZE,
-  })
-  if (seq !== recommendationSeq) return
-  const picked = res.items.filter(a => !RESTRICTED_TITLE_RE.test(a.title))
-    .slice(0, MAX_RECOMMENDATIONS)
-    .map(a => ({ label: a.title, id: a.id, version: a.version }))
-  recommendedArticles.value = picked
-  recommendationsEmpty.value = picked.length === 0
- } catch {
-  if (seq !== recommendationSeq) return
-  recommendedArticles.value = []
-  recommendationsEmpty.value = true
- } finally {
-  if (seq === recommendationSeq) recommendationsLoading.value = false
- }
-}
-
-watch(selectedDepartmentId, () => { void loadRecommendations() }, { immediate: true })
-
-function openHistory() {
- showHistory.value = true
-}
-
-function onHistorySelect(conversationId: string) {
- router.push({ name: 'chat-conversation', params: { id: conversationId } })
-}
-
-function onHistoryNewChat() {
-  // 已在首页即处于全新对话；仅关闭抽屉，避免「新对话」按钮后抽屉残留打开
-  showHistory.value = false
-}
-
-function openDeptPicker() {
- showDeptPicker.value = true
- // 打开科室选择器即提示当前知识库，便于确认当前生效范围（不依赖是否有值变化）
- notifyCurrentDept()
-}
-
-function onDeptSelect(id: number) {
- const unchanged = id === selectedDepartmentId.value
- selectDepartment(id)
- // 选择同一科室不会触发 name watcher，这里补一次提示
- if (unchanged) notifyCurrentDept()
+function chooseDepartment(id: number) {
+  if (id === selectedDepartmentId.value) return
+  selectDepartment(id)
+  router.replace({ query: { ...route.query, department: id } })
 }
 
 function sendMessage(text: string) {
- router.push({
- name: 'chat-conversation',
- params: {},
- query: { q: text, department: String(selectedDepartmentId.value) },
- })
+  chat.pendingQuestion = topicPrefix.value + text
+  chat.drafts.delete(draftKey.value)
+  router.push({ name: 'chat-conversation', query: { department: selectedDepartmentId.value } })
 }
 
-function onPromptClick(item: QuickAction) {
- router.push({ name: 'wiki-article', params: { id: item.id }, query: { version: String(item.version) } })
+function reset() {
+  showHistory.value = false
+  chat.topic = null
+  setMode('chat')
+  bar.value?.focus()
 }
 </script>
 
 <template>
- <div class="chat-home">
- <!-- 顶部栏 -->
- <ChatHeader variant="frosted" @open-history="openHistory">
- <template #center>
- <ChatModeSwitcher :active-mode="activeMode" @update:mode="setMode" />
- </template>
- </ChatHeader>
-
- <!-- 聊天模式 -->
- <div v-if="activeMode === 'chat'" class="chat-home-body px-[var(--spacer-20)]">
- <!-- Hero — 现代化欢迎区：留白 + 轻法式问候 + 呼吸感 orb -->
- <section class="flex flex-col items-center text-center pt-[var(--spacer-32)] pb-[var(--spacer-32)]">
- <div class="ai-orb-wrapper" aria-hidden="true">
- <div class="ai-orb-pulse-outer" />
- <div class="ai-orb-pulse-inner" />
- <div class="ai-orb flex items-center justify-center">
- <Sparkles class="w-9 h-9 text-onbrand" />
- </div>
- </div>
-
- <h2 class="hero-headline text-center font-semibold leading-[1.3] text-text break-words text-[var(--hero-headline-size)] mt-[var(--spacer-24)]">
- 您好，我是您的<span class="hero-headline-accent">{{ assistantName }}</span>
- </h2>
- <p class="text-center text-body-base text-text-secondary max-w-[300px] leading-[1.6] mt-[var(--spacer-12)]">
- 7×24 小时问答，答案可溯源
- </p>
- </section>
-
- <!-- 推荐阅读 -->
- <section class="pb-[var(--spacer-20)]">
- <div v-if="recommendedArticles.length > 0" class="flex flex-col gap-[var(--spacer-10)]">
- <button
- v-for="q in recommendedArticles"
- :key="q.id"
- class="ai-context-card group flex items-center w-full text-left bg-[var(--bg-base-default)] rounded-[var(--radius-16)] px-[var(--spacer-16)] py-[var(--spacer-14,14px)] gap-[var(--spacer-12)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--border-neutral-l1)]"
- @click="onPromptClick(q)"
- >
- <span class="ai-context-icon shrink-0 flex items-center justify-center w-11 h-11 rounded-[var(--radius-12)] bg-[var(--bg-brand-light)] text-icon-brand">
- <BookOpen :size="22" />
- </span>
- <span class="flex-1 min-w-0 text-body-base text-text font-medium leading-snug">{{ q.label }}</span>
- <ChevronRight :size="18" class="shrink-0 text-icon-tertiary transition-transform duration-200 group-hover:translate-x-0.5" />
- </button>
- </div>
- <div
- v-else-if="!recommendationsLoading && recommendationsEmpty"
- class="flex items-center gap-[var(--spacer-8)] rounded-[var(--radius-12)] bg-[var(--bg-base-secondary)] px-[var(--spacer-16)] py-[var(--spacer-12)] text-body-sm text-text-secondary"
- >
- <span class="flex-1">{{ recommendationEmptyText }}</span>
- <button type="button" class="shrink-0 font-medium text-text-brand" @click="openDeptPicker">切换科室</button>
- </div>
- </section>
-
- <!-- 免责声明 -->
- <DisclaimerFooter />
- </div>
-
- <!-- 输入卡片 - 悬浮底部 -->
- <ChatInputBar
- v-if="activeMode === 'chat'"
- class="chat-home-input-bar"
- :department-name="activeDepartment?.name"
- @send="sendMessage"
- @open-dept-picker="openDeptPicker"
- />
-
- <!-- 知识库模式 -->
- <KnowledgeList v-else embedded />
-
- <!-- 历史抽屉 -->
- <ChatHistoryDrawer
- v-model:visible="showHistory"
- @select="onHistorySelect"
- @new-chat="onHistoryNewChat"
- />
-
- <!-- 科室选择弹窗 -->
- <DeptPickerPopup
- v-model:show="showDeptPicker"
- :departments="departments"
- :selected-id="selectedDepartmentId"
- @select="onDeptSelect"
- />
- </div>
+  <div class="care-shell">
+    <ChatHeader @open-history="showHistory = true">
+      <template #center>
+        <ChatModeSwitcher :active-mode="activeMode" @update:mode="setMode" />
+      </template>
+    </ChatHeader>
+    <template v-if="activeMode === 'chat'">
+      <main class="care-home">
+        <section class="care-welcome">
+          <div class="care-orb" aria-hidden="true">
+            <span v-for="n in 5" :key="n" />
+          </div>
+          <h1>你好，<br>今天想了解什么？</h1>
+        </section>
+        <div v-if="chat.topic" class="care-topic">
+          <div><b>{{ chat.topic.title }}</b>
+            <small>随问题发送文章标题和第 {{ chat.topic.version }} 版信息，回答也可能引用其他院内资料。</small>
+          </div>
+          <button class="care-icon" aria-label="取消关联文章" @click="chat.topic = null"><X :size="19" /></button>
+        </div>
+        <div v-else-if="!draft" class="care-examples">
+          <span class="care-label">点选问题，确认后发送</span>
+          <button v-for="item in examples" :key="item.text" @click="draft = item.text; bar?.focus()">
+            <component :is="item.icon" :size="17" />{{ item.text }}
+          </button>
+        </div>
+      </main>
+      <div class="care-bottom">
+        <button v-if="departmentError" class="care-link" @click="fetchDepartments">科室加载失败，点击重试</button>
+        <ChatInputBar ref="bar" v-model="draft" home :limit="2000 - topicPrefix.length"
+          :department-name="activeDepartment?.name" :disabled="!activeDepartment"
+          :placeholder="chat.topic ? '想了解文章里的哪些内容？' : '输入你的健康问题…'"
+          @send="sendMessage" @open-dept-picker="showDeptPicker = true" />
+        <DisclaimerFooter />
+      </div>
+    </template>
+    <KnowledgeList v-else embedded />
+    <ChatHistoryDrawer v-model:visible="showHistory"
+      @select="id => router.push({ name: 'chat-conversation', params: { id } })" @new-chat="reset" />
+    <DeptPickerPopup v-model:show="showDeptPicker" :departments="departments" :selected-id="selectedDepartmentId" @select="chooseDepartment" />
+  </div>
 </template>

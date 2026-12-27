@@ -23,6 +23,7 @@ const { brand, logoUrl } = storeToRefs(useBrandStore())
     :class="[
       orientation === 'vertical' ? 'flex-col' : 'flex-row items-center',
       `brand-logo--${size}`,
+      { 'brand-logo--builtin': !brand.logo_url },
     ]"
   >
     <div class="brand-logo__icon-wrapper">

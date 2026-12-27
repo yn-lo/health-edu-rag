@@ -1,43 +1,40 @@
-/**
- * 患者端字号档位（标准 / 大）
- * 通过根节点 class 覆写 tokens.css 的字号令牌实现整体缩放；
- * 切换时同步 DOM 与 localStorage，入口挂载前调用 initFontScale 避免首屏闪烁。
- */
 import { ref } from 'vue'
 
-type FontScale = 'standard' | 'large'
-
-const FONT_SCALE_STANDARD: FontScale = 'standard'
-const FONT_SCALE_LARGE: FontScale = 'large'
-
-/** localStorage 存储 key */
 const FONT_SCALE_KEY = 'hn_font_scale'
-/** 大字号根节点类名（tokens.css 中定义变量覆写） */
-const FONT_SCALE_LARGE_CLASS = 'font-scale-large'
+const CARE_MODE_KEY = 'hn_care_mode'
+const CARE_SCALE_KEY = 'hn_care_font_scale'
+const options = [
+  { value: 'standard', label: '标准' },
+  { value: 'large', label: '大字' },
+  { value: 'extra-large', label: '特大字' },
+] as const
 
-const scale = ref<FontScale>(FONT_SCALE_STANDARD)
+type FontScale = typeof options[number]['value']
+const scale = ref<FontScale>('standard')
+const careMode = ref(false)
 
-function applyFontScale(value: FontScale): void {
-  document.documentElement.classList.toggle(FONT_SCALE_LARGE_CLASS, value === FONT_SCALE_LARGE)
+function applyFontScale(value: FontScale) {
+  scale.value = value
+  document.documentElement.classList.toggle('font-scale-large', value === 'large')
+  document.documentElement.classList.toggle('font-scale-extra-large', value === 'extra-large')
 }
 
-function readStoredFontScale(): FontScale {
-  return localStorage.getItem(FONT_SCALE_KEY) === FONT_SCALE_LARGE ? FONT_SCALE_LARGE : FONT_SCALE_STANDARD
+export function initFontScale() {
+  // 分别记住两种模式的字号，退出关怀模式时恢复原来的阅读习惯。
+  careMode.value = localStorage.getItem(CARE_MODE_KEY) === '1'
+  document.documentElement.classList.toggle('care-mode', careMode.value)
+  const saved = localStorage.getItem(careMode.value ? CARE_SCALE_KEY : FONT_SCALE_KEY)
+  applyFontScale(options.find(option => option.value === saved)?.value ?? (careMode.value ? 'large' : 'standard'))
 }
 
-/** 入口挂载前调用：应用已保存的档位，避免首屏闪烁 */
-export function initFontScale(): void {
-  scale.value = readStoredFontScale()
-  applyFontScale(scale.value)
-}
-
-/** 字号档位切换（同步 DOM + localStorage） */
 export function useFontScale() {
-  function setFontScale(value: FontScale): void {
-    scale.value = value
-    localStorage.setItem(FONT_SCALE_KEY, value)
+  function setFontScale(value: FontScale) {
+    localStorage.setItem(careMode.value ? CARE_SCALE_KEY : FONT_SCALE_KEY, value)
     applyFontScale(value)
   }
-
-  return { scale, setFontScale }
+  function setCareMode(enabled: boolean) {
+    localStorage.setItem(CARE_MODE_KEY, enabled ? '1' : '0')
+    initFontScale()
+  }
+  return { scale, setFontScale, options, careMode, setCareMode }
 }

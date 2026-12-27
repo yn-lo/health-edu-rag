@@ -11,7 +11,7 @@ import { configApi, wikiApi, BRAND_LIMITS } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { useBrandStore } from '@/stores/brand'
 import type { BrandConfig as BrandConfigData, BrandConfigUpdateRequest } from '@/shared'
-import logoFallback from '@/assets/images/health-edu-rag-logo.webp'
+import logoFallback from '@/assets/images/health-edu-rag-logo.svg'
 
 const { showSuccessToast, showFailToast } = useDsToast()
 const brandStore = useBrandStore()

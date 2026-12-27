@@ -58,7 +58,9 @@ test('点击引用查看对应版本', { tag: '@verified' }, async ({ page }) =>
   await page.route('**/api/wiki/articles/' + id, route => route.fulfill({
     json: { id: Number(id), version, title: '模拟来源', content: '本版资料原文' },
   }))
+  await expect(card).toBeHidden()
   await chip.click()
+  await expect(card).toBeVisible()
   await card.click()
   await expect(page).toHaveURL(`/wiki/article/${id}?version=${version}`)
   await expect(page.getByText('本版资料原文')).toBeVisible()
@@ -69,8 +71,43 @@ test('引用资料已更新时拒绝展示新版', { tag: '@stale' }, async ({ p
   await page.route('**/api/wiki/articles/' + id, route => route.fulfill({
     json: { id: Number(id), version: version + 1, title: '模拟来源', content: '不匹配的新版本' },
   }))
+  await page.getByText('查看 1 篇参考资料').click()
   await card.click()
   await expect(page).toHaveURL(`/wiki/article/${id}?version=${version}`)
   await expect(page.getByText('引用的资料版本已变更，请重新提问')).toBeVisible()
   await expect(page.locator('body')).not.toContainText('不匹配的新版本')
 })
+
+for (const version of [2, 3]) {
+  test('针对第 ' + version + ' 版提问时核对正文实际引用版本', async ({ page }) => {
+    const body = draft + frame('result', {
+      turn_id: 't', user_message_id: 'u', assistant_message_id: 'a', result_code: 'ANSWERED', references,
+    }) + 'event: done\ndata: [DONE]\n\n'
+    await page.route(stream, route => route.fulfill({ contentType: 'text/event-stream', body }))
+    await page.route('**/api/wiki/articles/22', route => route.fulfill({
+      json: { id: 22, version, title: '模拟来源', content: '模拟资料正文', department_id: 2 },
+    }))
+    await page.goto('/wiki/article/22')
+    await page.getByRole('button', { name: '针对本文提问' }).click()
+    const input = page.getByLabel('输入健康问题', { exact: true })
+    await expect(input).toHaveValue('')
+    await expect(page.getByLabel('选择科室', { exact: true })).toContainText('心血管内科')
+    await input.fill('周几开放')
+    const request = page.waitForRequest(stream)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    expect((await request).postDataJSON()).toMatchObject({
+      selected_dept_id: 2, message: '关于《模拟来源》（第' + version + '版），周几开放',
+    })
+    await expect(page.locator('.care-verification')).toContainText(version === 2 ? '已引用本文，版本一致' : '未引用所选版本')
+    expect(decodeURI(page.url())).not.toContain('周几开放')
+    await input.fill('下一个问题')
+    await page.getByRole('button', { name: '知识库', exact: true }).click()
+    await page.getByRole('button', { name: '聊天', exact: true }).click()
+    await expect(input).toHaveValue('下一个问题')
+    await page.getByRole('button', { name: '选择科室' }).click()
+    await page.getByRole('button', { name: '全科医学科' }).click()
+    await page.getByRole('button', { name: '开启新对话' }).click()
+    await expect(page.getByLabel('选择科室', { exact: true })).toContainText('全科医学科')
+    await expect(input).toHaveValue('')
+  })
+}

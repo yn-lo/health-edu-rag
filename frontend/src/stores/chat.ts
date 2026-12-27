@@ -1,3 +1,4 @@
+import type { ArticleDetail } from '@/shared/types/wiki'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import * as chatApi from '@/shared/api/chat'
@@ -126,6 +127,11 @@ const MESSAGE_PAGE_SIZE = 50
 const CONVERSATION_PAGE_SIZE = 20
 
 export const useChatStore = defineStore('chat', () => {
+  // 未发送内容只保留在内存中，按会话隔离，不写入链接或浏览器存储。
+  const browse = ref({ department: 0, query: '', page: 1, top: 0 })
+  const drafts = ref(new Map<string, string>())
+  const topic = ref<Pick<ArticleDetail, 'id' | 'title' | 'version' | 'department_id'> | null>(null)
+  const pendingQuestion = ref('')
   const conversations = ref<Conversation[]>([])
   const currentConversation = ref<Conversation | null>(null)
   const messages = ref<Message[]>([])
@@ -325,6 +331,10 @@ export const useChatStore = defineStore('chat', () => {
 
   /** 重置整个 store — 登出时调用（Pinia setup store 不支持 $reset()，需手动实现） */
   function $reset() {
+    browse.value = { department: 0, query: '', page: 1, top: 0 }
+    drafts.value.clear()
+    pendingQuestion.value = ''
+    topic.value = null
     conversations.value = []
     currentConversation.value = null
     messages.value = []
@@ -338,6 +348,10 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   return {
+    browse,
+    drafts,
+    topic,
+    pendingQuestion,
     conversations,
     currentConversation,
     messages,

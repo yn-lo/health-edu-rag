@@ -1,20 +1,19 @@
 <script setup lang="ts">
-/**
- * PersonalCenter 个人中心
- * ProfileHeader + 资料摘要 + 菜单(我的对话/编辑资料/修改密码/关于我们) + 退出登录
- * 底部导航由 ChatLayout 提供
- */
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import ChatHistoryDrawer from '@/chat/components/ChatHistoryDrawer.vue'
 import { useRouter } from 'vue-router'
-import { MessageCircle, Info, KeyRound, Pencil } from '@lucide/vue'
+import { ChevronLeft, MessageCircle, Info, KeyRound, Pencil } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
-import { ProfileHeader, MenuList, MenuRow, ProfileSummaryCard } from '@/shared/components'
-import { useProfileSummary, useFontScale } from '@/shared'
+import { MenuList, MenuRow, ProfileSummaryCard } from '@/shared/components'
+import { useProfileSummary } from '@/shared'
 import type { MenuItem } from '@/shared'
+import ReadingSize from '@/shared/components/ReadingSize.vue'
+import ReadingList from '@/chat/components/ReadingList.vue'
 import { fmtUserId } from '@/shared'
 
 const router = useRouter()
 const authStore = useAuthStore()
+const historyOpen = ref(false)
 
 const { profileSummary } = useProfileSummary()
 
@@ -22,17 +21,8 @@ const userName = computed(() => authStore.user?.username ?? '用户')
 const firstChar = computed(() => userName.value.charAt(0).toUpperCase())
 
 const patientId = computed(() => `ID: ${fmtUserId(authStore.user?.id ?? 0)}`)
-const metaLines = computed(() => [patientId.value])
-
-const { scale, setFontScale } = useFontScale()
-
-const fontScaleOptions = [
-  { value: 'standard', label: '标准' },
-  { value: 'large', label: '大' },
-] as const
 
 const menuItems: MenuItem[] = [
-  { icon: MessageCircle, label: '我的对话', routeName: 'chat-home' },
   { icon: Pencil, label: '编辑资料', routeName: 'chat-edit-profile' },
   { icon: KeyRound, label: '修改密码', routeName: 'chat-change-password' },
   { icon: Info, label: '关于我们', routeName: 'about-us' },
@@ -54,52 +44,26 @@ async function handleLogout() {
 </script>
 
 <template>
- <div class="min-h-screen bg-[var(--bg-base-secondary)]">
-  <!-- 个人头部 -->
-  <ProfileHeader :name="userName" :avatar-text="firstChar" :meta="metaLines" />
-
-  <!-- 资料摘要 -->
-  <ProfileSummaryCard :lines="profileSummary" />
-
-  <!-- 菜单列表 -->
-  <section class="px-[var(--spacer-16)] pb-[var(--spacer-16)]">
-   <MenuList>
-    <MenuRow
-     v-for="item in menuItems"
-     :key="item.label"
-     :icon="item.icon"
-     :label="item.label"
-     @click="goMenu(item.routeName)"
-    />
-   </MenuList>
-  </section>
-
-  <!-- 字体大小（标准 / 大） -->
-  <section class="px-[var(--spacer-16)] pb-[var(--spacer-16)]">
-   <div class="ds-menu-list flex items-center justify-between gap-[var(--spacer-12)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
-    <span class="text-body-base text-text">字体大小</span>
-    <div class="ds-pill-group" role="group" aria-label="字体大小">
-     <button
-      v-for="option in fontScaleOptions"
-      :key="option.value"
-      type="button"
-      class="ds-pill"
-      :class="scale === option.value ? 'ds-pill--selected' : 'ds-pill--unselected'"
-      :aria-pressed="scale === option.value"
-      @click="setFontScale(option.value)"
-     >{{ option.label }}</button>
-    </div>
-   </div>
-  </section>
-
- <!-- 退出登录按钮（危险操作，使用 status-error 令牌） -->
- <section class="px-[var(--spacer-16)] pt-[var(--spacer-8)] pb-[var(--spacer-16)]">
- <button
- class="w-full min-h-[var(--touch-target-min)] rounded-[var(--radius-8)] flex items-center justify-center border border-[var(--status-error-default)] bg-transparent text-[var(--status-error-default)] hover:bg-[var(--status-error-surface-l1)] active:bg-[var(--status-error-surface-l1)] focus-visible:shadow-[var(--focus-ring)] transition-[background-color_var(--micro-duration)_var(--micro-ease)] text-body-base-strong font-medium"
- @click="handleLogout"
- >
- 退出登录
- </button>
- </section>
- </div>
+  <main class="care-profile">
+    <header class="care-top">
+      <button class="care-icon" aria-label="返回" @click="router.back()"><ChevronLeft :size="23" /></button>
+      <h1>个人中心</h1>
+    </header>
+    <section class="care-profile-card">
+      <span>{{ firstChar }}</span>
+      <div><h2>{{ userName }}</h2><p class="care-muted">{{ patientId }}</p></div>
+    </section>
+    <ProfileSummaryCard :lines="profileSummary" />
+    <section class="care-panel care-settings care-between">
+      <ReadingSize>字号与关怀模式</ReadingSize>
+      <ReadingList />
+    </section>
+    <MenuList>
+      <MenuRow :icon="MessageCircle" label="我的对话" @click="historyOpen = true" />
+      <MenuRow v-for="item in menuItems" :key="item.label" :icon="item.icon" :label="item.label" @click="goMenu(item.routeName)" />
+    </MenuList>
+    <ChatHistoryDrawer v-model:visible="historyOpen"
+      @select="id => router.push({ name: 'chat-conversation', params: { id } })" @new-chat="goMenu('chat-home')" />
+    <button class="care-signout care-panel" @click="handleLogout">退出登录</button>
+  </main>
 </template>
