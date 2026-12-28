@@ -13,9 +13,9 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { FileText, Pencil, Trash2, CheckCircle2, History, Clock, ShieldCheck, TriangleAlert } from '@lucide/vue'
+import { FileText, Pencil, Trash2, CheckCircle2, ShieldCheck } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
-import { AppHeader, LoadingState } from '@/shared/components'
+import { AppHeader, DsSwitchRow } from '@/shared/components'
 import { configApi, errmsg, fmtDateTime } from '@/shared'
 import type { PromptTemplate, PromptTemplateCreateRequest } from '@/shared'
 
@@ -34,7 +34,7 @@ const saving = ref(false)
 const justActivated = ref(false)
 
 const typeLabel: Record<string, string> = {
- system: 'System',
+ system: '系统',
 }
 
 function typeDisplay(t: { type: string }): string {
@@ -44,7 +44,7 @@ function typeDisplay(t: { type: string }): string {
 // 固定规则（代码独占）：新建时展示，提示管理员这段规则会由系统自动追加。
 const guardrails = ref('')
 
-const form = ref<PromptTemplateCreateRequest>({
+const form = ref<Required<PromptTemplateCreateRequest>>({
  type: 'system',
  content: '',
  is_active: false,
@@ -57,8 +57,8 @@ async function loadEffective() {
   guardrails.value = e.guardrails
   // 新建态：以当前生效人格为起点（修改口吻即可，不必抄写规则）。
   if (isCreate.value && !form.value.content) form.value.content = e.persona
- } catch {
-  // 静默失败：预填只是便利，不影响手工填写。
+ } catch (e) {
+  showFailToast(errmsg(e, '当前生效提示词读取失败'))
  }
 }
 
@@ -104,6 +104,8 @@ async function save() {
  try {
  if (isCreate.value) {
  const created = await configApi.createPromptTemplate(form.value)
+ template.value = created
+ mode.value = 'preview'
  showSuccessToast('已创建')
  router.replace({ name: 'staff-config-prompt-detail', params: { id: created.id } })
  } else if (template.value) {
@@ -175,133 +177,66 @@ onMounted(() => {
 </script>
 
 <template>
- <main class="staff-page">
- <AppHeader :title="isCreate ? '新建模板' : '模板详情'" @back="router.back" />
-
- <LoadingState v-if="loading" />
-
- <template v-else-if="isCreate || template">
- <section v-if="!isCreate" class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
- <div class="flex items-center gap-[var(--spacer-16)]">
- <span
- class="flex h-14 w-14 shrink-0 items-center justify-center rounded-[var(--radius-full)] transition-colors"
- :class="template!.is_active ? 'bg-[var(--status-success-surface-l1)]' : 'bg-[var(--ai-gradient-soft)]'"
- >
- <FileText :size="28" :class="template!.is_active ? 'text-[var(--status-success-default)]' : 'text-icon-brand'" />
- </span>
- <div class="min-w-0">
- <h1 class="text-heading-sm font-semibold text-text">
- {{ typeDisplay(template!) }}模板 · v{{ template!.version }}
- </h1>
- <div class="mt-[var(--spacer-4)] flex flex-wrap items-center gap-[var(--spacer-8)]">
- <span v-if="template!.is_active" class="ds-tag ds-tag--success ds-tag--plain">
- <CheckCircle2 :size="12" />
- 生效中
- </span>
- <span v-else class="ds-tag ds-tag--default ds-tag--plain">未生效</span>
- <span class="ds-tag ds-tag--primary ds-tag--plain">全院统一</span>
- </div>
- </div>
- </div>
- <p v-if="template!.description" class="mt-[var(--spacer-12)] text-body-sm text-text-secondary">
- {{ template!.description }}
- </p>
- </section>
-
- <section class="px-[var(--spacer-16)]" :class="isCreate ? 'pt-[var(--spacer-16)]' : 'pt-[var(--spacer-24)]'">
- <div class="ds-card overflow-hidden">
- <div v-if="!isCreate" class="flex items-center justify-between border-b border-[var(--border-neutral-l1)] px-[var(--spacer-16)] py-[var(--spacer-8)]">
- <span class="font-heading text-body-base font-medium text-text">模板内容</span>
- <button v-if="mode === 'preview'" type="button" class="ds-btn ds-btn--ghost ds-btn--sm" @click="startEdit">
- <Pencil :size="14" />
- 编辑
- </button>
- </div>
-
- <div v-if="!isCreate && mode === 'preview'" class="p-[var(--spacer-16)]">
- <div class="max-h-[45vh] overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-[var(--bg-overlay-l1)] p-[var(--spacer-12)] text-body-base text-text">{{ template!.content }}</div>
- </div>
-
- <div v-else class="px-[var(--spacer-16)] py-[var(--spacer-12)]">
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">模板内容<span class="text-[var(--status-error-default)]">*</span></span>
- <textarea v-model="form.content" class="ds-textarea" rows="10" placeholder="你是一个健康宣教助手..."></textarea>
- </div>
- <div v-if="isCreate" class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">描述</span>
- <input v-model="form.description" class="ds-input" placeholder="模板说明">
- </div>
- <div v-if="guardrails" class="mt-[var(--spacer-12)] rounded-[var(--radius-8)] bg-[var(--bg-overlay-l1)] p-[var(--spacer-12)]">
- <p class="mb-[var(--spacer-4)] flex items-center gap-[var(--spacer-4)] text-body-xs text-text-secondary">
- <ShieldCheck :size="12" />
- 保存后系统自动追加以下固定规则（代码内置，不可编辑）
- </p>
- <p class="max-h-[18vh] overflow-y-auto whitespace-pre-wrap break-words text-body-xs text-text-tertiary">{{ guardrails }}</p>
- </div>
- <div v-if="isCreate" class="mt-[var(--spacer-12)] flex items-center justify-between border-t border-[var(--border-neutral-l1)] pt-[var(--spacer-12)]">
- <span class="text-body-sm text-text-secondary">创建后立即生效（同类型其他模板将自动失活）</span>
- <label class="ds-switch">
- <input type="checkbox" class="ds-switch__input" v-model="form.is_active">
- <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
- </label>
- </div>
- <div class="mt-[var(--spacer-16)] flex gap-[var(--spacer-12)]">
- <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" :disabled="saving" @click="cancelEdit">取消</button>
- <button type="button" class="ds-btn ds-btn--primary ds-btn--block" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
- </div>
- </div>
- </div>
- </section>
-
- <template v-if="!isCreate && template">
- <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)]">
- <h2 class="staff-section-title">模板信息</h2>
- <div class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
- <div class="ds-list-item ds-list-item--divider">
- <span class="ds-list-item__icon">
- <History :size="20" class="text-icon-secondary" />
- </span>
- <div class="ds-list-item__content">
- <span class="ds-list-item__title">创建时间</span>
- <span class="ds-list-item__meta">{{ fmtDateTime(template.created_at) }}</span>
- </div>
- </div>
- <div class="ds-list-item">
- <span class="ds-list-item__icon">
- <Clock :size="20" class="text-icon-secondary" />
- </span>
- <div class="ds-list-item__content">
- <span class="ds-list-item__title">最近更新</span>
- <span class="ds-list-item__meta">{{ fmtDateTime(template.updated_at) }}</span>
- </div>
- </div>
- </div>
- </section>
-
- <section class="flex flex-col gap-[var(--spacer-12)] px-[var(--spacer-16)] pt-[var(--spacer-24)]">
- <div v-if="!template.is_active" class="ds-alert ds-alert--warning" role="note">
- <TriangleAlert class="icon" />
- <span>此版本未生效，AI 对话不会使用它；设为生效后，同类型其他版本将自动失活</span>
- </div>
- <div v-else-if="justActivated" class="ds-alert ds-alert--success" role="status">
- <CheckCircle2 class="icon" />
- <span>已设为生效版本，同类型其他版本已自动失活</span>
- </div>
- <button v-if="!template.is_active" type="button" class="ds-btn ds-btn--primary ds-btn--block" @click="activate"><CheckCircle2 :size="16" /> 设为生效版本</button>
- <button type="button" class="ds-btn ds-btn--danger-outline ds-btn--block" @click="remove"><Trash2 :size="16" /> 删除模板</button>
- <p v-if="template.is_active" class="text-center text-body-xs text-text-tertiary">
- 删除生效版本会回落到系统默认人格，固定规则不受影响
- </p>
- </section>
- </template>
- </template>
-
- <div v-else class="flex flex-col items-center py-20">
- <span class="flex h-14 w-14 items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-brand-light)]">
- <FileText :size="28" class="text-icon-brand" />
- </span>
- <p class="mt-[var(--spacer-12)] text-heading-sm font-semibold text-text">模板不存在</p>
- <p class="mt-[var(--spacer-4)] text-body-sm text-text-tertiary">该模板可能已被删除</p>
- </div>
- </main>
+  <main class="staff-page">
+    <AppHeader :title="isCreate ? '新建模板' : mode === 'edit' ? '编辑模板' : '模板详情'" @back="router.back" />
+    <div v-if="loading" class="staff-state" role="status">正在读取模板…</div>
+    <div v-else-if="isCreate || template" class="staff-content">
+      <section class="staff-feature staff-panel">
+        <span class="staff-icon violet"><FileText /></span>
+        <div v-if="template && !isCreate">
+          <h2>{{ typeDisplay(template) }}模板 · v{{ template.version }}</h2>
+          <p>{{ template.description }}</p>
+          <span class="ds-tag mt-2" :class="template.is_active ? 'ds-tag--success' : 'ds-tag--default'">{{ template.is_active ? '全院生效中' : '未生效' }}</span>
+        </div>
+        <div v-else><h2>全院问答模板</h2><p>设置回答的人格与口吻，系统会自动附加固定规则。</p></div>
+      </section>
+      <template v-if="template && mode === 'preview'">
+        <section>
+          <div class="staff-line">
+            <h2>模板内容</h2>
+            <button class="staff-link" @click="startEdit"><Pencil :size="15" />编辑</button>
+          </div>
+          <div class="staff-panel staff-copy-text p-4">{{ template.content }}</div>
+        </section>
+        <section>
+          <h2>模板信息</h2>
+          <dl class="staff-panel staff-info">
+            <div><dt>创建时间</dt><dd>{{ fmtDateTime(template.created_at) }}</dd></div>
+            <div><dt>最近更新</dt><dd>{{ fmtDateTime(template.updated_at) }}</dd></div>
+          </dl>
+        </section>
+        <p v-if="justActivated" class="staff-summary mt-4" role="status">已设为生效版本，同类型其他版本已自动停用。</p>
+        <template v-if="!template.is_active">
+          <p class="staff-meta mt-4">此版本暂未用于问答。启用后，同类型其他版本将自动停用。</p>
+          <footer class="staff-save">
+            <button class="staff-link staff-urgent" @click="remove"><Trash2 :size="16" />删除模板</button>
+            <button class="ds-btn ds-btn--primary" @click="activate"><CheckCircle2 :size="17" />设为生效版本</button>
+          </footer>
+        </template>
+      </template>
+      <template v-else>
+        <section class="staff-form staff-panel">
+          <label>
+            <span class="staff-field-label">模板内容 <small>{{ form.content.length }} 字</small></span>
+            <textarea v-model="form.content" class="ds-textarea" rows="9" placeholder="你是一个健康宣教助手…" />
+          </label>
+          <label v-if="isCreate">
+            <span class="staff-field-label">版本描述</span>
+            <input v-model="form.description" class="ds-input" placeholder="模板说明">
+          </label>
+          <DsSwitchRow v-if="isCreate" v-model="form.is_active" label="创建后立即生效" hint="同类型其他模板将自动停用" />
+        </section>
+        <section v-if="guardrails" class="staff-panel staff-prompt">
+          <h2 class="staff-group-title"><ShieldCheck :size="17" />系统内置规则</h2>
+          <p class="staff-meta">以下规则自动附加，无法编辑。</p>
+          <div class="staff-copy-text">{{ guardrails }}</div>
+        </section>
+        <footer class="staff-save">
+          <button class="ds-btn ds-btn--secondary" :disabled="saving" @click="cancelEdit">取消</button>
+          <button class="ds-btn ds-btn--primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
+        </footer>
+      </template>
+    </div>
+    <div v-else class="staff-state">模板不存在或读取失败<button class="ds-btn ds-btn--secondary" @click="load">重新加载</button></div>
+  </main>
 </template>

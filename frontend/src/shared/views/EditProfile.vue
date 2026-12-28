@@ -118,18 +118,21 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <PageShell :bottom-nav="false" :padded="false" background="var(--bg-base-secondary)">
+  <PageShell class="profile-edit" :bottom-nav="false" :padded="false" background="var(--bg-base-secondary)">
     <AppHeader title="编辑资料" @back="goBack" />
 
-    <div class="flex flex-col gap-[var(--spacer-24)] px-[var(--spacer-16)] pt-[var(--spacer-24)] pb-[var(--spacer-32)]">
-      <!-- 标题区 -->
-      <div class="flex flex-col gap-[var(--spacer-8)]">
+    <div class="profile-edit-content flex flex-col gap-[var(--spacer-24)] px-[var(--spacer-16)] pt-[var(--spacer-24)] pb-[var(--spacer-32)]">
+      <div v-if="router.hasRoute('staff-profile')" class="staff-panel staff-feature">
+        <span class="staff-avatar">{{ authStore.user?.username.charAt(0).toUpperCase() }}</span>
+        <div class="min-w-0"><h2>{{ authStore.user?.username }}</h2><p>个人资料与紧急联系人</p></div>
+      </div>
+      <div v-else class="flex flex-col gap-[var(--spacer-8)]">
         <h1 class="font-heading text-heading-lg font-semibold text-text">编辑个人资料</h1>
         <p class="text-body-base text-text-secondary">完善个人资料，获得更精准的健康宣教内容</p>
       </div>
 
       <!-- 表单卡片 -->
-      <div class="flex flex-col gap-[var(--spacer-20)] rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] p-[var(--spacer-24)] border border-[var(--border-neutral-l1)] shadow-[var(--shadow-sm)]">
+      <div class="profile-edit-form flex flex-col gap-[var(--spacer-20)] rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] p-[var(--spacer-24)] border border-[var(--border-neutral-l1)] shadow-[var(--shadow-sm)]">
         <form class="flex flex-col gap-[var(--spacer-16)]" @submit.prevent="handleSubmit">
           <!-- 手机号 -->
           <div class="flex flex-col gap-[var(--spacer-8)]">

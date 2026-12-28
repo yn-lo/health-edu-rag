@@ -121,12 +121,86 @@ test('科室管理员只有全院检索读取权限', { tag: '@staff-permission'
   await checkWidth(page)
 })
 
-test('窄屏安全规则可切换状态、编辑并取消删除', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 780 })
+async function seedAdmin(page: Page) {
   await page.addInitScript(role => {
     localStorage.setItem('hn_access_token', 'test')
     localStorage.setItem('hn_user', JSON.stringify({ id: 1, role, username: 'admin' }))
   }, SUPER_ADMIN_ROLE)
+}
+
+test('筛选备用模型时保留主备顺序，取消停用仍留在列表', async ({ page }) => {
+  await seedAdmin(page)
+  const providers = ['院内问答模型', '备用问答模型'].map((name, index) => ({
+    id: index + 1, name, provider_type: 'llm', priority: index, is_active: true, model_name: 'qa-' + index,
+  }))
+  await page.route('**/api/staff/config/ai-providers', route => route.fulfill({ json: providers }))
+  await page.goto('/staff/profile/config/ai-providers')
+  await page.getByRole('searchbox').fill('备用')
+  const result = page.getByRole('article')
+  await expect(result).toHaveCount(1)
+  await expect(result).toContainText('备用 1')
+  await result.locator('label').click()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(result.getByRole('checkbox')).toBeChecked()
+  await expect(page).toHaveURL(/ai-providers$/)
+})
+
+test('新建模板保存后打开详情，取消再编辑保留已保存的内容', async ({ page }) => {
+  await seedAdmin(page)
+  const path = '/api/staff/config/prompts'
+  const created = {
+    id: 9, version: 3, type: 'system', content: '自定义问答口吻', is_active: false,
+    created_at: '2026-12-23T09:00:00Z', updated_at: '2026-12-23T09:00:00Z',
+  }
+  await page.route('**' + path + '/effective', route => route.fulfill({
+    json: { source: 'default', persona: '初始口吻', guardrails: '固定规则' },
+  }))
+  await page.route('**' + path + '?*', route => route.fulfill({ json: { items: [created], total: 1 } }))
+  await page.route('**' + path, route => route.fulfill({ status: 201, json: created }))
+  await page.goto('/staff/profile/config/prompts/new')
+  const content = page.getByPlaceholder('你是一个健康宣教助手…')
+  await expect(content).toHaveValue('初始口吻')
+  await content.fill(created.content)
+  const submitted = page.waitForRequest(req => req.url().endsWith(path) && req.method() === 'POST')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  expect((await submitted).postDataJSON()).toMatchObject({ content: created.content, is_active: false })
+  await expect(page).toHaveURL(/prompts\/9$/)
+  await expect(page.getByRole('heading', { name: '模板详情' })).toBeVisible()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  await content.fill('未保存的修改')
+  await page.getByRole('button', { name: '取消' }).click()
+  await expect(page.getByText(created.content, { exact: true })).toBeVisible()
+})
+
+test('安全话术跨组编辑保留内容，必填项缺失时定位到对应组', async ({ page }) => {
+  await seedAdmin(page)
+  const messages = {
+    emergency_message: '紧急响应', crisis_response: '危机响应', rejection_message: '拒答',
+    no_knowledge_message: '未找到资料', system_error_message: '系统异常', safety_warning_message: '安全提示',
+    updated_at: '2026-01-01T10:00:00Z',
+  }
+  const path = '/api/staff/config/safety-messages'
+  await page.route('**' + path, route => route.fulfill({ json: messages }))
+  await page.goto('/staff/profile/config/safety-messages')
+  const emergency = page.getByRole('textbox', { name: '紧急响应话术' })
+  await emergency.fill('')
+  const output = page.getByRole('button', { name: '回答与服务异常' })
+  await output.click()
+  await page.getByRole('textbox', { name: '无知识话术' }).fill('更新后的资料提示')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  await save.click()
+  await expect(emergency).toBeVisible()
+  await emergency.fill(messages.emergency_message)
+  const updated = response(page, path, 'PUT')
+  await save.click()
+  const body = (await updated).request().postDataJSON()
+  expect(body.no_knowledge_message).toBe('更新后的资料提示')
+  expect(body.emergency_message).toBe(messages.emergency_message)
+})
+
+test('窄屏安全规则可切换状态、编辑并取消删除', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 })
+  await seedAdmin(page)
   const path = '/api/staff/config/safety-rules'
   const rule = { id: 7, name: '诊断越权检测', category: 'diagnosis', action: 'block',
     pattern: '示例匹配表达式'.repeat(6), replacement: '', description: '', is_active: true }

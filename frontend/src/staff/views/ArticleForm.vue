@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * 医护端文章编辑/创建表单 — 像素级还原 design/pages/article-form.html
- * 标题 + 科室选择 + 标签 + 摘要 + TipTap 富文本编辑器 + 底部操作栏
+ * 医护端文章编辑/创建表单
+ * 标题 + 科室选择 + 摘要 + TipTap 富文本编辑器 + 底部操作栏
  * API: wikiApi.createArticle() + wikiApi.updateArticle() + wikiApi.submitArticle()
  */
 import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
 import { onBeforeRouteLeave, useRouter, useRoute } from 'vue-router'
-import { ChevronDown, Trash2 } from '@lucide/vue'
+import { Building2, ChevronDown, Trash2, FileText, BookMarked } from '@lucide/vue'
 import { EditorContent } from '@tiptap/vue-3'
 import { useDsToast, useDsDialog } from '@/shared/composables'
 import { AppHeader } from '@/shared/components'
@@ -353,156 +353,54 @@ onMounted(async () => {
 </script>
 
 <template>
- <main class="staff-page">
- <!-- 动作统一收敛到底部操作行（存为草稿/提交审核/直接发布），顶栏不再放保存按钮 -->
- <AppHeader :title="pageTitle" @back="router.back" />
-
- <!-- 表单字段 -->
- <section :inert="saving || (isEditMode && !articleVersion)" class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
- <p v-if="articleStatus === 'draft' && reviewComment" class="staff-summary wrap-anywhere">退回意见 · {{ reviewComment }}</p>
- <!-- 文章标题 -->
- <div class="flex flex-col gap-[var(--spacer-8)]">
- <label class="font-heading text-body-base font-medium text-text">
- 文章标题<span class="text-[var(--status-error-default)]">*</span>
- </label>
- <div class="ds-field-wrap">
- <input
- v-model="title"
- type="text"
- placeholder="请输入文章标题"
- >
- </div>
- </div>
-
- <!-- 科室选择 -->
- <button v-if="departmentError" type="button" class="staff-link" @click="loadDepartments">
-  科室加载失败，点击重试
- </button>
- <div class="flex flex-col gap-[var(--spacer-8)]">
- <label class="font-heading text-body-base font-medium text-text">
- 科室选择<span class="text-[var(--status-error-default)]">*</span>
- </label>
- <div class="relative">
- <select
- v-model="departmentId"
- class="ds-select"
- :disabled="!isSuperAdmin"
- >
- <option :value="null" disabled>请选择科室</option>
- <option v-for="opt in allowedDepartments" :key="String(opt.id)" :value="opt.id">
- {{ opt.label }}
- </option>
- </select>
- <ChevronDown class="pointer-events-none absolute right-[var(--spacer-12)] top-1/2 h-4 w-4 -translate-y-1/2 text-icon-tertiary" />
- </div>
- </div>
-
- <!-- 摘要 -->
- <div class="flex flex-col gap-[var(--spacer-8)]">
- <label class="font-heading text-body-base font-medium text-text">
- 摘要
- </label>
- <textarea
- v-model="summary"
- rows="3"
- placeholder="请输入文章摘要..."
- class="ds-textarea"
- />
- </div>
-
- <!-- 正文内容（TipTap 富文本编辑器） -->
- <div class="flex flex-col gap-[var(--spacer-8)]">
- <label class="font-heading text-body-base font-medium text-text">
- 正文内容
- </label>
- <div
- class="overflow-hidden rounded-[var(--ds-control-radius-md)] border border-[var(--border-neutral-l1)] bg-[var(--bg-base-default)]"
- >
- <ArticleEditorToolbar :editor="editor" :uploading="uploading" @pick-image="pickImage" />
- <!-- 隐藏的图片选择框（仅接受图片，上传结果插入为 <img>，不参与向量化） -->
- <input
- ref="fileInput"
- type="file"
- accept="image/jpeg,image/png,image/webp,image/gif"
- class="hidden"
- aria-hidden="true"
- @change="onImageSelected"
- >
- <!-- 编辑区 -->
- <EditorContent
- class="prose-article min-h-[180px] px-[var(--spacer-12)] py-[var(--spacer-12)] font-heading text-body-base text-text"
- :editor="editor"
- />
- </div>
- </div>
-
- <!-- 知识元数据（创建/编辑均可设置：决定复审周期与检索可见性） -->
- <ArticleMetaFields
- v-model:source="source"
- v-model:applicable-population="applicablePopulation"
- v-model:valid-until="validUntil"
- v-model:content-risk="contentRisk"
- />
-
- <!-- 切片状态（仅已发布文章显示，契约 §4.12/4.13） -->
- <ArticleChunksPanel
- v-if="showChunks"
- :chunks="chunks"
- :loading="chunksLoading"
- :revectorizing="revectorizing"
- @revectorize="handleRevectorize"
- />
- </section>
-
- <!-- 底部固定操作栏 -->
- <div
- class="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border-neutral-l1)] bg-[var(--bg-base-default)] pb-[env(safe-area-inset-bottom,0px)]"
- >
- <!-- 已发布文章正文改动提示：保存后回到待审核，审核通过前线上仍展示上一版 -->
- <p
- v-if="showRepublishNotice"
- class="mx-auto max-w-[480px] px-[var(--spacer-16)] pt-[var(--spacer-8)] font-heading text-body-xs text-[var(--status-warning-default)]"
- >
- 已发布文章修改正文后需重新审核，审核通过前线上仍展示上一版本
- </p>
- <div class="mx-auto flex max-w-[480px] gap-[var(--spacer-12)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
- <button
- v-if="canDelete"
- type="button"
- class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--danger shrink-0"
- :disabled="saving || uploading || (isEditMode && !articleVersion)"
- aria-label="删除"
- @click="handleDelete"
- >
- <Trash2 class="icon h-4 w-4" />
- </button>
- <button
- type="button"
- class="min-h-[var(--touch-target-min)] flex-1 rounded-[var(--ds-control-radius-md)] border border-[var(--border-neutral-l1)] bg-[var(--bg-overlay-l1)] font-heading text-body-base font-medium text-text transition-colors hover:bg-[var(--bg-overlay-l2)] disabled:opacity-50"
- :disabled="saving || uploading || (isEditMode && !articleVersion)"
- @click="saveDraft"
- >
- {{ isEditMode ? '保存修改' : '存为草稿' }}
- </button>
- <button
- v-if="!isAdmin"
- type="button"
- class="min-h-[var(--touch-target-min)] flex-1 rounded-[var(--ds-control-radius-md)] border border-transparent bg-[var(--bg-brand)] font-heading text-body-base font-medium text-white transition-colors hover:bg-[var(--bg-brand-hover)] disabled:opacity-50"
- :disabled="saving || uploading || (isEditMode && !articleVersion)"
- @click="submitReview"
- >
- 提交审核
- </button>
- <button
- v-if="isAdmin"
- type="button"
- class="min-h-[var(--touch-target-min)] flex-1 rounded-[var(--ds-control-radius-md)] border border-transparent bg-[var(--bg-brand)] font-heading text-body-base font-medium text-white transition-colors hover:bg-[var(--bg-brand-hover)] disabled:opacity-50"
- :disabled="saving || uploading || (isEditMode && !articleVersion)"
- @click="publishDirectly"
- >
- 直接发布
- </button>
- </div>
- </div>
- </main>
+  <main class="staff-page">
+    <AppHeader :title="pageTitle" @back="router.back">
+      <template #right><span v-if="articleVersion" class="ds-tag ds-tag--primary">版本 {{ articleVersion }}</span></template>
+    </AppHeader>
+    <div :inert="saving || (isEditMode && !articleVersion)" class="staff-content">
+      <p v-if="articleStatus === 'draft' && reviewComment" class="staff-notice mb-3">退回意见 · {{ reviewComment }}</p>
+      <section class="staff-panel staff-compose">
+        <input v-model="title" class="staff-compose-title" type="text" aria-label="文章标题" aria-required="true" placeholder="请输入文章标题">
+        <button v-if="departmentError" class="staff-link" @click="loadDepartments">科室加载失败，点击重试</button>
+        <label class="staff-article-dept">
+          <Building2 :size="18" />
+          <span>所属科室</span>
+          <select v-model="departmentId" class="ds-select" aria-label="所属科室" :disabled="!isSuperAdmin">
+            <option :value="null" disabled>请选择科室</option>
+            <option v-for="opt in allowedDepartments" :key="String(opt.id)" :value="opt.id">{{ opt.label }}</option>
+          </select>
+          <ChevronDown v-if="isSuperAdmin" :size="17" />
+        </label>
+        <label>
+          <span class="staff-field-label">摘要 <small>选填</small></span>
+          <textarea v-model="summary" rows="2" placeholder="请输入文章摘要..." class="ds-textarea" />
+        </label>
+      </section>
+      <section>
+        <h2 class="staff-group-title"><FileText :size="18" />正文内容</h2>
+        <div class="staff-panel staff-writing">
+          <ArticleEditorToolbar :editor="editor" :uploading="uploading" @pick-image="pickImage" />
+          <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" aria-hidden="true" @change="onImageSelected">
+          <EditorContent class="prose-article" :editor="editor" />
+        </div>
+      </section>
+      <section>
+        <h2 class="staff-group-title"><BookMarked :size="18" />来源与适用范围</h2>
+        <ArticleMetaFields
+          v-model:source="source" v-model:applicable-population="applicablePopulation"
+          v-model:valid-until="validUntil" v-model:content-risk="contentRisk"
+        />
+      </section>
+      <ArticleChunksPanel v-if="showChunks" :chunks="chunks" :loading="chunksLoading" :revectorizing="revectorizing" @revectorize="handleRevectorize" />
+    </div>
+    <footer class="staff-save staff-compose-actions">
+      <p v-if="showRepublishNotice" class="staff-warning">正文修改后需重新审核，审核通过前仍展示上一版本。</p>
+      <fieldset :disabled="saving || uploading || (isEditMode && !articleVersion)" class="staff-actions">
+        <button v-if="canDelete" class="staff-link staff-urgent" aria-label="删除" @click="handleDelete"><Trash2 :size="19" /></button>
+        <button class="ds-btn ds-btn--secondary" @click="saveDraft">{{ isEditMode ? '保存修改' : '存为草稿' }}</button>
+        <button v-if="!isAdmin" class="ds-btn ds-btn--primary" @click="submitReview">提交审核</button>
+        <button v-else class="ds-btn ds-btn--primary" @click="publishDirectly">直接发布</button>
+      </fieldset>
+    </footer>
+  </main>
 </template>

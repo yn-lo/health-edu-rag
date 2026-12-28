@@ -187,7 +187,7 @@ onMounted(() => {
     class="ds-list-item ds-list-item--divider"
    >
     <button class="staff-person" @click="router.push({ name: 'staff-config-account-detail', params: { id: a.id } })">
-     <span class="staff-initial" aria-hidden="true">{{ a.username.charAt(0).toUpperCase() }}</span>
+     <span class="staff-initial" :class="{ muted: !a.is_active || a.is_deleted }" aria-hidden="true">{{ a.username.charAt(0).toUpperCase() }}</span>
      <span class="ds-list-item__content">
       <span class="ds-list-item__title">
        {{ a.username }}<span v-if="a.id === currentUserId" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
@@ -195,7 +195,7 @@ onMounted(() => {
       <span class="ds-list-item__meta flex-wrap">
        <span class="ds-tag ds-tag--primary ds-tag--plain">{{ ROLE_LABEL[a.role] }}</span>
        <span v-if="a.primary_dept_name" class="text-body-xs text-text-tertiary">{{ a.primary_dept_name }}</span>
-       <span class="whitespace-nowrap" :class="{ 'staff-urgent': a.is_deleted || !a.is_active }">{{ a.is_deleted ? '已删除' : (a.is_active ? '正常' : '已锁定') }}</span>
+       <span class="staff-status" :class="{ 'staff-urgent': a.is_deleted || !a.is_active }">{{ a.is_deleted ? '已删除' : (a.is_active ? '正常' : '已锁定') }}</span>
       </span>
      </span>
     </button>
@@ -209,10 +209,10 @@ onMounted(() => {
   </template>
 
   <template #form>
-   <div class="flex flex-col gap-[var(--spacer-12)]">
+   <div class="staff-editor-fields">
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">用户名<span class="text-[var(--status-error-default)]">*</span></span>
-     <input v-model="form.username" class="ds-input" placeholder="3-64 字符，字母/数字/下划线">
+     <input v-model="form.username" class="ds-input" aria-label="用户名" placeholder="3-64 字符，字母/数字/下划线">
     </div>
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">密码<span class="text-[var(--status-error-default)]">*</span></span>
@@ -220,21 +220,13 @@ onMounted(() => {
     </div>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">角色</span>
-     <div class="staff-tabs">
-      <button
-       v-for="opt in formRoleOptions"
-       :key="opt.value"
-       type="button"
-       :class="form.role === opt.value
-        ? 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors font-medium text-text-brand'
-        : 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors text-text-tertiary hover:text-text-brand'"
-       @click="form.role = opt.value"
-      >{{ opt.label }}<span v-if="form.role === opt.value" class="ds-tab-underline" /></button>
+     <div class="staff-options">
+      <button v-for="opt in formRoleOptions" :key="opt.value" type="button" :aria-pressed="form.role === opt.value" @click="form.role = opt.value">{{ opt.label }}</button>
      </div>
     </div>
     <div v-if="isSuperAdmin && !PATIENT_ROLES.includes(form.role)" class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">科室<span class="text-[var(--status-error-default)]">*</span></span>
-     <select v-model.number="form.dept_id" class="ds-input">
+     <select aria-label="所属科室" v-model.number="form.dept_id" class="ds-input">
       <option :value="0" disabled>请选择科室</option>
       <option v-for="opt in deptOptions" :key="String(opt.id)" :value="opt.id">{{ opt.label }}</option>
      </select>

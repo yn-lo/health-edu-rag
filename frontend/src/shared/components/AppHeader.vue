@@ -21,7 +21,7 @@ defineEmits<{
 
 <template>
  <header
- class="sticky top-0 z-30 flex h-[calc(var(--layout-header-height)+env(safe-area-inset-top,0px))] items-center px-[var(--spacer-12)] pt-[env(safe-area-inset-top,0px)]"
+ class="app-header sticky top-0 z-30 flex h-[calc(var(--layout-header-height)+env(safe-area-inset-top,0px))] items-center px-[var(--spacer-12)] pt-[env(safe-area-inset-top,0px)]"
  :class="{
  'bg-[var(--bg-base-default)]/95 backdrop-blur-md border-b border-[var(--border-neutral-l1)]': variant === 'frosted',
  'bg-[var(--bg-base-default)] border-b border-[var(--border-neutral-l1)]': variant === 'solid',
@@ -29,7 +29,7 @@ defineEmits<{
  }"
  >
  <!-- 左侧：默认返回按钮 -->
- <div class="flex items-center min-w-[40px] flex-1">
+ <div class="app-header-back flex items-center min-w-[40px] flex-1">
  <button
  v-if="showBack"
  type="button"
@@ -43,7 +43,7 @@ defineEmits<{
  </div>
 
  <!-- 中间：标题或自定义内容 -->
- <div class="shrink-0 flex justify-center px-[var(--spacer-8)] h-[40px] items-center">
+ <div class="app-header-title shrink-0 flex justify-center px-[var(--spacer-8)] h-[40px] items-center">
  <slot name="center">
  <h1
  v-if="title"
@@ -64,7 +64,7 @@ defineEmits<{
   aria-label="新增"
   @click="$emit('create')"
  >
-  <Plus class="icon h-5 w-5" />
+  <Plus class="icon h-5 w-5" /><span class="app-header-add hidden">新增</span>
  </button>
  </div>
  </header>

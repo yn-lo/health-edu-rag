@@ -9,6 +9,7 @@
  * UI/UX（ui-ux-pro-max §Forms）：密码显隐 / 实时强度 / 内联不一致提示 / loading+toast
  */
 import { ref, computed } from 'vue'
+import { KeyRound } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useDsToast } from '@/shared/composables/useDsToast'
 import { PageShell, AppHeader, PasswordStrength, DsPasswordField, DsSubmitButton, DsErrorAlert } from '@/shared/components'
@@ -91,8 +92,11 @@ async function handleChange() {
   <AppHeader title="修改密码" @back="goBack" />
 
   <div class="auth-scroll relative mx-auto flex min-h-dvh w-full max-w-[400px] flex-col px-[var(--spacer-24)]">
-   <!-- 标题区（编辑风） -->
-   <div class="flex flex-col gap-[var(--spacer-8)] pt-[var(--spacer-24)]">
+   <div v-if="router.hasRoute('staff-profile')" class="staff-panel staff-feature">
+    <span class="staff-icon"><KeyRound /></span>
+    <div><h2>账户安全</h2><p>修改后需要用新密码重新登录。</p></div>
+   </div>
+   <div v-else class="flex flex-col gap-[var(--spacer-8)] pt-[var(--spacer-24)]">
     <h1 class="font-heading text-heading-lg font-semibold text-text">
      修改密码
     </h1>

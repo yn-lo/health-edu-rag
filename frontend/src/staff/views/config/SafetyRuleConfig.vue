@@ -114,9 +114,9 @@ onMounted(load)
   @cancel="showEditor = false"
  >
   <template #header-note>
-   <p class="staff-summary mb-3">
-    与内置规则共同审查全院问答。
-    <RouterLink :to="{ name: 'staff-config-safety-policy' }" class="underline">查看生效策略</RouterLink>
+   <p class="staff-policy-note">
+    与内置规则共同审查全院问答
+    <RouterLink :to="{ name: 'staff-config-safety-policy' }" class="text-text-brand">查看生效策略</RouterLink>
    </p>
   </template>
 
@@ -139,60 +139,41 @@ onMounted(load)
      </div>
      <StaffRowActions :title="r.name" :active="r.is_active" @toggle="toggleActive(r)" @edit="openEdit(r)" @remove="remove(r)" />
     </div>
-    <code class="staff-code">{{ r.pattern }}</code>
+    <code class="staff-code staff-match">{{ r.pattern }}</code>
     <p v-if="r.action === 'replace'" class="staff-meta">替换为 {{ r.replacement }}</p>
    </article>
   </template>
 
   <template #form>
-   <div class="flex flex-col gap-[var(--spacer-12)]">
+   <div class="staff-editor-fields">
     <ConfigFormField label="名称" required>
      <input v-model="form.name" class="ds-input" placeholder="如 诊断越权检测">
     </ConfigFormField>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">类别</span>
-     <div class="staff-tabs">
-      <button
-       v-for="opt in categoryOptions.filter(o => o.value !== 'all')"
-       :key="opt.value"
-       type="button"
-       :class="form.category === opt.value
-        ? 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors font-medium text-text-brand'
-        : 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors text-text-tertiary hover:text-text-brand'"
-       @click="form.category = opt.value as SafetyRuleCategory"
-      >{{ opt.label }}<span v-if="form.category === opt.value" class="ds-tab-underline" /></button>
+     <div class="staff-options">
+      <button v-for="opt in categoryOptions.slice(1)" :key="opt.value" type="button"
+       :aria-pressed="form.category === opt.value" @click="form.category = opt.value as SafetyRuleCategory">{{ opt.label }}</button>
      </div>
     </div>
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">正则模式<span class="text-[var(--status-error-default)]">*</span></span>
-     <input v-model="form.pattern" class="ds-input ds-input--mono" placeholder="如 确诊|诊断为">
+     <input v-model="form.pattern" aria-label="正则模式" class="ds-input ds-input--mono" placeholder="如 确诊|诊断为">
     </div>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">动作</span>
-     <div class="staff-tabs">
-      <button
-       type="button"
-       :class="form.action === 'replace'
-        ? 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors font-medium text-text-brand'
-        : 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors text-text-tertiary hover:text-text-brand'"
-       @click="form.action = 'replace'"
-      >替换<span v-if="form.action === 'replace'" class="ds-tab-underline" /></button>
-      <button
-       type="button"
-       :class="form.action === 'block'
-        ? 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors font-medium text-text-brand'
-        : 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors text-text-tertiary hover:text-text-brand'"
-       @click="form.action = 'block'"
-      >拦截<span v-if="form.action === 'block'" class="ds-tab-underline" /></button>
+     <div class="staff-options">
+      <button v-for="(label, action) in actionLabel" :key="action" type="button"
+       :aria-pressed="form.action === action" @click="form.action = action">{{ label }}</button>
      </div>
     </div>
     <div v-if="form.action === 'replace'" class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">替换文本<span class="text-[var(--status-error-default)]">*</span></span>
-     <textarea v-model="form.replacement" class="ds-textarea" rows="2" placeholder="如 具体诊断请咨询您的主治医生"></textarea>
+     <textarea v-model="form.replacement" aria-label="替换文本" class="ds-textarea" rows="2" placeholder="如 具体诊断请咨询您的主治医生"></textarea>
     </div>
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">描述（可选）</span>
-     <textarea v-model="form.description" class="ds-textarea" rows="2" placeholder="规则说明"></textarea>
+     <textarea v-model="form.description" aria-label="描述" class="ds-textarea" rows="2" placeholder="规则说明"></textarea>
     </div>
     <DsSwitchRow v-model="form.is_active" />
    </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { BookSearch, Layers, ListFilter } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useDsDialog, useDsToast } from '@/shared/composables'
 import { AppHeader } from '@/shared/components'
@@ -102,13 +103,17 @@ onMounted(load)
       <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
     </div>
     <div v-else class="staff-content">
-      <div class="staff-summary">
-        {{ editable ? '全院共用。修改后可能改变各科室问答使用的资料。' : '全院共用 · 只读。仅超级管理员可以修改。' }}
-        <span class="staff-meta">上次更新 {{ fmtDateTime(form.updated_at) }}</span>
-      </div>
+      <section class="staff-panel staff-feature">
+        <span class="staff-icon"><BookSearch /></span>
+        <div>
+          <h2>{{ editable ? '全院共用' : '全院共用 · 只读' }}</h2>
+          <p>{{ editable ? '修改后可能改变各科室问答使用的资料。' : '仅超级管理员可以修改。' }}</p>
+          <span class="staff-meta">上次更新 {{ fmtDateTime(form.updated_at) }}</span>
+        </div>
+      </section>
       <section v-for="section in sections" :key="section.title">
-        <h2>{{ section.title }}</h2>
-        <div class="staff-panel">
+        <h2 class="staff-group-title"><component :is="section.title === '资料切分' ? Layers : ListFilter" :size="18" />{{ section.title }}</h2>
+        <div class="staff-panel staff-numbers">
           <label v-for="field in section.fields" :key="field.key" class="staff-row">
             <span class="grow">
               {{ field.label }}
@@ -116,7 +121,7 @@ onMounted(load)
               <small v-if="editable">{{ RAG_LIMITS[field.key].min }} 至 {{ RAG_LIMITS[field.key].max }}</small>
             </span>
             <input
-              v-if="editable" v-model.number="form[field.key]" class="ds-input max-w-24 text-center" type="number"
+              v-if="editable" v-model.number="form[field.key]" :aria-label="field.label" class="ds-input max-w-24 text-center" type="number"
               :step="RAG_LIMITS[field.key].max === 1 ? 'any' : 1" inputmode="decimal" :disabled="saving"
             >
             <span v-else>{{ form[field.key] }}</span>
@@ -134,6 +139,7 @@ onMounted(load)
       <template v-if="editable">
         <p v-for="error in changes.errors" :key="error" class="staff-urgent">{{ error }}</p>
         <div class="staff-save">
+          <span class="staff-meta" v-if="changes.summary.length">已修改 {{ changes.summary.length }} 项</span>
           <button class="ds-btn ds-btn--primary" :disabled="saving || !!changes.errors.length || !changes.summary.length" @click="save">保存全院设置</button>
         </div>
       </template>

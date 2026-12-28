@@ -7,12 +7,14 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  Plus, ChevronRight, Search, ArrowRightLeft,
-  FileText, Building2, Clock, User,
+  Plus, ChevronRight, ArrowRight,
+  FileText, Building2,
   AlertTriangle,
 } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
-import { AppHeader, EmptyState, DsPopup } from '@/shared/components'
+import { AppHeader, DsPopup } from '@/shared/components'
+import DsSearchBox from '@/shared/components/DsSearchBox.vue'
+import StaffPager from '@/staff/components/StaffPager.vue'
 import { wikiApi, usePagedList, fmtDateTime, timeAgo } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { useAuthStore } from '@/stores/auth'
@@ -52,7 +54,7 @@ onUnmounted(() => window.clearTimeout(searchTimer))
 
 const failed = ref(false)
 
-// ===== 状态胶囊 =====
+// ===== 按状态筛选 =====
 const statusChips: { value: 'pending' | 'approved' | 'rejected' | 'revoked' | 'all'; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'pending', label: '待审批' },
@@ -279,235 +281,95 @@ onMounted(() => {
   <main class="staff-page">
     <AppHeader title="跨科室引用" @back="router.back">
       <template #right>
-        <button
-          v-if="!isSuperAdmin"
-          type="button"
-          class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--brand"
-          aria-label="引用文章"
-          @click="openArticlePicker"
-        >
-          <Plus class="icon h-5 w-5" />
+        <button v-if="!isSuperAdmin" class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--brand" aria-label="引用文章" @click="openArticlePicker">
+          <Plus :size="17" />引用
         </button>
       </template>
     </AppHeader>
-
-    <div v-if="!isSuperAdmin" class="staff-actions px-4">
-      <button class="ds-btn" :class="filterDirection === 'outgoing' ? 'ds-btn--primary' : 'ds-btn--secondary'" @click="onDirectionChange('outgoing')">他科引用本科</button>
-      <button class="ds-btn" :class="filterDirection === 'incoming' ? 'ds-btn--primary' : 'ds-btn--secondary'" @click="onDirectionChange('incoming')">本科引用他科</button>
-    </div>
-    <div v-if="!loading && !failed" class="staff-meta px-4">共 {{ total }} 条引用记录</div>
-    <!-- 搜索 + 筛选 -->
-    <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
-      <div class="ds-search-box ds-search-box--md">
-        <Search class="ds-search-box__icon h-4 w-4" />
-        <input
-          v-model="search"
-          type="text"
-          placeholder="搜索文章 / 科室"
-          class="ds-search-box__input"
-        >
+    <div class="staff-content">
+      <div v-if="!isSuperAdmin" class="staff-options staff-segment">
+        <button :aria-pressed="filterDirection === 'outgoing'" @click="onDirectionChange('outgoing')">他科引用本科</button>
+        <button :aria-pressed="filterDirection === 'incoming'" @click="onDirectionChange('incoming')">本科引用他科</button>
       </div>
-
+      <DsSearchBox v-model="search" placeholder="搜索文章或科室" />
       <div class="staff-tabs staff-library-tabs mt-2">
-        <button
-          v-for="opt in statusChips"
-          :key="opt.value"
-          type="button"
-          :aria-pressed="filterStatus === opt.value"
-          @click="onStatusChange(opt.value)"
-        >{{ opt.label }}</button>
+        <button v-for="opt in statusChips" :key="opt.value" :aria-pressed="filterStatus === opt.value" @click="onStatusChange(opt.value)">{{ opt.label }}</button>
       </div>
-    </section>
-
-    <!-- 引用列表 -->
-    <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)] pb-[var(--spacer-16)]">
-      <div v-if="loading" class="py-[var(--spacer-32)] text-center text-body-md text-text-tertiary">
-        加载中...
-      </div>
+      <div v-if="loading" class="staff-state" role="status">加载中…</div>
       <div v-else-if="failed" class="staff-state" role="alert">
         引用记录加载失败
         <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
       </div>
-      <EmptyState v-else-if="references.length === 0" :text="search ? '没有匹配的引用记录' : (filterDirection === 'outgoing' ? '暂无被引用记录' : '暂无引用记录，点击右上角 + 引用公开文章')" />
-      <div v-else class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
-        <button
-          v-for="r in references" :key="r.id"
-          class="ds-list-item ds-list-item--divider text-left" @click="viewDetail(r)"
-        >
-          <span class="ds-list-item__content">
-            <span class="ds-list-item__title">
-              {{ r.article_title }}
-              <!-- 源文章变动提示 -->
-              <span
-                v-if="r.status === 'approved' && r.source_article_status && r.source_article_status !== 'published'"
-                class="inline-flex items-center gap-[var(--spacer-4)] ml-[var(--spacer-4)] text-[var(--status-warning-default)]"
-              >
-                <AlertTriangle :size="14" />
-                <span class="text-body-xs">{{ sourceArticleWarning(r.source_article_status) }}</span>
-              </span>
-            </span>
-            <span class="ds-list-item__meta">
-              <template v-if="isSuperAdmin">
-                <span class="text-text-brand font-medium">{{ r.source_dept_name }}</span>
-                <span>→</span>
-                <span class="text-text-brand font-medium">{{ r.target_dept_name }}</span>
-              </template>
-              <template v-else-if="filterDirection === 'outgoing'">
-                <span class="text-text-brand font-medium">{{ r.target_dept_name }}</span>
-                <span>引用了本文</span>
-              </template>
-              <template v-else>
-                <span>引用自</span>
-                <span class="text-text-brand font-medium">{{ r.source_dept_name }}</span>
-              </template>
-              <span>· {{ r.applicant_name }}</span>
-              <span>· {{ timeAgo(r.created_at) }}</span>
-            </span>
+      <div v-else-if="!references.length" class="staff-panel staff-state mt-4">
+        <span class="staff-icon mint"><Building2 :size="20" /></span>
+        {{ search ? '没有匹配的引用记录' : filterDirection === 'outgoing' ? '暂无被引用记录' : '暂无引用记录，点击右上角引用公开文章' }}
+      </div>
+      <section v-else class="mt-5">
+        <h2>引用记录 · {{ total }} 条</h2>
+        <button v-for="r in references" :key="r.id" class="staff-panel staff-reference" @click="viewDetail(r)">
+          <span class="staff-line">
+            <span class="ds-tag" :class="statusTagVariant[r.status]">{{ statusLabel[r.status] }}</span>
+            <span class="ml-auto">{{ timeAgo(r.created_at) }}</span>
+            <ChevronRight :size="16" />
           </span>
-          <span class="ds-tag" :class="statusTagVariant[r.status]">{{ statusLabel[r.status] }}</span>
-          <ChevronRight :size="16" class="shrink-0 text-icon-tertiary" />
+          <strong>{{ r.article_title }}</strong>
+          <span class="staff-transfer">
+            <span>{{ r.source_dept_name }}</span><ArrowRight :size="17" /><span>{{ r.target_dept_name }}</span>
+          </span>
+          <span class="staff-meta">申请人 {{ r.applicant_name }}</span>
+          <span v-if="r.status === 'approved' && r.source_article_status && r.source_article_status !== 'published'" class="staff-warning">
+            <AlertTriangle :size="14" class="inline" /> {{ sourceArticleWarning(r.source_article_status) }}
+          </span>
         </button>
-      </div>
-
-      <!-- 分页 -->
-      <div v-if="!loading && !failed && totalPages > 1" class="mt-[var(--spacer-12)] flex items-center justify-center gap-[var(--spacer-8)]">
-        <button
-          type="button"
-          class="ds-btn ds-btn--ghost ds-btn--sm"
-          :disabled="page <= 1"
-          @click="goPage(page - 1)"
-        >上一页</button>
-        <span class="text-body-sm text-text-tertiary">{{ page }} / {{ totalPages }}</span>
-        <button
-          type="button"
-          class="ds-btn ds-btn--ghost ds-btn--sm"
-          :disabled="page >= totalPages"
-          @click="goPage(page + 1)"
-        >下一页</button>
-      </div>
-    </section>
-
-    <!-- ===== 详情弹窗 ===== -->
+        <StaffPager :page="page" :total="total" :page-size="PAGE_SIZE" @change="goPage" />
+      </section>
+    </div>
     <DsPopup v-model:show="showDetail">
-      <div v-if="detailRef" class="p-[var(--spacer-16)] pb-[var(--spacer-24)]">
-        <!-- 标题区 -->
-        <div class="flex items-start gap-[var(--spacer-12)] mb-[var(--spacer-16)]">
-          <span
-            class="inline-flex items-center justify-center shrink-0 w-10 h-10 rounded-[var(--radius-8)]"
-            :class="detailRef.status === 'approved' ? 'bg-[var(--status-success-light)]' : 'bg-[var(--bg-overlay-l1)]'"
-          >
-            <ArrowRightLeft
-              class="w-5 h-5"
-              :class="detailRef.status === 'approved' ? 'text-[var(--status-success-default)]' : 'text-icon'"
-            />
-          </span>
-          <div class="min-w-0 flex-1">
-            <h3 class="m-0 font-heading text-heading-sm font-semibold text-text leading-tight">{{ detailRef.article_title }}</h3>
-            <span class="mt-[var(--spacer-4)] inline-block ds-tag ds-tag--plain" :class="statusTagVariant[detailRef.status] ?? 'ds-tag--default'">{{ statusLabel[detailRef.status] ?? detailRef.status }}</span>
-          </div>
-        </div>
-
-        <!-- 源文章变动提示 -->
-        <div
-          v-if="detailRef.status === 'approved' && detailRef.source_article_status && detailRef.source_article_status !== 'published'"
-          class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-12)] px-[var(--spacer-12)] py-[var(--spacer-8)] rounded-[var(--radius-8)] bg-[var(--status-warning-light)]"
-        >
-          <AlertTriangle class="shrink-0 w-4 h-4 text-[var(--status-warning-default)]" />
-          <span class="text-body-sm text-[var(--status-warning-default)]">{{ sourceArticleWarning(detailRef.source_article_status) }}，引用可能已失效</span>
-        </div>
-
-        <!-- 信息网格 -->
-        <div class="flex flex-col gap-[var(--spacer-12)] rounded-[var(--radius-8)] bg-[var(--bg-base-secondary)] p-[var(--spacer-12)]">
-          <div class="flex items-center gap-[var(--spacer-8)]">
-            <Building2 class="shrink-0 w-4 h-4 text-icon-tertiary" />
-            <span class="text-body-sm text-text-tertiary">源科室</span>
-            <span class="ml-auto text-body-sm font-medium text-text">{{ detailRef.source_dept_name }}</span>
-          </div>
-          <div class="flex items-center gap-[var(--spacer-8)]">
-            <Building2 class="shrink-0 w-4 h-4 text-icon-tertiary" />
-            <span class="text-body-sm text-text-tertiary">目标科室</span>
-            <span class="ml-auto text-body-sm font-medium text-text">{{ detailRef.target_dept_name }}</span>
-          </div>
-          <div class="flex items-center gap-[var(--spacer-8)]">
-            <User class="shrink-0 w-4 h-4 text-icon-tertiary" />
-            <span class="text-body-sm text-text-tertiary">操作人</span>
-            <span class="ml-auto text-body-sm text-text">{{ detailRef.applicant_name }}</span>
-          </div>
-          <div class="flex items-center gap-[var(--spacer-8)]">
-            <Clock class="shrink-0 w-4 h-4 text-icon-tertiary" />
-            <span class="text-body-sm text-text-tertiary">引用时间</span>
-            <span class="ml-auto text-body-sm text-text">{{ fmtDateTime(detailRef.created_at) }}</span>
-          </div>
-        </div>
-
-        <!-- 操作按钮 -->
-        <div v-if="canReview && detailRef.status === 'pending' && (isSuperAdmin || filterDirection === 'outgoing')" class="mt-[var(--spacer-16)] flex gap-[var(--spacer-8)]">
-          <button type="button" class="ds-btn ds-btn--primary ds-btn--block" @click="showDetail = false; approve(detailRef!)">通过</button>
-          <button type="button" class="ds-btn ds-btn--danger-outline ds-btn--block" @click="showDetail = false; reject(detailRef!)">驳回</button>
-        </div>
-        <div v-else-if="canReview && detailRef.status === 'approved' && (isSuperAdmin || filterDirection === 'outgoing')" class="mt-[var(--spacer-16)]">
-          <button type="button" class="ds-btn ds-btn--danger-outline ds-btn--block" @click="showDetail = false; revoke(detailRef!)">撤销引用</button>
-        </div>
-        <div v-else class="mt-[var(--spacer-16)]">
-          <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="showDetail = false">关闭</button>
+      <div v-if="detailRef" class="staff-sheet" role="dialog" aria-label="引用详情" :inert="!showDetail">
+        <h3>{{ detailRef.article_title }}</h3>
+        <span class="ds-tag" :class="statusTagVariant[detailRef.status]">{{ statusLabel[detailRef.status] }}</span>
+        <p v-if="detailRef.status === 'approved' && detailRef.source_article_status && detailRef.source_article_status !== 'published'" class="staff-notice mt-3">
+          {{ sourceArticleWarning(detailRef.source_article_status) }}，引用可能已失效
+        </p>
+        <dl class="staff-info mt-4 bg-[var(--bg-base-secondary)] rounded-xl">
+          <div><dt>源科室</dt><dd>{{ detailRef.source_dept_name }}</dd></div>
+          <div><dt>目标科室</dt><dd>{{ detailRef.target_dept_name }}</dd></div>
+          <div><dt>申请人</dt><dd>{{ detailRef.applicant_name }}</dd></div>
+          <div><dt>引用时间</dt><dd>{{ fmtDateTime(detailRef.created_at) }}</dd></div>
+        </dl>
+        <div class="staff-commit">
+          <template v-if="canReview && detailRef.status === 'pending' && (isSuperAdmin || filterDirection === 'outgoing')">
+            <button class="ds-btn ds-btn--secondary staff-urgent" @click="showDetail = false; reject(detailRef!)">驳回</button>
+            <button class="ds-btn ds-btn--primary" @click="showDetail = false; approve(detailRef!)">通过</button>
+          </template>
+          <button v-else-if="canReview && detailRef.status === 'approved' && (isSuperAdmin || filterDirection === 'outgoing')" class="ds-btn ds-btn--danger-outline ds-btn--block" @click="showDetail = false; revoke(detailRef!)">撤销引用</button>
+          <button v-else class="ds-btn ds-btn--secondary ds-btn--block" @click="showDetail = false">关闭</button>
         </div>
       </div>
     </DsPopup>
-
-    <!-- ===== 文章选择弹窗（点击即引用） ===== -->
     <DsPopup v-model:show="showArticlePicker">
-      <div class="flex flex-col max-h-[70vh]">
-        <header class="px-[var(--spacer-16)] pt-[var(--spacer-16)] pb-[var(--spacer-12)]">
-          <h3 class="m-0 text-heading-sm font-semibold text-text">选择公开文章</h3>
-          <p class="m-0 mt-[var(--spacer-4)] text-body-xs text-text-tertiary">选择后确认引用到本科室知识库</p>
-        </header>
-        <div class="px-[var(--spacer-16)] pb-[var(--spacer-8)]">
-          <div class="ds-search-box">
-            <Search class="ds-search-box__icon h-4 w-4" />
-            <input
-              v-model="articleSearch"
-              type="text"
-              placeholder="搜索标题或科室"
-              class="ds-search-box__input"
-            >
-          </div>
-        </div>
-        <div v-if="articlesLoading" class="py-[var(--spacer-24)] text-center text-body-sm text-text-tertiary">
-          加载中...
-        </div>
+      <div class="staff-sheet" role="dialog" aria-label="选择公开文章" :inert="!showArticlePicker">
+        <h3><span class="staff-icon mint"><FileText :size="18" /></span>选择公开文章</h3>
+        <DsSearchBox v-model="articleSearch" placeholder="搜索标题或科室" />
+        <div v-if="articlesLoading" class="staff-state">加载中…</div>
         <div v-else-if="pickerFailed" class="staff-state" role="alert">
           文章加载失败
           <button class="ds-btn ds-btn--secondary" @click="loadPublicArticles">重新加载</button>
         </div>
-        <div v-else-if="filteredArticles.length === 0" class="py-[var(--spacer-24)] text-center text-body-sm text-text-tertiary">
-          {{ articleSearch ? '没有匹配文章' : '暂无公开可引用文章' }}
+        <div v-else-if="!filteredArticles.length" class="staff-state">{{ articleSearch ? '没有匹配文章' : '暂无公开可引用文章' }}</div>
+        <div v-else class="staff-picker">
+          <button v-for="a in filteredArticles" :key="a.id" class="staff-row" :disabled="applying" @click="selectAndApply(a)">
+            <span class="grow">{{ a.title }}<small>{{ a.department_name }}</small></span>
+            <Plus :size="19" />
+          </button>
         </div>
-        <ul v-else class="flex-1 overflow-y-auto list-none m-0 p-0 no-scrollbar">
-          <li
-            v-for="a in filteredArticles"
-            :key="a.id"
-            class="flex items-center gap-[var(--spacer-12)] px-[var(--spacer-16)] py-[var(--spacer-12)] border-b border-[var(--border-neutral-l1)] transition-colors active:bg-[var(--bg-overlay-l1)]"
-            @click="selectAndApply(a)"
-          >
-            <span class="inline-flex items-center justify-center shrink-0 w-8 h-8 rounded-[var(--radius-4)] bg-[var(--bg-overlay-l1)]">
-              <FileText class="w-4 h-4 text-icon" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-body-base font-medium text-text">{{ a.title }}</div>
-              <div class="text-body-xs text-text-tertiary">{{ a.department_name }}</div>
-            </div>
-            <Plus v-if="!applying" class="shrink-0 w-5 h-5 text-icon-brand" />
-          </li>
-        </ul>
-        <div v-if="!articlesLoading && !pickerFailed && pickerTotal > PAGE_SIZE" class="staff-line px-4">
+        <div v-if="!articlesLoading && !pickerFailed && pickerTotal > PAGE_SIZE" class="staff-line">
           <button class="staff-link" :disabled="pickerPage === 1" @click="pickerPage--; loadPublicArticles()">上一页</button>
           <span>{{ pickerPage }} / {{ Math.ceil(pickerTotal / PAGE_SIZE) }}</span>
           <button class="staff-link" :disabled="pickerPage * PAGE_SIZE >= pickerTotal" @click="pickerPage++; loadPublicArticles()">下一页</button>
         </div>
-        <div class="px-[var(--spacer-16)] py-[var(--spacer-12)]">
-          <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="showArticlePicker = false">
-            取消
-          </button>
+        <div class="staff-commit">
+          <button class="ds-btn ds-btn--secondary ds-btn--block" @click="showArticlePicker = false">取消</button>
         </div>
       </div>
     </DsPopup>

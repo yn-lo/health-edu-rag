@@ -5,11 +5,12 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { Trash2, Eye, EyeOff } from '@lucide/vue'
+import { Trash2, Link2, SlidersHorizontal, Settings2 } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
-import { AppHeader } from '@/shared/components'
+import { AppHeader, DsPasswordField, DsSwitchRow } from '@/shared/components'
 import { configApi, errmsg } from '@/shared'
-import type { AIProviderType, AIProviderCreateRequest, AIProviderUpdateRequest } from '@/shared'
+import { providerLabels } from './providerLabels'
+import type { AIProviderCreateRequest, AIProviderUpdateRequest } from '@/shared'
 
 const router = useRouter()
 const route = useRoute()
@@ -18,19 +19,12 @@ const { showConfirmDialog } = useDsDialog()
 
 const loading = ref(false)
 const saving = ref(false)
-const showApiKey = ref(false)
 const errors = ref<Record<string, string>>({})
 
 const isEditMode = computed(() => !!route.params.id)
-const pageTitle = computed(() => (isEditMode.value ? '编辑 AI 提供商' : '新建 AI 提供商'))
+const pageTitle = computed(() => (isEditMode.value ? '编辑模型服务' : '新建模型服务'))
 
-const typeOptions: { value: AIProviderType; label: string }[] = [
- { value: 'llm', label: 'LLM' },
- { value: 'embedding', label: 'Embedding' },
- { value: 'rerank', label: 'Rerank' },
-]
-
-const form = ref<AIProviderCreateRequest>({
+const form = ref<AIProviderCreateRequest & { is_active: boolean; is_full_url: boolean }>({
  provider_type: 'llm',
  name: '',
  api_base: '',
@@ -124,7 +118,7 @@ async function submit() {
  if (!form.value.name.trim()) e.name = '请填写名称'
  if (!form.value.api_base.trim()) e.api_base = '请填写 API Base'
  if (!form.value.model_name.trim()) e.model_name = '请填写模型名'
- if (form.value.provider_type === 'embedding' && !form.value.dimension) e.dimension = 'Embedding 类型必须填写维度'
+ if (form.value.provider_type === 'embedding' && !form.value.dimension) e.dimension = '向量模型必须填写维度'
  if (!isEditMode.value && !form.value.api_key) e.api_key = '请填写 API Key'
  // 解析 params：LLM 用独立字段组装，其他类型解析 JSON 文本域
  let parsedParams: Record<string, unknown> = {}
@@ -207,171 +201,86 @@ onMounted(() => {
 </script>
 
 <template>
- <main class="staff-page">
- <AppHeader :title="pageTitle" @back="router.back" />
-
- <!-- 表单字段 -->
- <section class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
- <!-- 基本信息 -->
- <div>
- <h3 class="staff-section-title">基本信息</h3>
- <div class="staff-form staff-panel">
- <!-- 类型 -->
- <div>
- <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">类型</span>
- <div class="staff-tabs">
- <button
- v-for="opt in typeOptions"
- :key="opt.value"
- type="button"
- class="relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors"
- :class="[
- form.provider_type === opt.value ? 'font-medium text-text-brand' : 'text-text-tertiary hover:text-text-brand',
- { 'pointer-events-none opacity-60': isEditMode }
- ]"
- :disabled="isEditMode"
- @click="form.provider_type = opt.value"
- >{{ opt.label }}<span v-if="form.provider_type === opt.value" class="ds-tab-underline" /></button>
- </div>
- </div>
-
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">名称<span class="text-[var(--status-error-default)]">*</span></span>
- <input v-model="form.name" class="ds-input" :class="{ 'ds-input--error': errors.name }" placeholder="如 OpenAI GPT-4">
- <p v-if="errors.name" class="ds-field-error">{{ errors.name }}</p>
- </div>
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">API Base<span class="text-[var(--status-error-default)]">*</span></span>
- <input v-model="form.api_base" class="ds-input" :class="{ 'ds-input--error': errors.api_base }" placeholder="https://api.openai.com/v1">
- <p v-if="errors.api_base" class="ds-field-error">{{ errors.api_base }}</p>
- <div class="flex items-center justify-between py-[var(--spacer-4)]">
- <div class="flex flex-col">
- <span class="text-body-base text-text">完整链接（不自动拼接 /v1）</span>
- <span class="text-body-xs text-text-tertiary">勾选后后端原样使用 api_base，需填到版本层（如 /v1、/api/paas/v4），适合智谱等非 /v1 接口</span>
- </div>
- <label class="ds-switch">
- <input type="checkbox" class="ds-switch__input" v-model="form.is_full_url">
- <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
- </label>
- </div>
- </div>
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">API Key<span class="text-[var(--status-error-default)]">*</span></span>
- <div class="relative">
- <input
- v-model="form.api_key"
- :type="showApiKey ? 'text' : 'password'"
- class="ds-input pr-10"
- :class="{ 'ds-input--error': errors.api_key }"
- :placeholder="isEditMode ? '留空不改' : 'sk-...'"
- autocomplete="new-password"
- >
- <button
- type="button"
- class="absolute right-3 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-secondary"
- @click="showApiKey = !showApiKey"
- >
- <Eye v-if="showApiKey" :size="16" />
- <EyeOff v-else :size="16" />
- </button>
- </div>
- <p v-if="errors.api_key" class="ds-field-error">{{ errors.api_key }}</p>
- </div>
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">模型名<span class="text-[var(--status-error-default)]">*</span></span>
- <input v-model="form.model_name" class="ds-input" :class="{ 'ds-input--error': errors.model_name }" placeholder="如 gpt-4">
- <p v-if="errors.model_name" class="ds-field-error">{{ errors.model_name }}</p>
- </div>
- <div v-if="form.provider_type === 'embedding'" class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">
- 向量维度 <span class="text-[var(--status-error-default)]">*</span>
- </span>
- <input v-model.number="form.dimension" type="number" min="1" class="ds-input" :class="{ 'ds-input--error': errors.dimension }" placeholder="如 1024">
- <p v-if="errors.dimension" class="ds-field-error">{{ errors.dimension }}</p>
- <p v-else class="text-body-xs text-text-tertiary">embedding 类型必填，修改维度需先清空已有向量化切片</p>
- </div>
- </div>
- </div>
-
- <!-- 生效方式：主备链位置与启用开关 -->
- <div>
- <h3 class="staff-section-title">生效方式</h3>
- <div class="staff-form staff-panel">
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">主备链位置</span>
- <input v-model.number="form.priority" type="number" min="0" max="1000" class="ds-input" placeholder="0">
- <p class="text-body-xs text-text-tertiary">0 为主用，1/2/3… 为备用顺序。同类 provider 按此顺序组成主备链，主用失败时自动切换；回答已开始输出后不再切换。</p>
- <p v-if="form.provider_type === 'embedding'" class="text-body-xs text-text-tertiary">Embedding 备用必须与主用同模型、同维度，否则不会参与切换。</p>
- </div>
- <div class="flex items-center justify-between px-[var(--spacer-16)] py-[var(--spacer-8)]">
- <div class="flex flex-col">
- <span class="text-body-base text-text">启用</span>
- <span class="text-body-xs text-text-tertiary">关闭后不参与任何链路</span>
- </div>
- <label class="ds-switch">
- <input type="checkbox" class="ds-switch__input" v-model="form.is_active">
- <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
- </label>
- </div>
- </div>
- </div>
-
- <!-- 高级配置 -->
- <div>
- <h3 class="staff-section-title">高级配置</h3>
- <div class="staff-form staff-panel">
- <!-- LLM 类型：独立参数字段 -->
- <template v-if="form.provider_type === 'llm'">
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">Temperature</span>
- <input v-model.number="llmTemperature" type="number" min="0" max="2" step="0.1" class="ds-input" placeholder="0.7">
- <p class="text-body-xs text-text-tertiary">0~2，越高越随机，默认 0.7</p>
- </div>
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">Top P</span>
- <input v-model.number="llmTopP" type="number" min="0" max="1" step="0.1" class="ds-input" placeholder="1">
- <p class="text-body-xs text-text-tertiary">0~1，核采样概率，默认 1</p>
- </div>
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">Max Tokens</span>
- <input v-model.number="llmMaxTokens" type="number" min="1" class="ds-input" placeholder="不限">
- <p class="text-body-xs text-text-tertiary">单次回复最大 token 数，留空不限</p>
- </div>
- </template>
- <!-- 非 LLM 类型：JSON 文本域 -->
- <template v-else>
- <div class="flex flex-col gap-[var(--spacer-4)]">
- <span class="text-body-sm text-text-secondary">扩展参数 (JSON)</span>
- <textarea
- v-model="paramsText"
- rows="4"
- placeholder='{"dimension": 1024}'
- class="ds-textarea ds-textarea--mono"
- :class="{ 'ds-textarea--error': errors.params }"
- />
- <p v-if="errors.params" class="ds-field-error">{{ errors.params }}</p>
- <p v-else class="text-body-xs text-text-tertiary">可选，供应商扩展参数</p>
- </div>
- </template>
- </div>
- </div>
- </section>
-
- <!-- 底部操作栏 -->
- <div class="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border-neutral-l1)] bg-[var(--bg-base-default)] pb-[env(safe-area-inset-bottom,0px)]">
- <div class="mx-auto flex max-w-[480px] gap-[var(--spacer-12)] px-[var(--spacer-16)] py-[var(--spacer-12)]">
- <button
- v-if="isEditMode"
- type="button"
- class="ds-btn ds-btn--danger-outline"
- :disabled="saving"
- @click="remove"
- >
- <Trash2 :size="14" />
- 删除
- </button>
- <button type="button" class="ds-btn ds-btn--primary" :class="isEditMode ? 'flex-1' : 'ds-btn--block'" :disabled="saving" @click="submit">{{ saving ? '保存中…' : '保存' }}</button>
- </div>
- </div>
- </main>
+  <main class="staff-page">
+    <AppHeader :title="pageTitle" @back="router.back" />
+    <div v-if="loading" class="staff-state" role="status">正在读取服务…</div>
+    <div v-else class="staff-content">
+      <div class="staff-options staff-segment">
+        <button v-for="(label, type) in providerLabels" :key="type" :disabled="isEditMode"
+          :aria-pressed="form.provider_type === type" @click="form.provider_type = type">{{ label }}</button>
+      </div>
+      <section>
+        <h2 class="staff-group-title"><Link2 :size="19" />连接信息</h2>
+        <div class="staff-form staff-panel">
+          <label>
+            <span class="staff-field-label">服务名称 <small>必填</small></span>
+            <input v-model="form.name" class="ds-input" :class="{ 'ds-input--error': errors.name }" placeholder="如 院内问答模型">
+            <span v-if="errors.name" class="ds-field-error">{{ errors.name }}</span>
+          </label>
+          <div>
+            <label for="api-base" class="staff-field-label">服务地址 <small>API Base · 必填</small></label>
+            <input id="api-base" v-model="form.api_base" class="ds-input" inputmode="url" :class="{ 'ds-input--error': errors.api_base }" placeholder="https://api.openai.com/v1">
+            <p v-if="errors.api_base" class="ds-field-error">{{ errors.api_base }}</p>
+            <DsSwitchRow v-model="form.is_full_url" class="mt-4" label="使用完整链接" hint="地址需包含版本路径，系统不再拼接 /v1" />
+          </div>
+          <div>
+            <span class="staff-field-label">访问密钥 <small>API Key · {{ isEditMode ? '留空不改' : '必填' }}</small></span>
+            <DsPasswordField v-model="form.api_key" aria-label="API Key" autocomplete="new-password" :error="!!errors.api_key" :placeholder="isEditMode ? '留空保留原有密钥' : '请输入 API Key'" />
+            <p v-if="errors.api_key" class="ds-field-error">{{ errors.api_key }}</p>
+          </div>
+          <label>
+            <span class="staff-field-label">模型名 <small>必填</small></span>
+            <input v-model="form.model_name" class="ds-input" :class="{ 'ds-input--error': errors.model_name }" placeholder="如 gpt-4">
+            <span v-if="errors.model_name" class="ds-field-error">{{ errors.model_name }}</span>
+          </label>
+          <label v-if="form.provider_type === 'embedding'">
+            <span class="staff-field-label">向量维度 <small>必填</small></span>
+            <input v-model.number="form.dimension" type="number" min="1" class="ds-input" :class="{ 'ds-input--error': errors.dimension }" placeholder="如 1024">
+            <span v-if="errors.dimension" class="ds-field-error">{{ errors.dimension }}</span>
+            <small v-else class="staff-meta">修改维度前需清空已有向量化切片。</small>
+          </label>
+        </div>
+      </section>
+      <section>
+        <h2 class="staff-group-title"><Settings2 :size="18" />启用与优先级</h2>
+        <div class="staff-panel staff-numbers">
+          <DsSwitchRow v-model="form.is_active" class="staff-row" label="启用服务" hint="关闭后不参与问答和检索" />
+          <label class="staff-row">
+            <span class="grow">优先级<small>0 为主用，1 起依次备用。回答开始输出后不再切换。</small>
+              <small v-if="form.provider_type === 'embedding'">备用服务必须与主用服务同模型、同维度。</small>
+            </span>
+            <input v-model.number="form.priority" type="number" min="0" max="1000" class="ds-input max-w-24 text-center" placeholder="0">
+          </label>
+        </div>
+      </section>
+      <section>
+        <h2 class="staff-group-title"><SlidersHorizontal :size="18" />高级配置</h2>
+        <div v-if="form.provider_type === 'llm'" class="staff-panel staff-numbers">
+          <label class="staff-row">
+            <span class="grow">Temperature<small>0 至 2，越高越随机</small></span>
+            <input v-model.number="llmTemperature" type="number" min="0" max="2" step="0.1" class="ds-input max-w-24 text-center" placeholder="0.7">
+          </label>
+          <label class="staff-row">
+            <span class="grow">Top P<small>0 至 1，核采样概率</small></span>
+            <input v-model.number="llmTopP" type="number" min="0" max="1" step="0.1" class="ds-input max-w-24 text-center" placeholder="1">
+          </label>
+          <label class="staff-row">
+            <span class="grow">Max Tokens<small>单次回复上限，留空不限</small></span>
+            <input v-model.number="llmMaxTokens" type="number" min="1" class="ds-input max-w-24 text-center" placeholder="不限">
+          </label>
+        </div>
+        <div v-else class="staff-form staff-panel">
+          <label>
+            <span class="staff-field-label">扩展参数 <small>JSON · 可选</small></span>
+            <textarea v-model="paramsText" rows="5" class="ds-textarea ds-textarea--mono" :class="{ 'ds-textarea--error': errors.params }" />
+            <span v-if="errors.params" class="ds-field-error">{{ errors.params }}</span>
+          </label>
+        </div>
+      </section>
+      <footer class="staff-save">
+        <button v-if="isEditMode" class="staff-link staff-urgent" :disabled="saving" @click="remove"><Trash2 :size="17" />删除</button>
+        <button class="ds-btn ds-btn--primary" :disabled="saving" @click="submit">{{ saving ? '保存中…' : '保存' }}</button>
+      </footer>
+    </div>
+  </main>
 </template>

@@ -213,16 +213,16 @@ onMounted(() => {
     <LoadingState v-if="loading" />
 
     <div v-else-if="account" class="staff-content">
-      <section class="staff-panel staff-profile">
+      <section class="staff-panel staff-profile staff-identity">
         <div class="staff-row">
           <span class="staff-avatar" aria-hidden="true">{{ account.username.charAt(0).toUpperCase() }}</span>
           <div class="min-w-0">
             <h2>
-              {{ account.username }}<span v-if="isSelf" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
+              {{ account.username }}<span v-if="isSelf" class="ml-[var(--spacer-4)] text-body-xs">（我）</span>
             </h2>
             <div class="mt-[var(--spacer-4)] flex items-center gap-[var(--spacer-8)]">
-              <span class="ds-tag ds-tag--primary ds-tag--plain">{{ ROLE_LABEL[account.role] }}</span>
-              <span class="text-body-sm" :class="account.is_deleted ? 'text-[var(--status-error-default)]' : (account.is_active ? 'text-[var(--status-success-default)]' : 'text-text-tertiary')">
+              <span class="ds-tag ds-tag--primary">{{ ROLE_LABEL[account.role] }}</span>
+              <span class="text-body-sm">
                 {{ account.is_deleted ? '已删除' : (account.is_active ? '正常' : '已锁定') }}
               </span>
             </div>
@@ -233,34 +233,30 @@ onMounted(() => {
       <section>
         <h2>账户信息</h2>
         <div class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
-          <div class="ds-list-item ds-list-item--divider" :class="{ 'cursor-pointer': isSuperAdmin && !isSelf }" @click="isSuperAdmin && !isSelf && openRoleDialog()">
-            <span class="ds-list-item__icon">
-              <Shield :size="20" class="text-icon-secondary" />
+          <div class="ds-list-item ds-list-item--divider">
+            <span class="staff-icon">
+              <Shield :size="20" />
             </span>
             <div class="ds-list-item__content">
               <span class="ds-list-item__title">角色</span>
               <span class="ds-list-item__meta">{{ ROLE_LABEL[account.role] }}</span>
             </div>
-            <div v-if="isSuperAdmin && !isSelf" class="ds-list-item__trailing">
-              <Pencil :size="16" class="text-icon-tertiary" />
-            </div>
+            <button v-if="isSuperAdmin && !isSelf" class="staff-link" aria-label="修改角色" @click="openRoleDialog"><Pencil :size="16" />修改</button>
           </div>
-          <div class="ds-list-item ds-list-item--divider cursor-pointer" @click="openDeptDialog">
-            <span class="ds-list-item__icon">
-              <Building2 :size="20" class="text-icon-secondary" />
+          <div class="ds-list-item ds-list-item--divider">
+            <span class="staff-icon">
+              <Building2 :size="20" />
             </span>
             <div class="ds-list-item__content">
               <span class="ds-list-item__title">科室</span>
               <span class="ds-list-item__meta">{{ account.primary_dept_name || '未绑定' }}</span>
             </div>
-            <div class="ds-list-item__trailing">
-              <Pencil :size="16" class="text-icon-tertiary" />
-            </div>
+            <button class="staff-link" aria-label="修改科室" @click="openDeptDialog"><Pencil :size="16" />修改</button>
           </div>
           <div class="ds-list-item ds-list-item--divider">
-            <span class="ds-list-item__icon">
+            <span class="staff-icon">
               <Lock v-if="account.is_active && !account.is_deleted" :size="20" class="text-[var(--status-success-default)]" />
-              <Unlock v-else :size="20" class="text-icon-secondary" />
+              <Unlock v-else :size="20" />
             </span>
             <div class="ds-list-item__content">
               <span class="ds-list-item__title">账户状态</span>
@@ -274,15 +270,15 @@ onMounted(() => {
             </div>
           </div>
           <div class="ds-list-item">
-            <span class="ds-list-item__icon">
-              <RotateCcw :size="20" class="text-icon-secondary" />
+            <span class="staff-icon">
+              <RotateCcw :size="20" />
             </span>
             <div class="ds-list-item__content">
               <span class="ds-list-item__title">密码</span>
               <span class="ds-list-item__meta">••••••••</span>
             </div>
             <div class="ds-list-item__trailing">
-              <button type="button" class="ds-btn ds-btn--primary ds-btn--sm" :disabled="isSelf" @click="openResetDialog">重置</button>
+              <button type="button" class="staff-link" :disabled="isSelf" @click="openResetDialog">重置</button>
             </div>
           </div>
         </div>
@@ -321,10 +317,8 @@ onMounted(() => {
     </div>
 
     <DsPopup v-model:show="showResetDialog">
-      <div class="p-[var(--spacer-16)] pb-[var(--spacer-24)]">
-        <h3 class="mb-[var(--spacer-16)] text-heading-sm font-semibold text-text">
-          重置密码
-        </h3>
+      <div class="staff-sheet" role="dialog" aria-label="重置密码" :inert="!showResetDialog">
+        <h3>重置密码</h3>
         <p class="mb-[var(--spacer-12)] text-body-sm text-text-secondary">
           为 <strong class="text-text">{{ account?.username }}</strong> 设置新密码，重置后旧密码立即失效。
         </p>
@@ -335,7 +329,7 @@ onMounted(() => {
         <div class="mt-[var(--spacer-8)]">
           <PasswordStrength :password="newPassword" />
         </div>
-        <div class="mt-[var(--spacer-16)] flex gap-[var(--spacer-12)]">
+        <div class="staff-commit">
           <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="showResetDialog = false">取消</button>
           <button type="button" class="ds-btn ds-btn--primary ds-btn--block" :disabled="resetting" @click="submitReset">{{ resetting ? '重置中…' : '确认重置' }}</button>
         </div>
@@ -343,16 +337,14 @@ onMounted(() => {
     </DsPopup>
 
     <DsPopup v-model:show="showDeptDialog">
-      <div class="p-[var(--spacer-16)] pb-[var(--spacer-24)]">
-        <h3 class="mb-[var(--spacer-16)] text-heading-sm font-semibold text-text">
-          修改科室
-        </h3>
+      <div class="staff-sheet" role="dialog" aria-label="修改科室" :inert="!showDeptDialog">
+        <h3>修改科室</h3>
         <p class="mb-[var(--spacer-12)] text-body-sm text-text-secondary">
           为 <strong class="text-text">{{ account?.username }}</strong> 设置主科室。
         </p>
         <div class="flex flex-col gap-[var(--spacer-4)]">
           <span class="text-body-sm text-text-secondary">科室<span class="text-[var(--status-error-default)]">*</span></span>
-          <select v-model.number="selectedDeptId" class="ds-input">
+          <select aria-label="主科室" v-model.number="selectedDeptId" class="ds-input">
             <option :value="0" disabled>请选择科室</option>
             <option
               v-for="opt in deptOptions"
@@ -362,7 +354,7 @@ onMounted(() => {
             >{{ opt.label }}</option>
           </select>
         </div>
-        <div class="mt-[var(--spacer-16)] flex gap-[var(--spacer-12)]">
+        <div class="staff-commit">
           <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="showDeptDialog = false">取消</button>
           <button type="button" class="ds-btn ds-btn--primary ds-btn--block" :disabled="savingDept" @click="submitDept">{{ savingDept ? '保存中…' : '保存' }}</button>
         </div>
@@ -370,29 +362,23 @@ onMounted(() => {
     </DsPopup>
 
     <DsPopup v-model:show="showRoleDialog">
-      <div class="p-[var(--spacer-16)] pb-[var(--spacer-24)]">
-        <h3 class="mb-[var(--spacer-16)] text-heading-sm font-semibold text-text">
-          修改角色
-        </h3>
+      <div class="staff-sheet" role="dialog" aria-label="修改角色" :inert="!showRoleDialog">
+        <h3>修改角色</h3>
         <p class="mb-[var(--spacer-12)] text-body-sm text-text-secondary">
           为 <strong class="text-text">{{ account?.username }}</strong> 设置新角色。
         </p>
-        <div class="flex flex-col gap-[var(--spacer-8)]">
+        <div class="staff-options">
           <button
             v-for="opt in ALL_ROLES"
             :key="opt"
             type="button"
-            class="ds-list-item ds-list-item--divider cursor-pointer"
-            :class="{ 'text-text-brand': selectedRole === opt }"
+            :aria-pressed="selectedRole === opt"
             @click="selectedRole = opt"
           >
-            <span class="ds-list-item__content">
-              <span class="ds-list-item__title">{{ ROLE_LABEL[opt] }}</span>
-            </span>
-            <span v-if="selectedRole === opt" class="ds-list-item__trailing text-text-brand">✓</span>
+            {{ ROLE_LABEL[opt] }}
           </button>
         </div>
-        <div class="mt-[var(--spacer-16)] flex gap-[var(--spacer-12)]">
+        <div class="staff-commit">
           <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="showRoleDialog = false">取消</button>
           <button type="button" class="ds-btn ds-btn--primary ds-btn--block" :disabled="savingRole" @click="submitRole">{{ savingRole ? '保存中…' : '保存' }}</button>
         </div>

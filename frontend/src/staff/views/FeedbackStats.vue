@@ -8,7 +8,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { CheckCircle2, CircleDot, CircleX } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
-import { AppHeader, EmptyState, StatRow } from '@/shared/components'
+import { AppHeader, EmptyState } from '@/shared/components'
 import { staffChatApi, fmtDateTime } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import { feedbackLabel } from '@/shared/constants/feedback'
@@ -67,19 +67,26 @@ onMounted(loadStats)
       <button class="ds-btn ds-btn--secondary" @click="loadStats">重新加载</button>
     </div>
     <div v-else class="staff-content">
-      <h2>全部反馈 · {{ stats.total }} 条</h2>
-      <div class="staff-panel staff-record">
-        <span class="staff-meta">解决率</span>
-        <strong class="block text-heading-2xl text-text-brand">{{ resolveRate === null ? '暂无数据' : resolveRate + '%' }}</strong>
-        <StatRow :stats="[
-          { value: stats.solved, label: '已解决' },
-          { value: stats.partial, label: '部分解决' },
-          { value: stats.unsolved, label: '未解决' },
-        ]" />
-      </div>
+      <section class="staff-panel staff-feedback">
+        <div class="staff-line"><h2>全部反馈</h2><span>共 {{ stats.total }} 条</span></div>
+        <div class="staff-breakdown">
+          <div class="staff-donut" :class="{ empty: !stats.total }" :style="stats.total ? {
+            '--solved': stats.solved / stats.total * 100 + '%',
+            '--answered': (stats.solved + stats.partial) / stats.total * 100 + '%',
+          } : undefined">
+            <strong>{{ resolveRate === null ? '—' : resolveRate + '%' }}</strong>
+            <span>解决率</span>
+          </div>
+          <dl>
+            <div><dt>已解决</dt><dd>{{ stats.solved }}</dd></div>
+            <div><dt>部分解决</dt><dd>{{ stats.partial }}</dd></div>
+            <div><dt>未解决</dt><dd>{{ stats.unsolved }}</dd></div>
+          </dl>
+        </div>
+      </section>
       <h2>最近反馈</h2>
       <EmptyState v-if="recent.length === 0" text="暂无患者反馈" />
-      <div v-else class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
+      <div v-else class="ds-list staff-recent">
         <article
           v-for="item in recent"
           :key="item.message_id"
@@ -103,7 +110,7 @@ onMounted(loadStats)
               <span class="ds-tag ds-tag--plain" :class="'ds-tag--' + tagType(item.feedback)">
                 {{ feedbackLabel(item.feedback) }}
               </span>
-              <span>· {{ fmtDateTime(item.created_at) }}</span>
+              <time :datetime="item.created_at">{{ fmtDateTime(item.created_at) }}</time>
             </span>
           </div>
         </article>

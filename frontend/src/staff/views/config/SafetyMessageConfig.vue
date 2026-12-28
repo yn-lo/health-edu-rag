@@ -5,6 +5,7 @@
  * 当前阶段实际消费：通过适配器注入聊天流，Redis 缓存
  */
 import { ref, reactive, onMounted } from 'vue'
+import { MessagesSquare } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
 import SettingsPage from '@/staff/components/SettingsPage.vue'
 import { configApi } from '@/shared'
@@ -41,9 +42,10 @@ const outputSideFields: { key: keyof typeof form; label: string; description: st
 ]
 
 /** 输入/输出侧话术分组渲染（合并结构相同的两块，消除模板重复） */
+const activeSection = ref(0)
 const messageSideSections = [
  { title: '患者消息触发', fields: inputSideFields },
- { title: '回答与服务异常时触发', fields: outputSideFields },
+ { title: '回答与服务异常', fields: outputSideFields },
 ]
 
 async function load() {
@@ -67,9 +69,13 @@ async function load() {
 }
 
 async function save() {
- if (!form.rejection_message.trim() || !form.emergency_message.trim() || !form.no_knowledge_message.trim() || !form.system_error_message.trim()) {
- showFailToast('拒答 / 无知识 / 系统异常 / 紧急 不可为空')
- return
+ const invalid = messageSideSections.findIndex(section =>
+  section.fields.some(field => field.required && !form[field.key].trim()),
+ )
+ if (invalid !== -1) {
+  activeSection.value = invalid
+  showFailToast('请填写带星号的必填话术')
+  return
  }
  saving.value = true
  try {
@@ -88,16 +94,25 @@ onMounted(load)
 
 <template>
   <SettingsPage title="安全话术" :loading="loading" :loaded="loaded" :updated-at="updated_at" :saving="saving" @retry="load" @save="save">
-    <p class="staff-summary">患者问答触发以下情况时，系统会自动发送对应话术。读取失败时使用内置默认值。</p>
-    <section v-for="section in messageSideSections" :key="section.title">
-      <h2>{{ section.title }}</h2>
+    <section class="staff-panel staff-feature">
+      <span class="staff-icon mint"><MessagesSquare /></span>
+      <div>
+        <h2>患者端自动回复</h2>
+        <p>触发对应场景时自动发送，读取失败时使用内置话术。</p>
+      </div>
+    </section>
+    <div class="staff-options staff-segment">
+      <button v-for="(section, index) in messageSideSections" :key="section.title" :aria-pressed="activeSection === index" @click="activeSection = index">{{ section.title }}</button>
+    </div>
+    <section v-for="(section, index) in messageSideSections" v-show="activeSection === index" :key="section.title" class="staff-messages">
       <div class="staff-panel staff-form">
         <label v-for="field in section.fields" :key="field.key">
           <span class="staff-field-label">
             <span>{{ field.label }}<span v-if="field.required" class="staff-urgent"> *</span></span>
+            <small>{{ form[field.key].length }} 字</small>
           </span>
           <span class="staff-meta mb-2">{{ field.description }}</span>
-          <textarea v-model="form[field.key]" :rows="field.rows" :placeholder="field.placeholder" class="ds-textarea" />
+          <textarea v-model="form[field.key]" :aria-label="field.label" :rows="field.rows" :placeholder="field.placeholder" class="ds-textarea" />
         </label>
       </div>
     </section>

@@ -6,10 +6,11 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { Search, CheckCircle2, FileText, ShieldCheck, Database, Trash2 } from '@lucide/vue'
+import { ChevronRight, ShieldCheck, FileText, Trash2 } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
-import { AppHeader, StatRow } from '@/shared/components'
-import { configApi, errmsg, usePagedList } from '@/shared'
+import { AppHeader } from '@/shared/components'
+import DsSearchBox from '@/shared/components/DsSearchBox.vue'
+import { configApi, errmsg, usePagedList, fmtDateTime } from '@/shared'
 import type { PromptTemplate, EffectivePromptResponse } from '@/shared'
 
 const router = useRouter()
@@ -103,115 +104,59 @@ onMounted(() => {
 </script>
 
 <template>
- <main class="staff-page">
- <AppHeader title="系统提示词" show-create @create="router.push({ name: 'staff-config-prompt-create' })" @back="router.back" />
-
- <!-- 当前生效提示词（始终存在，不可删除） -->
- <section class="px-[var(--spacer-16)] pt-[var(--spacer-16)]">
- <div class="ds-card overflow-hidden">
- <div class="flex items-center justify-between px-[var(--spacer-16)] py-[var(--spacer-12)] border-b border-[var(--border-neutral-l1)]">
- <div class="flex items-center gap-[var(--spacer-8)]">
- <ShieldCheck :size="18" class="text-[var(--status-success-default)]" />
- <span class="font-heading text-body-base font-semibold text-text">当前生效</span>
- </div>
- <span
- v-if="effectivePrompt"
- class="ds-tag"
- :class="effectivePrompt.source === 'default' ? 'ds-tag--primary ds-tag--plain' : 'ds-tag--success ds-tag--plain'"
- >
- <Database v-if="effectivePrompt.source === 'database'" :size="10" />
- {{ effectivePrompt.source === 'default' ? '系统默认' : `自定义 v${effectivePrompt.version}` }}
- </span>
- </div>
- <div class="p-[var(--spacer-16)]">
- <template v-if="effectivePrompt">
- <p class="mb-[var(--spacer-8)] text-body-xs text-text-tertiary">可配置部分（人格 / 口吻）</p>
- <div
- class="max-h-[24vh] overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-[var(--bg-overlay-l1)] p-[var(--spacer-12)] text-body-sm text-text-secondary"
- >{{ effectivePrompt.persona }}</div>
- <p class="mt-[var(--spacer-12)] mb-[var(--spacer-8)] flex items-center gap-[var(--spacer-4)] text-body-xs text-text-tertiary">
- <ShieldCheck :size="12" />
- 固定规则（代码内置，不可修改）
- </p>
- <div
- class="max-h-[18vh] overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-8)] bg-[var(--bg-overlay-l1)] p-[var(--spacer-12)] text-body-xs text-text-tertiary"
- >{{ effectivePrompt.guardrails }}</div>
- </template>
- <button v-else-if="effectiveFailed" class="staff-link" @click="loadEffective">读取失败，点击重试</button>
- <div v-else class="py-[var(--spacer-12)] text-center text-body-sm text-text-tertiary">加载中…</div>
- </div>
- <div v-if="effectivePrompt?.source === 'default'" class="border-t border-[var(--border-neutral-l1)] px-[var(--spacer-16)] py-[var(--spacer-8)] text-body-xs text-text-tertiary">
- 当前使用系统默认人格。创建自定义模板并设为生效后，只替换上方的「可配置部分」。
- </div>
- </div>
- </section>
-
- <!-- 历史版本 -->
- <section class="px-[var(--spacer-16)] pt-[var(--spacer-24)]">
- <h2 class="staff-section-title">版本历史</h2>
- <div class="staff-search">
-  <div class="ds-search-box">
-   <Search :size="16" />
-   <input v-model="search" type="search" placeholder="搜索内容" class="min-w-0 flex-1">
-  </div>
-  <select v-model="filterActive" aria-label="版本状态" class="ds-input staff-category" @change="onFilterChange">
-   <option value="all">全部状态</option>
-   <option value="active">生效</option>
-   <option value="inactive">未生效</option>
-  </select>
- </div>
- <StatRow v-if="!loading && !failed" :stats="[
- { value: templates.length, label: '本页' },
- { value: activeCount, label: '生效' },
- { value: inactiveCount, label: '未生效' },
- ]" />
- </section>
-
- <section class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
- <div v-if="loading" class="staff-state" role="status">加载中…</div>
- <button v-else-if="failed" class="staff-link" @click="load">读取版本失败，点击重试</button>
- <div v-else-if="templates.length > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
- <article
- v-for="t in templates"
- :key="t.id"
- class="ds-list-item ds-list-item--divider staff-version"
- role="link"
- tabindex="0"
- :aria-label="`v${t.version}`"
- @click="goDetail(t)"
- @keydown.enter.self="goDetail(t)"
- >
- <span
- class="ds-list-item__icon"
- :class="t.is_active ? 'ds-list-item__icon--success' : 'ds-list-item__icon--brand'"
- >
- <FileText :size="20" />
- </span>
- <div class="ds-list-item__content">
- <span class="ds-list-item__title">v{{ t.version }}</span>
- <span class="ds-list-item__meta">
- {{ t.content.slice(0, 40) }}{{ t.content.length > 40 ? '…' : '' }}
- </span>
- </div>
- <div class="ds-list-item__trailing">
- <span v-if="t.is_active" class="ds-tag ds-tag--success ds-tag--plain">
- <CheckCircle2 :size="12" />
- 生效
- </span>
- <button v-if="!t.is_active" type="button" class="ds-btn ds-btn--primary ds-btn--sm" @click.stop="activate(t)">设为生效</button>
- <button type="button" class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--danger ml-[var(--spacer-4)]" aria-label="删除" @click.stop="del(t)">
- <Trash2 :size="16" />
- </button>
- </div>
- </article>
- </div>
- <div v-else class="flex flex-col items-center py-16">
- <span class="flex h-12 w-12 items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-overlay-l2)]">
- <FileText :size="24" class="text-icon-tertiary" />
- </span>
- <p class="mt-[var(--spacer-8)] text-body-sm text-text-tertiary">{{ search.trim() ? '没有匹配版本' : '暂无历史版本' }}</p>
- </div>
- <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
- </section>
- </main>
+  <main class="staff-page">
+    <AppHeader title="系统提示词" show-create @create="router.push({ name: 'staff-config-prompt-create' })" @back="router.back" />
+    <div class="staff-content">
+      <section v-if="effectivePrompt" class="staff-panel staff-prompt">
+        <div class="staff-line">
+          <h2 class="staff-group-title"><ShieldCheck :size="19" />当前生效</h2>
+          <span class="ds-tag ds-tag--success">{{ effectivePrompt.source === 'default' ? '系统默认' : '自定义 v' + effectivePrompt.version }}</span>
+        </div>
+        <p class="staff-meta">可配置的人格与口吻</p>
+        <div class="staff-copy-text">{{ effectivePrompt.persona }}</div>
+        <details>
+          <summary>查看系统内置规则</summary>
+          <p class="staff-meta">随提示词自动附加，无法编辑。</p>
+          <div class="staff-copy-text">{{ effectivePrompt.guardrails }}</div>
+        </details>
+      </section>
+      <button v-else-if="effectiveFailed" class="staff-link" @click="loadEffective">读取失败，点击重试</button>
+      <div v-else class="staff-state" role="status">正在读取生效版本…</div>
+      <section>
+        <div class="staff-line mb-3">
+          <h2>版本历史</h2>
+          <span v-if="!loading && !failed">本页 {{ templates.length }} · 生效 {{ activeCount }} · 未生效 {{ inactiveCount }}</span>
+        </div>
+        <div class="staff-search">
+          <DsSearchBox v-model="search" placeholder="搜索内容或描述" />
+          <select v-model="filterActive" aria-label="版本状态" class="ds-input staff-category" @change="onFilterChange">
+            <option value="all">全部状态</option>
+            <option value="active">生效</option>
+            <option value="inactive">未生效</option>
+          </select>
+        </div>
+        <div v-if="loading" class="staff-state" role="status">加载中…</div>
+        <button v-else-if="failed" class="staff-link" @click="load">读取版本失败，点击重试</button>
+        <div v-else-if="!templates.length" class="staff-state">{{ search.trim() ? '没有匹配版本' : '暂无历史版本' }}</div>
+        <article v-for="t in templates" v-else :key="t.id" class="staff-panel staff-record">
+          <button class="w-full text-left" @click="goDetail(t)">
+            <span class="staff-line">
+              <span class="ds-list-item__title flex items-center gap-2">
+                <FileText class="text-icon-brand" :size="17" />v{{ t.version }}
+                <span v-if="t.is_active" class="ds-tag ds-tag--success">生效</span>
+              </span>
+              <ChevronRight :size="18" />
+            </span>
+            <span class="staff-copy-text line-clamp-2">{{ t.content }}</span>
+          </button>
+          <div class="staff-line staff-version-actions">
+            <time>{{ fmtDateTime(t.updated_at) }}</time>
+            <button v-if="!t.is_active" class="staff-link ml-auto" @click="activate(t)">设为生效</button>
+            <button class="staff-link staff-urgent" :aria-label="'删除 v' + t.version" @click="del(t)"><Trash2 :size="17" /></button>
+          </div>
+        </article>
+      </section>
+      <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
+    </div>
+  </main>
 </template>

@@ -7,12 +7,14 @@
 import { ref, computed, onMounted } from 'vue'
 import type { Component } from 'vue'
 import { useRouter } from 'vue-router'
-import { Plus, Search, Brain, Layers, ArrowUpDown, Plug, Info } from '@lucide/vue'
+import { Brain, Layers, ArrowUpDown, Plug, CheckCheck, Pencil } from '@lucide/vue'
 import { useDsDialog, useDsToast } from '@/shared/composables'
 import { AppHeader, StatRow } from '@/shared/components'
+import DsSearchBox from '@/shared/components/DsSearchBox.vue'
 import { configApi } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import type { AIProvider, AIProviderType } from '@/shared'
+import { providerLabels } from './providerLabels'
 
 const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
@@ -24,13 +26,7 @@ const { showConfirmDialog } = useDsDialog()
 const switching = ref(false)
 const search = ref('')
 
-const PROVIDER_TYPES: AIProviderType[] = ['llm', 'embedding', 'rerank']
-
-const typeLabel: Record<AIProviderType, string> = {
-  llm: 'LLM',
-  embedding: 'Embedding',
-  rerank: 'Rerank',
-}
+const PROVIDER_TYPES = Object.keys(providerLabels) as AIProviderType[]
 
 const typeIcon: Record<AIProviderType, Component> = {
   llm: Brain,
@@ -57,22 +53,15 @@ interface ProviderSection {
 const heroStats = computed(() =>
   PROVIDER_TYPES.map((type) => ({
     value: providers.value.filter((p) => p.provider_type === type && p.is_active).length,
-    label: typeLabel[type],
+    label: providerLabels[type],
   })),
 )
 
-const matched = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  if (!q) return providers.value
-  return providers.value.filter(
-    (p) => p.name.toLowerCase().includes(q) || p.model_name.toLowerCase().includes(q),
-  )
-})
-
 /** 按能力分组：组内先按 priority 排列主备链，再列出未启用项。 */
-const sections = computed<ProviderSection[]>(() =>
-  PROVIDER_TYPES.map((type) => {
-    const list = matched.value.filter((p) => p.provider_type === type)
+const sections = computed<ProviderSection[]>(() => {
+  const q = search.value.trim().toLowerCase()
+  return PROVIDER_TYPES.map((type) => {
+    const list = providers.value.filter((p) => p.provider_type === type)
     const active = list.filter((p) => p.is_active)
     const items: ChainItem[] = active.map((provider, i) => ({
       provider,
@@ -82,9 +71,12 @@ const sections = computed<ProviderSection[]>(() =>
     for (const provider of list.filter((p) => !p.is_active)) {
       items.push({ provider, role: 'inactive', backupOrder: 0 })
     }
-    return { type, label: typeLabel[type], icon: typeIcon[type], activeCount: active.length, items }
-  }).filter((section) => section.items.length > 0),
-)
+    const matches = items.filter(({ provider }) =>
+      provider.name.toLowerCase().includes(q) || provider.model_name.toLowerCase().includes(q),
+    )
+    return { type, label: providerLabels[type], icon: typeIcon[type], activeCount: active.length, items: matches }
+  }).filter((section) => section.items.length > 0)
+})
 
 function roleLabel(item: ChainItem): string {
   if (item.role === 'main') return '主用'
@@ -153,120 +145,52 @@ onMounted(load)
 
 <template>
   <main class="staff-page">
-    <AppHeader title="模型服务" @back="router.back">
-      <template #right>
-        <button
-          type="button"
-          class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--brand"
-          aria-label="新增"
-          @click="router.push({ name: 'staff-config-ai-provider-create' })"
-        >
-          <Plus class="icon h-5 w-5" />
-        </button>
+    <AppHeader title="模型服务" show-create @create="router.push({ name: 'staff-config-ai-provider-create' })" @back="router.back" />
+    <div class="staff-content">
+      <template v-if="providers.length && !failed">
+        <StatRow :stats="heroStats" />
+        <p class="staff-policy-note">上方为启用数量。主用服务首次输出前失败时，按优先级切换备用服务。</p>
       </template>
-    </AppHeader>
-
-    <!-- Hero 统计卡片：各能力的生效 provider 数 -->
-    <section v-if="providers.length > 0" class="px-4">
-      <StatRow :stats="heroStats" />
-    </section>
-
-    <!-- 主备链说明 -->
-    <section v-if="providers.length > 0" class="mx-4">
-      <div class="flex gap-[var(--spacer-8)] rounded-[var(--radius-8)] bg-[var(--bg-brand-light)] px-[var(--spacer-12)] py-[var(--spacer-8)]">
-        <Info :size="16" class="mt-[2px] shrink-0 text-icon-brand" />
-        <p class="text-body-xs text-text-secondary">
-          同类服务按优先级使用。主服务首次输出前失败时，系统尝试备用服务。
-        </p>
+      <DsSearchBox v-model="search" placeholder="搜索名称或模型" />
+      <div v-if="loading" class="staff-state">加载中…</div>
+      <div v-else-if="failed" class="staff-state" role="alert">
+        模型服务加载失败
+        <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
       </div>
-    </section>
-
-    <!-- 搜索 -->
-    <section class="px-[var(--spacer-16)] pt-[var(--spacer-8)] pb-[var(--spacer-8)]">
-      <div class="ds-search-box">
-        <Search class="h-4 w-4 shrink-0 text-icon-brand" />
-        <input v-model="search" type="text" placeholder="搜索名称或模型" class="min-w-0 flex-1 border-none bg-transparent font-heading text-body-base text-text outline-none placeholder:text-text-tertiary">
-      </div>
-    </section>
-
-    <!-- 分组主备链 -->
-    <div v-if="loading" class="staff-state">加载中…</div>
-    <div v-else-if="failed" class="staff-state" role="alert">
-      模型服务加载失败
-      <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
-    </div>
-    <section v-else-if="sections.length > 0" class="flex flex-col gap-5 px-4 pt-2">
-      <div v-for="s in sections" :key="s.type">
-        <div class="mb-[var(--spacer-8)] flex items-center justify-between px-[var(--spacer-4)]">
-          <h2 class="flex items-center gap-2 text-heading-sm font-semibold">
-            <component :is="s.icon" :size="14" class="text-icon-brand" />
-            {{ s.label }}
-          </h2>
-          <span
-            class="text-body-xs"
-            :class="s.activeCount > 0 ? 'text-text-tertiary' : 'text-[var(--status-warning-default)]'"
-          >{{ s.activeCount > 0 ? `${s.activeCount} 条生效` : '暂无启用服务' }}</span>
-        </div>
-
-        <div class="ds-list overflow-hidden rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)]">
-          <article
-            v-for="item in s.items"
-            :key="item.provider.id"
-            class="ds-list-item ds-list-item--divider cursor-pointer"
-            @click="router.push({ name: 'staff-config-ai-provider-edit', params: { id: item.provider.id } })"
-          >
-            <div class="ds-list-item__content">
-              <span class="ds-list-item__title">{{ item.provider.name }}</span>
-              <span class="ds-list-item__meta">
-                <span :class="roleClass(item)">{{ roleLabel(item) }}</span>
-                <span>{{ item.provider.model_name }}</span>
-                <span v-if="item.provider.dimension">· 维度 {{ item.provider.dimension }}</span>
-                <span v-if="item.role !== 'main'">· 优先级 {{ item.provider.priority }}</span>
-              </span>
-            </div>
-            <div class="ds-list-item__trailing">
-              <button
-                type="button"
-                class="ds-list-item__action-btn"
-                aria-label="测试连通性"
-                :disabled="testingId === item.provider.id"
-                @click.stop="testConnectivity(item.provider)"
-              >
-                <Plug
-                  :size="16"
-                  :class="{
-                    'animate-spin': testingId === item.provider.id,
-                    'text-[var(--status-success-default)]': testedIds.has(item.provider.id),
-                  }"
-                />
+      <template v-else-if="sections.length">
+        <section v-for="s in sections" :key="s.type" class="staff-provider">
+          <div class="staff-line mb-2">
+            <h2 class="staff-group-title"><component :is="s.icon" :size="18" />{{ s.label }}</h2>
+            <span :class="{ 'staff-warning': !s.activeCount }">{{ s.activeCount ? s.activeCount + ' 条生效' : '暂无启用服务' }}</span>
+          </div>
+          <div class="staff-panel">
+            <article v-for="item in s.items" :key="item.provider.id" class="staff-row">
+              <button class="ds-list-item__content text-left" @click="router.push({ name: 'staff-config-ai-provider-edit', params: { id: item.provider.id } })">
+                <span class="ds-list-item__title">{{ item.provider.name }} <Pencil class="inline text-icon-tertiary" :size="13" /></span>
+                <span class="ds-list-item__meta">
+                  <span :class="roleClass(item)">{{ roleLabel(item) }}</span>
+                  <span>{{ item.provider.model_name }}</span>
+                  <span v-if="item.provider.dimension">维度 {{ item.provider.dimension }}</span>
+                  <span v-if="item.role !== 'main'">优先级 {{ item.provider.priority }}</span>
+                </span>
+              </button>
+              <button class="staff-test" type="button" aria-label="测试连通性" :disabled="testingId === item.provider.id" @click="testConnectivity(item.provider)">
+                <CheckCheck v-if="testedIds.has(item.provider.id)" :size="16" />
+                <Plug v-else :size="16" />
+                {{ testingId === item.provider.id ? '测试中' : testedIds.has(item.provider.id) ? '已连通' : '测试' }}
               </button>
               <label class="ds-switch">
                 <input type="checkbox" class="ds-switch__input" :checked="item.provider.is_active" :aria-label="item.provider.name" :disabled="switching" @click.prevent="toggleActive(item.provider)">
                 <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
               </label>
-            </div>
-          </article>
-        </div>
+            </article>
+          </div>
+        </section>
+      </template>
+      <div v-else class="staff-state">
+        {{ providers.length ? '没有匹配的模型服务' : '还没有模型服务' }}
+        <button v-if="!providers.length" class="ds-btn ds-btn--primary" @click="router.push({ name: 'staff-config-ai-provider-create' })">新建模型服务</button>
       </div>
-    </section>
-
-    <!-- 空状态 -->
-    <section v-else-if="!loading" class="px-[var(--spacer-16)] py-[var(--spacer-8)]">
-      <div class="flex flex-col items-center py-[var(--spacer-48)]">
-        <div class="flex h-[var(--icon-size-48)] w-[var(--icon-size-48)] items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-brand-light)]">
-          <Brain :size="24" class="text-icon-brand" />
-        </div>
-        <template v-if="providers.length === 0">
-          <p class="mt-[var(--spacer-16)] text-body-base font-medium text-text">还没有 AI 提供商</p>
-          <p class="mt-[var(--spacer-4)] text-body-sm text-text-tertiary">添加第一个 AI 提供商</p>
-          <button
-            type="button"
-            class="ds-btn ds-btn--primary ds-btn--sm mt-[var(--spacer-16)]"
-            @click="router.push({ name: 'staff-config-ai-provider-create' })"
-          >新建</button>
-        </template>
-        <p v-else class="mt-[var(--spacer-16)] text-body-base font-medium text-text">没有匹配的模型服务</p>
-      </div>
-    </section>
+    </div>
   </main>
 </template>

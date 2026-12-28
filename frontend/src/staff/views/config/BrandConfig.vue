@@ -132,7 +132,17 @@ onMounted(load)
 
 <template>
   <SettingsPage title="医院品牌" :loading="loading" :loaded="loaded" :updated-at="updated_at" :saving="saving" :disabled="hasError || uploading" @retry="load" @save="save">
-    <p class="staff-summary">全院共用，保存后会同步更新患者端和医护端。</p>
+    <section class="staff-panel staff-brand-preview">
+      <div class="staff-feature">
+        <img :src="logoPreview" alt="品牌预览">
+        <div class="min-w-0">
+          <p>{{ form.org_name || '品牌预览' }}</p>
+          <h2>{{ form.name || form.wordmark }}</h2>
+          <p v-if="form.slogan" class="whitespace-pre-line">{{ form.slogan.replace(/\\n/g, '\n') }}</p>
+        </div>
+      </div>
+      <p class="staff-meta">保存后同步更新患者端和医护端</p>
+    </section>
     <section>
       <h2>品牌信息</h2>
       <div class="staff-panel staff-form">

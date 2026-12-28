@@ -7,8 +7,8 @@ defineProps<{
 </script>
 
 <template>
-  <div class="flex flex-col gap-[var(--spacer-4)]">
+  <label class="flex flex-col gap-[var(--spacer-4)]">
     <span class="text-body-sm text-text-secondary">{{ label }}<span v-if="required" class="text-[var(--status-error-default)]">*</span></span>
     <slot />
-  </div>
+  </label>
 </template>

@@ -390,7 +390,7 @@ onMounted(async () => {
     </header>
     <p v-if="opening" class="staff-state" role="status">正在读取正文…</p>
     <DsPopup v-if="preview" :show="true" height="88dvh" @update:show="preview = undefined">
-      <div class="h-full overflow-y-auto px-4 pb-8">
+      <div class="staff-preview h-full overflow-y-auto px-4 pb-8" role="dialog" aria-label="文章预览">
         <div class="staff-line">
           <button class="staff-link" @click="preview = undefined">关闭</button>
           <span>{{ statusConfig[preview.status].label }}</span>
@@ -586,8 +586,8 @@ onMounted(async () => {
 
     <!-- 动作面板：行内操作统一入口，删除为破坏性红色 -->
     <DsPopup :show="actionArticle !== null" position="bottom" @update:show="closeActions">
-      <div class="px-[var(--spacer-16)] pb-[calc(var(--spacer-16)+env(safe-area-inset-bottom,0px))]">
-        <header class="pt-[var(--spacer-16)] pb-[var(--spacer-8)]">
+      <div class="staff-sheet" role="dialog" aria-label="文章操作" :inert="!actionArticle">
+        <header class="pb-2">
           <h2 class="m-0 font-heading text-heading-sm font-semibold text-text line-clamp-2">
             {{ actionArticle?.title }}
           </h2>

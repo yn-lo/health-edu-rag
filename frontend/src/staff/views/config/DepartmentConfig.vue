@@ -211,7 +211,7 @@ onMounted(load)
     <CornerDownRight v-if="depth" class="shrink-0 text-icon-tertiary" :size="16" />
     <div class="ds-list-item__content">
      <span class="ds-list-item__title">{{ node.name }}</span>
-     <span class="ds-list-item__meta">{{ node.is_public ? '对患者公开' : '私有' }} · {{ node.is_active ? '启用' : '停用' }}</span>
+     <span class="ds-list-item__meta"><span class="ds-tag" :class="node.is_public ? 'ds-tag--success' : 'ds-tag--default'">{{ node.is_public ? '对患者公开' : '私有' }}</span> {{ node.is_active ? '启用' : '停用' }}</span>
      <span v-if="node.description" class="text-body-sm text-text-tertiary">{{ node.description }}</span>
     </div>
     <StaffRowActions :title="node.name" :active="node.is_active" @toggle="toggleActive(node)" @edit="openEdit(node)" @remove="remove(node)">
@@ -223,17 +223,17 @@ onMounted(load)
   </template>
 
   <template #form>
-   <div class="flex flex-col gap-[var(--spacer-12)]">
+   <div class="staff-editor-fields">
     <ConfigFormField label="名称" required>
      <input v-model="form.name" class="ds-input" placeholder="如 心内科" maxlength="100">
     </ConfigFormField>
 
     <!-- 父科室下拉：使用原生 select 保持与 ArticleForm 一致风格 -->
     <div class="flex flex-col gap-[var(--spacer-4)]">
-     <span class="text-body-sm text-text-secondary">父科室</span>
+     <span class="text-body-sm text-text-secondary">上级科室</span>
      <div class="relative">
       <select
-       v-model="form.parent_id"
+       v-model="form.parent_id" aria-label="上级科室"
        class="ds-select"
       >
        <option :value="null">— 根科室（顶级） —</option>
@@ -250,7 +250,7 @@ onMounted(load)
 
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">描述</span>
-     <textarea v-model="form.description" class="ds-textarea" rows="2" placeholder="可选，如 心血管内科"></textarea>
+     <textarea v-model="form.description" aria-label="描述" class="ds-textarea" rows="2" placeholder="可选，如 心血管内科"></textarea>
     </div>
 
     <DsSwitchRow v-model="form.is_public" label="对患者公开" />

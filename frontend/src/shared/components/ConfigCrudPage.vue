@@ -69,21 +69,21 @@ defineSlots<{
  <main class="staff-page">
   <AppHeader :title="title" show-create @create="emit('create')" @back="emit('back')" />
   <div class="staff-content">
+   <StatRow v-if="!loading && !failed && stats.length" :stats="stats" />
    <slot name="header-note" />
-   <div class="staff-search">
+   <div class="staff-search staff-filter-bar">
     <DsSearchBox :model-value="search" :placeholder="searchPlaceholder" @update:model-value="emit('update:search', $event)" />
     <slot name="toolbar" />
    </div>
-   <StatRow v-if="!loading && !failed && stats.length" :stats="stats" />
    <div v-if="loading" class="staff-state">加载中…</div>
    <div v-else-if="failed" class="staff-state" role="alert">
     列表加载失败
     <button class="ds-btn ds-btn--secondary" @click="emit('retry')">重新加载</button>
    </div>
-   <div v-else-if="listCount > 0" class="ds-list rounded-[var(--radius-card-large)] bg-[var(--bg-base-default)] overflow-hidden">
+   <div v-else-if="listCount > 0" class="ds-list staff-directory">
     <slot />
    </div>
-   <div v-else class="flex flex-col items-center py-[var(--spacer-48)]">
+   <div v-else class="staff-panel flex flex-col items-center py-[var(--spacer-48)]">
     <div class="flex h-[56px] w-[56px] items-center justify-center rounded-[var(--radius-full)] bg-[var(--bg-brand-light)]">
      <component :is="emptyIcon" v-if="emptyIcon" class="h-6 w-6 text-icon-brand" />
     </div>
@@ -96,7 +96,7 @@ defineSlots<{
 
   <DsPopup :show="editorShow" @update:show="v => emit('update:editorShow', v)">
    <div class="staff-sheet" role="dialog" :aria-label="editorTitle" :inert="!editorShow">
-    <h3 class="mb-[var(--spacer-16)] text-heading-sm font-semibold text-text">{{ editorTitle }}</h3>
+    <h3><span v-if="emptyIcon" class="staff-icon"><component :is="emptyIcon" :size="20" /></span>{{ editorTitle }}</h3>
     <slot name="form" />
     <div class="staff-commit">
      <button type="button" class="ds-btn ds-btn--secondary ds-btn--block" @click="emit('cancel')">取消</button>

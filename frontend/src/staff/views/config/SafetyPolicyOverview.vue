@@ -5,9 +5,9 @@
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { ShieldCheck, Database, Code2, AlertTriangle, MessageSquareWarning } from '@lucide/vue'
+import { ShieldCheck, Database, Code2, ChevronRight } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
-import { AppHeader, StatRow, SectionHeading } from '@/shared/components'
+import { AppHeader } from '@/shared/components'
 import { configApi } from '@/shared'
 import { errmsg } from '@/shared/api/client'
 import type {
@@ -23,6 +23,7 @@ const router = useRouter()
 const { showFailToast } = useDsToast()
 
 const loading = ref(false)
+const activeSection = ref(0)
 const policy = ref<SafetyPolicyResponse | null>(null)
 
 const categoryLabel: Record<SensitiveWordCategory, string> = {
@@ -77,7 +78,7 @@ const heroStats = computed(() => {
  return [
  { value: wordCount, label: '敏感词' },
  { value: p.output_rules.length, label: '输出规则' },
- { value: messageKeys.length, label: '话术项' },
+ { value: messageKeys.length, label: '安全话术' },
  ]
 })
 
@@ -133,113 +134,71 @@ onMounted(load)
 </script>
 
 <template>
- <main class="staff-page">
- <AppHeader title="安全策略总览" @back="router.back" />
-
- <div v-if="loading" class="flex items-center justify-center py-[var(--spacer-48)]">
- <span class="text-body-sm text-text-tertiary">加载中…</span>
- </div>
-
- <div v-else-if="policy" class="px-[var(--spacer-16)] pt-[var(--spacer-8)] pb-[var(--spacer-16)] flex flex-col gap-[var(--spacer-24)]">
- <!-- Hero -->
- <div class="staff-panel px-4">
- <StatRow :stats="heroStats" />
- </div>
-
- <!-- 输入敏感词 -->
- <section>
- <div class="staff-line">
- <SectionHeading text="输入敏感词" />
- <button type="button" class="staff-link" @click="goEdit('staff-config-sensitive-words')">管理 →</button>
- </div>
- <div class="flex flex-col gap-[var(--spacer-12)]">
- <div
- v-for="sec in wordSections"
- :key="sec.category"
- class="staff-panel p-4"
- >
- <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
- <AlertTriangle class="h-4 w-4 text-[var(--status-error-default)]" />
- <span class="text-body-sm font-medium text-text">{{ sec.label }}</span>
- <span class="ml-auto inline-flex items-center gap-[var(--spacer-4)] rounded-[var(--radius-full)] px-[var(--spacer-8)] py-[2px] text-body-xs font-medium leading-none"
- :class="sec.data.source === 'database' ? 'bg-[var(--bg-brand-light)] text-text-brand' : 'bg-[var(--bg-overlay-l1)] text-text-tertiary'"
- >
- <component :is="sourceIcon[sec.data.source]" class="h-3 w-3" />
- {{ sourceLabel[sec.data.source] }}
- </span>
- </div>
- <div class="flex flex-wrap gap-[var(--spacer-4)]">
- <span
- v-for="word in sec.data.words"
- :key="word"
- class="inline-block rounded-[var(--radius-full)] bg-[var(--status-error-light)] px-[var(--spacer-8)] py-[2px] text-body-xs text-[var(--status-error-default)]"
- >{{ word }}</span>
- <span v-if="sec.data.words.length === 0" class="text-body-xs text-text-tertiary">（空）</span>
- </div>
- </div>
- </div>
- </section>
-
- <!-- 输出安全规则 -->
- <section>
- <div class="staff-line">
- <SectionHeading text="输出安全规则" />
- <button type="button" class="staff-link" @click="goEdit('staff-config-safety-rules')">管理 →</button>
- </div>
- <div class="flex flex-col gap-[var(--spacer-12)]">
- <div
- v-for="group in groupedRules"
- :key="group.category"
- class="staff-panel p-4"
- >
- <div class="flex items-center gap-[var(--spacer-8)] mb-[var(--spacer-8)]">
- <ShieldCheck class="h-4 w-4 text-icon-brand" />
- <span class="text-body-sm font-medium text-text">{{ group.label }}</span>
- </div>
- <div class="flex flex-col gap-[var(--spacer-6)]">
- <div
- v-for="(rule, idx) in group.rules"
- :key="idx"
- class="rounded-xl bg-surface p-3"
- >
- <div class="flex items-center gap-[var(--spacer-6)] mb-[var(--spacer-4)]">
- <span class="inline-block rounded-[var(--radius-full)] px-[var(--spacer-6)] py-[1px] text-body-xs font-medium leading-none"
- :class="rule.action === 'block' ? 'bg-[var(--status-error-light)] text-[var(--status-error-default)]' : 'bg-[var(--bg-brand-light)] text-text-brand'"
- >{{ ruleActionLabel[rule.action] || rule.action }}</span>
- <span class="text-body-xs text-text-tertiary">{{ sourceLabel[rule.source] }}</span>
- </div>
- <code class="text-body-sm text-text-secondary break-all">{{ rule.pattern }}</code>
- <p v-if="rule.replacement" class="text-body-xs text-text-secondary break-all">{{ rule.replacement }}</p>
- </div>
- </div>
- </div>
- </div>
- </section>
-
- <!-- 安全话术 -->
- <section>
- <div class="staff-line">
- <SectionHeading text="安全话术" />
- <button type="button" class="staff-link" @click="goEdit('staff-config-safety-messages')">管理 →</button>
- </div>
- <div class="flex flex-col gap-[var(--spacer-8)]">
- <div
- v-for="f in messageFields"
- :key="f.key"
- class="staff-panel p-4"
- >
- <div class="flex items-center gap-[var(--spacer-6)] mb-[var(--spacer-4)]">
- <MessageSquareWarning class="h-3.5 w-3.5 text-icon-brand" />
- <span class="text-body-sm font-medium text-text">{{ f.label }}</span>
- </div>
- <p class="text-body-xs text-text-secondary">{{ f.value || '（未设置）' }}</p>
- </div>
- </div>
- </section>
- </div>
- <div v-else class="staff-state" role="alert">
-  无法读取生效策略
-  <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
- </div>
- </main>
+  <main class="staff-page">
+    <AppHeader title="安全策略总览" @back="router.back" />
+    <div v-if="loading" class="staff-state" role="status">加载中…</div>
+    <div v-else-if="policy" class="staff-content">
+      <div class="staff-panel staff-policy">
+        <div class="staff-feature">
+          <span class="staff-icon mint"><ShieldCheck /></span>
+          <div><h2>全院生效策略</h2><p>查看实际使用的内容和配置来源</p></div>
+        </div>
+        <div class="staff-stats">
+          <button v-for="(stat,index) in heroStats" :key="stat.label" :aria-pressed="activeSection === index" @click="activeSection = index">
+            <b>{{ stat.value }}</b>{{ stat.label }}
+          </button>
+        </div>
+      </div>
+      <section v-if="activeSection === 0">
+        <div class="staff-line">
+          <h2>输入敏感词</h2>
+          <button class="staff-link" @click="goEdit('staff-config-sensitive-words')">管理词库<ChevronRight :size="16" /></button>
+        </div>
+        <div class="staff-panel staff-form">
+          <div v-for="sec in wordSections" :key="sec.category">
+            <div class="staff-field-label">
+              {{ sec.label }}
+              <small class="flex items-center gap-1"><component :is="sourceIcon[sec.data.source]" :size="13" />{{ sourceLabel[sec.data.source] }}</small>
+            </div>
+            <div class="staff-words"><span v-for="word in sec.data.words" :key="word">{{ word }}</span></div>
+            <p v-if="!sec.data.words.length" class="staff-meta">暂无敏感词</p>
+          </div>
+        </div>
+      </section>
+      <section v-else-if="activeSection === 1">
+        <div class="staff-line">
+          <h2>输出安全规则</h2>
+          <button class="staff-link" @click="goEdit('staff-config-safety-rules')">管理规则<ChevronRight :size="16" /></button>
+        </div>
+        <div v-if="!groupedRules.length" class="staff-state">暂无生效规则</div>
+        <div v-for="group in groupedRules" :key="group.category" class="staff-panel staff-record">
+          <strong>{{ group.label }}</strong>
+          <div v-for="(rule, idx) in group.rules" :key="idx" class="mt-3">
+            <div class="staff-line">
+              <span class="ds-tag" :class="rule.action === 'block' ? 'ds-tag--warning' : 'ds-tag--primary'">{{ ruleActionLabel[rule.action] || rule.action }}</span>
+              <span>{{ sourceLabel[rule.source] }}</span>
+            </div>
+            <code class="staff-code">{{ rule.pattern }}</code>
+            <p v-if="rule.replacement" class="staff-meta">替换为 {{ rule.replacement }}</p>
+          </div>
+        </div>
+      </section>
+      <section v-else>
+        <div class="staff-line">
+          <h2>安全话术</h2>
+          <button class="staff-link" @click="goEdit('staff-config-safety-messages')">编辑话术<ChevronRight :size="16" /></button>
+        </div>
+        <div class="staff-panel staff-form">
+          <div v-for="field in messageFields" :key="field.key">
+            <strong>{{ field.label }}</strong>
+            <p class="staff-meta whitespace-pre-line">{{ field.value || '未设置' }}</p>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div v-else class="staff-state" role="alert">
+      无法读取生效策略
+      <button class="ds-btn ds-btn--secondary" @click="load">重新加载</button>
+    </div>
+  </main>
 </template>

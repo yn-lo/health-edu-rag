@@ -7,7 +7,7 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  */
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { KeyRound, Plus, Copy } from '@lucide/vue'
+import { Ticket, Copy, Plus, Minus } from '@lucide/vue'
 import { AppHeader } from '@/shared/components'
 import { useDsToast } from '@/shared/composables'
 import { authApi, errmsg, usePagedList } from '@/shared'
@@ -72,72 +72,56 @@ onMounted(() => load())
 </script>
 
 <template>
- <main class="staff-page">
-  <AppHeader title="邀请码管理" @back="router.back" />
-
-  <div class="px-[var(--spacer-16)] pt-[var(--spacer-8)] pb-[var(--spacer-16)] flex flex-col gap-[var(--spacer-24)]">
-   <!-- 生成区 -->
-   <section class="ds-card p-[var(--spacer-16)]">
-    <h2 class="mb-[var(--spacer-12)] flex items-center gap-[var(--spacer-8)] text-body-base font-medium">
-     <KeyRound class="h-4 w-4 text-icon-brand" />
-     生成邀请码
-    </h2>
-    <div class="flex items-end gap-[var(--spacer-8)]">
-     <div class="flex min-w-0 flex-1 flex-col gap-[var(--spacer-4)]">
-      <label class="text-body-sm text-text-secondary">数量</label>
-      <input v-model.number="count" type="number" min="1" max="100" class="ds-input" aria-label="生成数量">
-     </div>
-     <button type="button" class="ds-btn ds-btn--primary shrink-0" :disabled="generating" @click="generate">
-      <Plus class="h-4 w-4" />
-      {{ generating ? '生成中…' : '生成' }}
-     </button>
+  <main class="staff-page">
+    <AppHeader title="邀请码管理" @back="router.back" />
+    <div class="staff-content">
+      <section class="staff-panel staff-ticket">
+        <div class="staff-feature">
+          <span class="staff-icon mint"><Ticket /></span>
+          <div>
+            <h2>患者注册邀请码</h2>
+            <p>30 天内有效，每个邀请码仅可使用一次</p>
+          </div>
+        </div>
+        <div class="staff-issue">
+          <div class="staff-stepper">
+            <button aria-label="减少数量" :disabled="count <= 1 || generating" @click="count--"><Minus :size="17" /></button>
+            <input v-model.number="count" aria-label="生成数量" type="number" inputmode="numeric" min="1" max="100" :disabled="generating">
+            <button aria-label="增加数量" :disabled="count >= 100 || generating" @click="count++"><Plus :size="17" /></button>
+          </div>
+          <button class="ds-btn ds-btn--primary" :disabled="generating" @click="generate">{{ generating ? '生成中…' : '生成邀请码' }}</button>
+        </div>
+        <p class="staff-meta">每次可生成 1–100 个</p>
+      </section>
+      <section v-if="newCodes.length" aria-live="polite">
+        <h2>本次生成 · {{ newCodes.length }} 个</h2>
+        <div class="staff-fresh">
+          <button v-for="item in newCodes" :key="item.code" class="staff-link" @click="copy(item.code)">{{ item.code }} <Copy :size="15" /></button>
+        </div>
+      </section>
+      <section :aria-busy="loading">
+        <div class="staff-line mb-3">
+          <h2>全部邀请码</h2>
+          <div v-if="!loading && !failed" class="flex gap-3"><span v-for="s in stat" :key="s.label">{{ s.label }} {{ s.value }}</span></div>
+        </div>
+        <div v-if="loading" class="staff-state">加载中…</div>
+        <button v-else-if="failed" class="staff-link" @click="load">加载失败，点击重试</button>
+        <div v-else-if="!codes.length" class="staff-panel staff-state">暂无邀请码</div>
+        <div v-else class="staff-panel">
+          <article v-for="item in codes" :key="item.id" class="staff-row">
+            <div class="grow">
+              <div class="flex flex-wrap items-center gap-3">
+                <strong class="staff-digits">{{ item.code }}</strong>
+                <span class="ds-tag" :class="statusOf(item).cls">{{ statusOf(item).text }}</span>
+              </div>
+              <small>过期时间 {{ new Date(item.expires_at).toLocaleDateString() }}</small>
+              <small v-if="item.used_at">使用时间 {{ new Date(item.used_at).toLocaleString() }}</small>
+            </div>
+            <button class="staff-copy" :aria-label="'复制邀请码 ' + item.code" @click="copy(item.code)"><Copy :size="18" /></button>
+          </article>
+        </div>
+        <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
+      </section>
     </div>
-    <p class="mt-[var(--spacer-8)] text-body-xs text-text-tertiary">每次 1–100 个，每码限用一次，30 天内有效。</p>
-   </section>
-
-   <!-- 本次生成的新码（点击复制） -->
-   <section v-if="newCodes.length" class="flex flex-wrap gap-[var(--spacer-8)]">
-    <button
-     v-for="c in newCodes"
-     :key="c.code"
-     type="button"
-     class="ds-tag ds-tag--brand inline-flex cursor-pointer items-center gap-[var(--spacer-4)] px-[var(--spacer-12)] py-[var(--spacer-6)]"
-     @click="copy(c.code)"
-    >
-     {{ c.code }}<Copy class="h-3 w-3" />
-    </button>
-   </section>
-
-   <!-- 全部邀请码列表 -->
-   <section :aria-busy="loading" class="flex flex-col gap-[var(--spacer-12)]">
-    <div class="flex items-center gap-[var(--spacer-16)]">
-     <h2 class="text-body-base font-medium">全部邀请码</h2>
-     <span v-if="!loading && !failed" class="flex gap-[var(--spacer-8)] text-body-xs text-text-tertiary">
-      <span v-for="s in stat" :key="s.label">{{ s.label }} {{ s.value }}</span>
-     </span>
-    </div>
-
-    <p v-if="loading" class="text-body-sm text-text-tertiary">加载中…</p>
-    <button v-else-if="failed" class="staff-link" @click="load">加载失败，点击重试</button>
-    <p v-else-if="!codes.length" class="text-body-sm text-text-tertiary">暂无邀请码，请先生成</p>
-
-    <div v-if="!loading && !failed && codes.length" class="ds-list">
-     <article v-for="c in codes" :key="c.id" class="ds-list-item ds-list-item--divider">
-      <div class="ds-list-item__content">
-       <div class="flex items-center gap-3">
-        <span class="ds-list-item__title font-mono tracking-widest">{{ c.code }}</span>
-        <span class="ds-tag" :class="statusOf(c).cls">{{ statusOf(c).text }}</span>
-       </div>
-       <span class="ds-list-item__meta">过期时间 {{ new Date(c.expires_at).toLocaleDateString() }}</span>
-       <span v-if="c.used_at" class="ds-list-item__meta">使用时间 {{ new Date(c.used_at).toLocaleString() }}</span>
-      </div>
-      <button type="button" class="ds-list-item__action-btn" aria-label="复制邀请码" @click="copy(c.code)">
-       <Copy :size="18" />
-      </button>
-     </article>
-    </div>
-    <StaffPager v-if="!loading && !failed" v-bind="{ page, pageSize, total }" @change="page = $event; load()" />
-   </section>
-  </div>
- </main>
+  </main>
 </template>

@@ -5,6 +5,7 @@
  */
 withDefaults(defineProps<{
   label?: string
+  hint?: string
   modelValue: boolean
 }>(), {
   label: '启用',
@@ -14,16 +15,17 @@ defineEmits<{ 'update:modelValue': [value: boolean] }>()
 </script>
 
 <template>
-  <div class="flex items-center justify-between px-[var(--spacer-16)] py-[var(--spacer-8)]">
-    <span class="text-body-base text-text">{{ label }}</span>
-    <label class="ds-switch">
+  <label class="ds-switch-row flex items-center justify-between gap-4">
+    <span class="grow">{{ label }}<small v-if="hint" class="staff-meta">{{ hint }}</small></span>
+    <span class="ds-switch">
       <input
         type="checkbox"
+        :aria-label="label"
         class="ds-switch__input"
         :checked="modelValue"
         @change="$emit('update:modelValue', ($event.target as HTMLInputElement).checked)"
       >
       <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
-    </label>
-  </div>
+    </span>
+  </label>
 </template>

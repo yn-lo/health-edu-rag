@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronRight } from '@lucide/vue'
+import { ChevronRight, FileClock, ShieldAlert } from '@lucide/vue'
 import { useDsToast, useDsDialog, usePagedList } from '@/shared/composables'
 import { AppHeader } from '@/shared/components'
 import { wikiApi, fmtShortDate, type ArticleStaff } from '@/shared'
@@ -85,24 +85,28 @@ onMounted(load)
 </script>
 
 <template>
-  <main>
+  <main class="staff-page">
     <AppHeader :title="draft ? '审阅正文' : '文章审核'" @back="back" />
     <div class="staff-content">
       <template v-if="draft">
         <ArticleReader :article="draft" />
-        <div class="staff-record staff-panel">
+        <footer class="staff-save staff-compose-actions">
           <textarea v-if="rejecting" v-model="reason" class="staff-field" rows="3" placeholder="填写退回原因和修改建议" aria-label="退回原因" :disabled="busy" />
           <div class="staff-actions">
             <button class="ds-btn ds-btn--secondary" :disabled="busy" @click="rejecting = !rejecting">{{ rejecting ? '取消退回' : '退回修改' }}</button>
             <button class="ds-btn ds-btn--primary" :disabled="busy || (rejecting && !reason.trim())" @click="decide">{{ rejecting ? '确认退回' : '通过并发布' }}</button>
           </div>
-        </div>
+        </footer>
       </template>
       <StaffQueue v-else v-bind="{ page, pageSize, total, loading, failed }" empty="暂无待审核文章" @retry="load" @change="changePage">
         <div class="staff-panel">
           <button v-for="article in items" :key="article.id" class="staff-row" :disabled="busy" @click="review(article)">
+            <span class="staff-icon" :class="{ amber: article.content_risk === 'high' }">
+              <ShieldAlert v-if="article.content_risk === 'high'" :size="19" />
+              <FileClock v-else :size="19" />
+            </span>
             <span class="grow">
-              <span v-if="article.content_risk === 'high'" class="staff-warning">高风险 · </span>{{ article.title }}
+              <span v-if="article.content_risk === 'high'" class="ds-tag ds-tag--warning mr-1">高风险</span>{{ article.title }}
               <small>{{ article.department_name }} · {{ article.author_name }} · {{ fmtShortDate(article.updated_at) }}</small>
             </span>
             <ChevronRight :size="18" />

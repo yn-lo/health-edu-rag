@@ -117,30 +117,23 @@ onMounted(load)
    <article v-for="w in words" :key="w.id" class="ds-list-item ds-list-item--divider">
     <div class="ds-list-item__content">
      <span class="ds-list-item__title">{{ w.word }}</span>
-     <span class="ds-list-item__meta">{{ categoryLabel[w.category] }} · {{ w.is_active ? '启用' : '停用' }}</span>
+     <span class="ds-list-item__meta"><span class="ds-tag" :class="w.category === 'injection' ? 'ds-tag--primary' : 'ds-tag--warning'">{{ categoryLabel[w.category] }}</span> {{ w.is_active ? '启用' : '停用' }}</span>
     </div>
     <StaffRowActions :title="w.word" :active="w.is_active" @toggle="toggleActive(w)" @edit="openEdit(w)" @remove="remove(w)" />
    </article>
   </template>
 
   <template #form>
-   <div class="flex flex-col gap-[var(--spacer-12)]">
+   <div class="staff-editor-fields">
     <div class="flex flex-col gap-[var(--spacer-4)]">
      <span class="text-body-sm text-text-secondary">敏感词<span class="text-[var(--status-error-default)]">*</span></span>
-     <input v-model="form.word" class="ds-input" placeholder="如 自杀">
+     <input v-model="form.word" aria-label="敏感词" class="ds-input" placeholder="如 自杀">
     </div>
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">类别</span>
-     <div class="flex gap-[var(--spacer-24)] border-b border-[var(--border-neutral-l1)]">
-      <button
-       v-for="opt in formCategoryOptions"
-       :key="opt.value"
-       type="button"
-       :class="form.category === opt.value
-        ? 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors font-medium text-text-brand'
-        : 'relative whitespace-nowrap border-none bg-transparent py-[var(--spacer-12)] font-heading text-body-base transition-colors text-text-tertiary hover:text-text-brand'"
-       @click="form.category = opt.value"
-      >{{ opt.label }}<span v-if="form.category === opt.value" class="ds-tab-underline" /></button>
+     <div class="staff-options">
+      <button v-for="opt in formCategoryOptions" :key="opt.value" type="button"
+       :aria-pressed="form.category === opt.value" @click="form.category = opt.value">{{ opt.label }}</button>
      </div>
     </div>
     <DsSwitchRow v-model="form.is_active" />

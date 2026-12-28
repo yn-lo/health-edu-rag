@@ -136,24 +136,10 @@ const toolbarButtons = computed<ToolbarButton[]>(() => [
 </script>
 
 <template>
-  <!-- 移动端横向滑动（13 按钮在窄屏放不下，禁止换行/挤压，配 shrink-0） -->
-  <div
-    class="flex flex-nowrap items-center gap-[var(--spacer-4)] overflow-x-auto border-b border-[var(--border-neutral-l1)] bg-[var(--bg-base-secondary)] px-[var(--spacer-8)] py-[var(--spacer-8)]"
-  >
-    <button
-      v-for="btn in toolbarButtons"
-      :key="btn.label"
-      type="button"
-      class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-4)] border-none transition-colors"
-      :class="
-        btn.active
-          ? 'bg-[var(--bg-overlay-l2)] text-text'
-          : 'bg-transparent text-icon hover:bg-[var(--bg-overlay-l1)]'
-      "
-      :aria-label="btn.label"
-      @click="btn.action"
-    >
-      <component :is="btn.icon" class="h-4 w-4" />
+  <div class="staff-editor-tools" role="group" aria-label="正文格式">
+    <button v-for="btn in toolbarButtons" :key="btn.label" type="button"
+      :aria-pressed="btn.active" :aria-label="btn.label" @click="btn.action">
+      <component :is="btn.icon" :size="18" />
     </button>
   </div>
 </template>

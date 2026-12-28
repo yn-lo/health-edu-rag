@@ -70,7 +70,8 @@ async function handleRegister() {
   invite_code: inviteCode.value.trim(),
  })
  showSuccessToast('注册成功')
- await router.push('/chat')
+ if (router.hasRoute('login')) await router.push('/chat')
+ else window.location.href = '/chat' // ponytail:allow-location — 注册页从医护入口跳转到患者端
  } catch (e) {
  errorMsg.value = errmsg(e, '注册失败，请稍后重试')
  showFailToast(errorMsg.value)
@@ -80,7 +81,8 @@ async function handleRegister() {
 }
 
 function goLogin() {
- router.push({ name: 'login' })
+ if (router.hasRoute('login')) router.push({ name: 'login' })
+ else window.location.href = '/login' // ponytail:allow-location — 医护端使用统一登录页
 }
 </script>
 
