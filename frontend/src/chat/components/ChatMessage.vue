@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Copy, MessageSquareText } from '@lucide/vue'
 import MessageContent from './MessageContent.vue'
 import ReadAloud from './ReadAloud.vue'
 import ReferenceList from './ReferenceList.vue'
 import { useCiteScroll } from '@/chat/composables/useCiteScroll'
 import { FEEDBACK_OPTIONS, feedbackLabel, type MessageFeedback } from '@/shared/constants/feedback'
+import { citedRefs } from '@/shared/utils/citations'
 import type { Message, Reference } from '@/shared/types/chat'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   active: boolean
   topicMatch?: boolean
   message: Message
@@ -23,6 +24,12 @@ const emit = defineEmits<{
   openArticle: [source: Reference]
 }>()
 
+// 演示资料的适用范围也须随朗读和复制保留。
+const answer = computed(() => {
+  const { content, references } = props.message
+  const demo = citedRefs(content, references).some(ref => /虚构|仅供演示|仅用于.{0,8}演示/.test(ref.content))
+  return demo ? '此回答引用了演示资料，仅作示例。实际流程请以医院说明为准。\n\n' + content : content
+})
 const showFeedback = ref(false)
 const root = ref<HTMLElement | null>(null)
 function speechText() {
@@ -58,7 +65,7 @@ const { scrollToCite } = useCiteScroll(root)
       <span v-if="message.result_code === 'PARTIAL'" class="chat-incomplete">回答不完整</span>
       <div class="ds-bubble ds-bubble--ai">
         <MessageContent
-          :content="message.content"
+          :content="answer"
           :references="message.references"
           @cite="scrollToCite"
         />
@@ -74,7 +81,7 @@ const { scrollToCite } = useCiteScroll(root)
       />
 
       <div class="feedback-bar">
-        <button class="feedback-btn" aria-label="复制内容" @click="emit('copy', message.content)">
+        <button class="feedback-btn" aria-label="复制内容" @click="emit('copy', answer)">
           <Copy :size="17" /><span class="care-label">复制</span>
         </button>
         <ReadAloud v-if="active" :text="speechText" />

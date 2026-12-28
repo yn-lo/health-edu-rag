@@ -18,7 +18,7 @@ async function send(page: Page, path = '/api/chat/stream') {
   expect(body).toContain('"reject_reason":"emergency_rule"')
   expect(body).toMatch(/event:\s*done/)
   await expect(page).toHaveURL(/\/chat\/conversation\/[^/?]+/)
-  await expect(page.getByText(/马上前往最近的医院急诊科/).first()).toBeVisible()
+  await expect(page.getByText(/请立即拨打 120 呼叫急救/).first()).toBeVisible()
   return res.request().postDataJSON()
 }
 
@@ -85,7 +85,7 @@ test('刷新后从历史恢复对话', { tag: '@patient-history' }, async ({ aut
   const received = response(page, '/api/chat/conversations/' + id + '/messages')
   await page.reload()
   expect((await received).status()).toBe(200)
-  await expect(page.getByText(/马上前往最近的医院急诊科/).first()).toBeVisible()
+  await expect(page.getByText(/请立即拨打 120 呼叫急救/).first()).toBeVisible()
 })
 
 test('追问沿用同一会话', { tag: '@patient-followup' }, async ({ authedPagePatient: page }) => {

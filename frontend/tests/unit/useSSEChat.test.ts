@@ -116,7 +116,7 @@ describe('useSSEChat', () => {
 
   // ── conversation 事件 ─────────────────────────────────────────
 
-  it('解析 conversation 事件，更新 conversationId', async () => {
+  it('匿名首轮流无效时不绑定未完成的会话', async () => {
     const fetchSpy = vi.fn().mockResolvedValue(
       makeOkResponse(makeSSEStream([
         'event: conversation\ndata: {"conversation_id":"new-conv-id"}\n\n',
@@ -129,7 +129,7 @@ describe('useSSEChat', () => {
     expect(conversationId.value).toBe('')
     await sendQuestion('hi')
 
-    expect(conversationId.value).toBe('new-conv-id')
+    expect(conversationId.value).toBe('')
   })
 
   it('后续请求使用 conversation 事件更新后的 ID', async () => {
@@ -139,7 +139,7 @@ describe('useSSEChat', () => {
       if (callCount === 1) {
         return Promise.resolve(makeOkResponse(makeSSEStream([
           'event: conversation\ndata: {"conversation_id":"server-id"}\n\n',
-          'event: done\ndata: [DONE]\n\n',
+          answer, result, done,
         ])))
       }
       return Promise.resolve(makeOkResponse(makeSSEStream([
@@ -210,6 +210,21 @@ describe('useSSEChat', () => {
     expect(sse.result.value).toBeNull()
     expect(sse.error.value).toBeTruthy()
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('首轮收到会话 ID 后主动停止，不绑定该会话或展示草稿', async () => {
+    const sse = mountChat({ conversationId: '' })
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    globalThis.fetch = vi.fn().mockResolvedValue(makeOkResponse(new ReadableStream({ start(c) { stream = c } })))
+    const sending = sse.sendQuestion('模拟问题')
+    stream.enqueue(new TextEncoder().encode(conversation + frame('stage', { stage: 'composing' }) + answer))
+    await vi.waitFor(() => expect(sse.stage.value).toBe('composing'))
+    sse.abort()
+    stream.close()
+    await sending
+    expect(sse.conversationId.value).toBe('')
+    expect(sse.currentContent.value).toBe('')
+    expect(sse.aborted.value).toBe(true)
   })
 
   it('独立急症提示在断流后仍可见，可手动关闭', async () => {

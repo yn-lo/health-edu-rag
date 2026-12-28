@@ -4,8 +4,8 @@
  * 标题 + 科室选择 + 标签 + 摘要 + TipTap 富文本编辑器 + 底部操作栏
  * API: wikiApi.createArticle() + wikiApi.updateArticle() + wikiApi.submitArticle()
  */
-import { ref, computed, onMounted, useTemplateRef } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { onBeforeRouteLeave, useRouter, useRoute } from 'vue-router'
 import { ChevronDown, Trash2 } from '@lucide/vue'
 import { EditorContent } from '@tiptap/vue-3'
 import { useDsToast, useDsDialog } from '@/shared/composables'
@@ -24,7 +24,7 @@ import type { ArticleStatus, ArticleChunk, ContentRisk } from '@/shared'
 const router = useRouter()
 const route = useRoute()
 const { showSuccessToast, showFailToast } = useDsToast()
-const { showConfirmDialog } = useDsDialog()
+const { showConfirmDialog, dialogState } = useDsDialog()
 const authStore = useAuthStore()
 
 /** 当前用户是否为管理员（科室管理员/系统管理员可跳过审核直接发布） */
@@ -65,6 +65,34 @@ const articleStatus = ref<ArticleStatus | null>(null)
 const articleVersion = ref<number | null>(null)
 /** 加载时的正文快照 — 用于判断已发布文章正文是否被改动 */
 const originalContent = ref('')
+const reviewComment = ref<string | null>(null)
+const snapshot = computed(() => JSON.stringify([
+  title.value, departmentId.value, summary.value, content.value, source.value,
+  applicablePopulation.value, validUntil.value, contentRisk.value,
+]))
+const saved = ref(snapshot.value)
+const dirty = computed(() => saved.value !== snapshot.value)
+
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true
+  if (dialogState.value.visible || saving.value) return false
+  try {
+    await showConfirmDialog({
+      title: '放弃未保存的修改？',
+      message: '离开后将丢失本次修改。可继续编辑并保存后再离开。',
+      confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', danger: true,
+    })
+    return true
+  } catch (error) {
+    if (error === 'cancel') return false
+    throw error
+  }
+})
+
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (dirty.value) event.preventDefault()
+}
+onUnmounted(() => window.removeEventListener('beforeunload', warnBeforeUnload))
 /** 文章切片列表（仅 published 状态加载） */
 const chunks = ref<ArticleChunk[]>([])
 const chunksLoading = ref(false)
@@ -131,6 +159,7 @@ async function ensureArticleSaved(): Promise<number> {
   if (!isEditMode.value) {
     const created = await wikiApi.createArticle(buildCreatePayload())
     // 保留创建返回的状态与版本号：审批必须携带"已审阅内容的真实版本"，缺失会被后端拒绝（P1）。
+    saved.value = snapshot.value
     articleStatus.value = created.status
     articleVersion.value = created.version
     // 切换到编辑路由：提交/审批失败后重试同一篇文章（走更新），不会重复创建出待审核稿（P1）。
@@ -142,6 +171,7 @@ async function ensureArticleSaved(): Promise<number> {
   // 后端行为：已发布文章修改正文后状态回到 pending（审核通过前线上仍用上一版）。
   // 必须用更新返回值刷新本地状态与版本号，否则 publishDirectly 会误判为仍是 published 而跳过审核。
   const updated = await wikiApi.updateArticle(articleId, buildUpdatePayload())
+  saved.value = snapshot.value
   articleStatus.value = updated.status
   articleVersion.value = updated.version
   return articleId
@@ -221,12 +251,14 @@ async function handleDelete() {
  danger: true,
  cancelButtonText: '取消',
  })
- } catch {
- return
+ } catch (e) {
+ if (e === 'cancel') return
+ throw e
  }
  saving.value = true
  try {
  await wikiApi.deleteArticle(Number(route.params.id))
+ saved.value = snapshot.value
  showSuccessToast('已删除')
  router.replace({ name: 'staff-articles' })
  } catch (e) {
@@ -279,6 +311,7 @@ async function handleRevectorize() {
 
 /** 编辑模式下加载文章数据；并预加载科室列表用于下拉选择 */
 onMounted(async () => {
+ window.addEventListener('beforeunload', warnBeforeUnload)
  // 科室列表用于下拉选择（GET /api/base/departments 需 JWT + RequireStaff）
  loadDepartments()
 
@@ -287,6 +320,7 @@ onMounted(async () => {
    if (!isSuperAdmin.value && ownDeptId.value !== null) {
      departmentId.value = ownDeptId.value
    }
+   saved.value = snapshot.value
    return
  }
  try {
@@ -300,10 +334,12 @@ onMounted(async () => {
  // RFC3339 → 日期选择器可用的 YYYY-MM-DD（null 表示未设置）
  validUntil.value = article.valid_until ? article.valid_until.slice(0, 10) : ''
  contentRisk.value = article.content_risk
+ reviewComment.value = article.review_comment
  articleStatus.value = article.status
  articleVersion.value = article.version
  originalContent.value = article.content
  editor.value?.commands.setContent(article.content)
+ saved.value = snapshot.value
  // 已发布文章加载切片状态（诊断 RAG）
  if (article.status === 'published') {
  loadChunks()
@@ -322,7 +358,8 @@ onMounted(async () => {
  <AppHeader :title="pageTitle" @back="router.back" />
 
  <!-- 表单字段 -->
- <section class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
+ <section :inert="saving || (isEditMode && !articleVersion)" class="flex flex-col gap-[var(--spacer-20)] px-[var(--spacer-16)] py-[var(--spacer-16)]">
+ <p v-if="articleStatus === 'draft' && reviewComment" class="staff-summary wrap-anywhere">退回意见 · {{ reviewComment }}</p>
  <!-- 文章标题 -->
  <div class="flex flex-col gap-[var(--spacer-8)]">
  <label class="font-heading text-body-base font-medium text-text">

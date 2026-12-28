@@ -24,7 +24,7 @@ type OutputResult struct {
 	Blocked bool
 	Changed bool
 	// Replaced 区分"替换越权内容为安全话术"与"完全拦截"：
-	// Replaced=true 时内容被替换但仍可展示（如诊断→建议咨询医生），Blocked=true 仅表示内容被修改。
+	// Blocked=true 时问答服务一律拒答，替换后的文本也不作为回答下发。
 	// 完全拦截（block action）时 Replaced=false, Blocked=true。
 	Replaced bool
 }
@@ -200,7 +200,7 @@ func (f *DefaultOutputSafetyFilter) Validate(ctx context.Context, answer string)
 		return OutputResult{Final: answer}
 	}
 	rules := f.compiledPolicy(ctx)
-	if len(rules) == 0 {
+	if len(rules) == 0 || HasPrescriptionReplacement(answer) {
 		return OutputResult{Final: f.rejectionText(), Blocked: true, Changed: true}
 	}
 
@@ -224,19 +224,15 @@ func (f *DefaultOutputSafetyFilter) Validate(ctx context.Context, answer string)
 
 	final := answer
 	for _, rule := range matched {
-		var next string
 		if rule.Category == "prescription" {
 			// 只替换非否定的处方命中，保留"不建议服用…"这类安全提醒原文。
-			next = replaceUnnegated(rule.Re, final, rule.Replacement)
+			final = replaceUnnegated(rule.Re, final, rule.Replacement)
 		} else {
-			next = rule.Re.ReplaceAllString(final, rule.Replacement)
-		}
-		if next != final {
-			final = next
+			final = rule.Re.ReplaceAllString(final, rule.Replacement)
 		}
 	}
-	if final != answer {
-		return OutputResult{Final: final, Blocked: true, Changed: true, Replaced: true}
+	if len(matched) > 0 {
+		return OutputResult{Final: final, Blocked: true, Changed: final != answer, Replaced: final != answer}
 	}
 	// 仅提及用药剂量（无越权内容）：追加安全警告，不拦截。
 	if medicationMentionRe.MatchString(final) {
@@ -259,25 +255,21 @@ func findFirstUnnegated(re *regexp.Regexp, answer string) []int {
 	return nil
 }
 
-// replaceUnnegated 仅替换未被否定词修饰的命中，保留"不建议服用…"等安全提醒原文。
+// HasPrescriptionReplacement 识别夹有处方替换话术的残句，历史回显也必须拦截。
+func HasPrescriptionReplacement(answer string) bool {
+	return strings.Contains(answer, prescriptionReplacement)
+}
+
+// 命中片段可能只覆盖“外贴式镇痛剂”的前两个字。整段分句替换，保留相邻的否定提醒。
+var prescriptionClause = regexp.MustCompile(`[^，,。！？!?；;\n]+`)
+
 func replaceUnnegated(re *regexp.Regexp, s, replacement string) string {
-	locs := re.FindAllStringIndex(s, -1)
-	if len(locs) == 0 {
-		return s
-	}
-	var b strings.Builder
-	last := 0
-	for _, loc := range locs {
-		b.WriteString(s[last:loc[0]])
-		if hasNegationPrefix(s, loc) {
-			b.WriteString(s[loc[0]:loc[1]])
-		} else {
-			b.WriteString(replacement)
+	return prescriptionClause.ReplaceAllStringFunc(s, func(clause string) string {
+		if findFirstUnnegated(re, clause) != nil {
+			return replacement
 		}
-		last = loc[1]
-	}
-	b.WriteString(s[last:])
-	return b.String()
+		return clause
+	})
 }
 
 // hasNegationPrefix 判断处方命中是否处于否定语境：

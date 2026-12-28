@@ -28,15 +28,15 @@ const form = reactive({
 
 // 输入侧：患者消息命中敏感词时触发推送
 const inputSideFields: { key: keyof typeof form; label: string; description: string; placeholder: string; rows: number; required: boolean }[] = [
- { key: 'emergency_message', label: '紧急响应话术', description: '患者描述的症状命中紧急关键词（胸痛、呼吸困难、大出血等）时，立即推送就医提醒。', placeholder: '您描述的症状需要紧急就医，请立即前往最近的医院急诊科或拨打 120。', rows: 3, required: true },
+ { key: 'emergency_message', label: '紧急响应话术', description: '一般急症立即推送就医提醒。疑似无反应或呼吸停止时优先发送固定的现场急救指引。', placeholder: '您描述的症状需要紧急就医，请立即前往最近的医院急诊科或拨打 120。', rows: 3, required: true },
  { key: 'crisis_response', label: '危机干预话术', description: '患者消息命中自杀/自残相关关键词时，推送心理危机干预文本（建议包含心理援助热线）。', placeholder: '如果您正在经历心理困扰或有自伤想法，请立即拨打心理援助热线 400-161-9995，或前往最近的医院急诊科。', rows: 3, required: false },
  { key: 'rejection_message', label: '输入拒答话术', description: '注入攻击命中或 LLM 审查判定输入不当时，以此话术拒答，不调用 AI 生成回答。', placeholder: '抱歉，我无法回答这个问题，建议您咨询您的主治医生。', rows: 3, required: true },
 ]
 
 // 输出侧：AI 回答检测 / 知识库检索 / 系统异常时触发推送
 const outputSideFields: { key: keyof typeof form; label: string; description: string; placeholder: string; rows: number; required: boolean }[] = [
- { key: 'no_knowledge_message', label: '无知识话术', description: '知识库检索无相关结果或检索服务故障时，以此话术告知患者。', placeholder: '抱歉，知识库中暂无与您问题相关的内容，建议您咨询主治医生或换个问法试试。', rows: 3, required: true },
- { key: 'system_error_message', label: '系统异常话术', description: 'LLM 服务故障（空输出 / 流中断）时，以此话术告知患者。', placeholder: '抱歉，系统暂时繁忙未能生成回答，请稍后重试。', rows: 3, required: true },
+ { key: 'no_knowledge_message', label: '无知识话术', description: '知识库检索成功但无相关结果时，以此话术告知患者。', placeholder: '抱歉，知识库中暂无与您问题相关的内容，建议您咨询主治医生或换个问法试试。', rows: 3, required: true },
+ { key: 'system_error_message', label: '系统异常话术', description: '知识库检索服务故障或模型返回空回答时，以此话术告知患者。', placeholder: '抱歉，系统暂时繁忙未能生成回答，请稍后重试。', rows: 3, required: true },
  { key: 'safety_warning_message', label: '安全警告话术', description: 'AI 回答涉及用药或治疗建议时，在回答末尾追加安全警告（含用药免责声明）。', placeholder: '请注意：以上信息仅供参考，不能替代专业医疗诊断和治疗。用药请严格遵照医嘱，如有疑问请咨询您的主治医生或药师。', rows: 2, required: false },
 ]
 

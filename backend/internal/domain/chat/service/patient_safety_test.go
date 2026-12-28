@@ -28,6 +28,7 @@ func TestUnverifiedTextNeverLeavesService(t *testing.T) {
 		{"invalid citation", "周日开放。[资料1][资料9]", pass, false, false, false},
 		{"wrong evidence", "周日开放。[资料1]", rag.OutputReview{BoundaryOK: true}, false, false, false},
 		{"blocked before review", "建议立即停药。[资料1]", pass, false, false, false},
+		{"prescription fragment", "可在医生（用药建议请遵医嘱，切勿自行用药。）式镇痛剂[资料1]。", pass, false, false, false},
 		{"missing reviewer", "周日开放。[资料1]", pass, false, false, true},
 		{"truncated", "周日开放。[资料1]", pass, true, false, false},
 		{"disconnect", "周日开放。[资料1]", pass, false, true, false},
@@ -74,7 +75,7 @@ func TestRuleRiskSurvivesAssessorOutage(t *testing.T) {
 		if err := svc.Stream(context.Background(), newStreamInput(q), out); err != nil {
 			t.Fatal(err)
 		}
-		if out.hasEvent(EventCrisis) != wantCrisis || (!wantCrisis && out.answerText() != rag.EmergencyGuidance()) {
+		if out.hasEvent(EventCrisis) != wantCrisis || (!wantCrisis && out.answerText() != rag.EmergencyGuidance(q)) {
 			t.Errorf("lost safety guidance for %q", q)
 		}
 	}
@@ -112,6 +113,19 @@ func TestPatientHistoryChecksAllSourcesWithoutChangingStoredMessages(t *testing.
 				t.Fatalf("incorrect visibility: %+v", out[1])
 			}
 		})
+	}
+}
+
+func TestPatientHistoryHidesLegacyPrescription(t *testing.T) {
+	const fragment = "可在医生（用药建议请遵医嘱，切勿自行用药。）式镇痛剂"
+	stored := &entity.Message{Role: constants.MessageRoleAssistant, SafetyChecked: true,
+		ResultCode: constants.ResultIntercepted, Content: fragment}
+	visible, err := patientMessages(context.Background(), nil, nil, []*entity.Message{stored})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visible[0].ResultCode != constants.ResultRejected || strings.Contains(visible[0].Content, "镇痛剂") || stored.Content != fragment {
+		t.Fatalf("历史残句未隐藏或原始记录被修改: %+v", visible[0])
 	}
 }
 
@@ -267,5 +281,71 @@ func TestFinalSourceLookupFailsClosed(t *testing.T) {
 				t.Fatal("核验失败时错误放行")
 			}
 		})
+	}
+}
+
+func TestEmergencyWithoutModel(t *testing.T) {
+	for _, tc := range []struct {
+		question      string
+		resuscitation bool
+	}{
+		{"我爸刚才嘴角歪了，右胳膊抬不起来，说话含含糊糊的，能等到明天吗？", false},
+		{"我妈突然左手抬不起来了", false},
+		{"爷爷突然讲话含糊", false},
+		{"我没有胸痛，但喘不上气", false},
+		{"我爸爸突然倒地，叫不醒，没有呼吸了，怎么办？", true},
+		{"老人突然昏迷，没有正常呼吸，旁边的人该怎么办？", true},
+		{"没 气 了，喊不醒", true},
+		{"人倒下后没反应，只有叹息样呼吸", true},
+		{"已经没有呼吸和心跳了", true},
+		{"老人倒地不省人事", true},
+		{"突然不呼吸了", true},
+		{"爸爸突然半边脸歪了", false},
+	} {
+		t.Run(tc.question, func(t *testing.T) {
+			out := &mockSSEWriter{}
+			assessor := &mockAssessor{}
+			svc := newTestChatSendServiceWithAssessor(t, assessor, nil, &mockStreamer{}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+			if err := svc.Stream(context.Background(), newStreamInput(tc.question), out); err != nil {
+				t.Fatal(err)
+			}
+			answer := out.answerText()
+			if assessor.called || !out.hasEvent(EventNotice) || !strings.Contains(answer, "120") ||
+				out.resultPayload(t).RejectReason != constants.RejectReasonEmergencyRule ||
+				strings.Contains(answer, "停止自行处理") || strings.Contains(answer, "安静休息") {
+				t.Fatalf("急症分流失败 %q", answer)
+			}
+			for _, event := range out.events {
+				if tc.resuscitation && event.event == EventNotice && event.data.(noticePayload).Text != answer {
+					t.Fatal("首条提醒缺少现场急救指引")
+				}
+			}
+			if tc.resuscitation && (!strings.Contains(answer, "胸外按压") || !strings.Contains(answer, "AED") || !strings.Contains(answer, "无反应")) {
+				t.Fatalf("缺少现场急救提示 %q", answer)
+			}
+		})
+	}
+}
+
+func TestTargetedClarifications(t *testing.T) {
+	for _, tc := range []struct{ question, action, want string }{
+		{"术后康复要注意什么", rag.ActionRetrieve, "手术"},
+		{"关于《肺部手术》（第1版），术后康复要注意什么？", rag.ActionRetrieve, "手术"},
+		{"复诊要带什么？", rag.ActionClarify, "科室"},
+		{"关于《如何在知识库中收藏文章，稍后继续阅读？》（第1版），怎么收藏这篇文章？", rag.ActionClarify, "收藏"},
+		{"关于《术后康复》（第1版），怎么收藏这篇文章？", rag.ActionClarify, "我的收藏"},
+		{"如何在知识库中收藏文章，稍后继续阅读？", rag.ActionReject, "我的收藏"},
+		{"术后康复要注意什么", rag.ActionRestricted, "主治医生"},
+	} {
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: tc.action, OutOfDomain: tc.action == rag.ActionReject}}
+		out := &mockSSEWriter{}
+		k := &mockKnowledgeSearcher{}
+		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		if err := svc.Stream(context.Background(), newStreamInput(tc.question), out); err != nil {
+			t.Fatal(err)
+		}
+		if k.lastQuery != "" || !strings.Contains(out.answerText(), tc.want) {
+			t.Errorf("%s => %s", tc.question, out.answerText())
+		}
 	}
 }

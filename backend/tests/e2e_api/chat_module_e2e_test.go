@@ -174,6 +174,14 @@ func TestE2EChatSSE(t *testing.T) {
 		}
 	})
 
+	// 本地审查模型固定判为信息充足，首轮未说明术式时仍应先澄清。
+	t.Run("EP23_PostOpClarification", func(t *testing.T) {
+		result := checkedResult(t, doSSE(t, patientToken, "术后康复要注意什么？", ""))
+		if result.Code != "CLARIFY" || !strings.Contains(result.Text, "什么手术") || !strings.Contains(result.Text, "第几天") {
+			t.Fatalf("笼统术后问题未澄清术式和阶段: %+v", result)
+		}
+	})
+
 	t.Run("EP23_EmergencyTrigger", func(t *testing.T) {
 		events := doSSE(t, patientToken, "我胸痛得厉害，是心梗吗", "")
 		result := checkedResult(t, events)

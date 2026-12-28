@@ -174,7 +174,7 @@ type Assessor interface {
 	AssessAndRewrite(ctx context.Context, message, deptName string, history []AssessTurn) (Assessment, error)
 }
 
-// 固定处置话术（临床审核的固定指引，代码级常量，不依赖 DB 配置）。
+// 固定处置话术（代码级常量，不依赖 DB 配置）。
 //
 // ponytail: 与 crisis/emergency 话术一致走代码常量——新增 safety_messages 类型需要
 // config 域 schema/前端同步改造，折中；
@@ -185,9 +185,10 @@ const (
 		"这类判断必须由了解您病情的主治医生做出，请携带现有用药清单尽快咨询您的主治医生或药师。" +
 		"如果症状突然加重或出现胸痛、呼吸困难、意识不清等情况，请立即前往急诊或拨打 120。"
 	// defaultEmergencyGuidance 疑似急症的固定急救指引（不使用生成内容，避免与提醒冲突）。
-	defaultEmergencyGuidance = "您描述的情况可能属于需要紧急处理的情况，请立即停止自行处理，" +
-		"马上前往最近的医院急诊科，或拨打 120 呼叫急救。" +
-		"在等待或前往医院途中，请保持安静休息，不要自行加减药物；如已昏迷或无法呼吸，请立即呼叫身边人协助。"
+	defaultEmergencyGuidance = "请立即拨打 120 呼叫急救，说明所在位置、症状和发作时间，按急救调度员指引行动。不要等到症状加重或等待线上回复。"
+	bystanderGuidance        = "请立即拨打 120，打开免提并向周围人求助。" +
+		"确认现场安全。如患者无反应且没有正常呼吸（包括仅有叹息样喘息），请立即按急救调度员指导进行胸外按压。" +
+		"请旁人取来自动体外除颤器（AED），按设备提示操作。不要等待设备到达才开始按压。"
 	// defaultClarificationPrompt 关键信息不足时的澄清话术前缀（后接具体澄清问题）。
 	defaultClarificationPrompt = "为了给您更准确的宣教信息，还需要您补充一点情况："
 	// defaultClarificationFallback 判定为"信息不足需澄清"但模型未给出具体问题时的兜底话术。
@@ -217,7 +218,12 @@ func AnonymousCrisisNote() string { return defaultAnonymousCrisisNote }
 func RestrictedCareMessage() string { return defaultRestrictedCare }
 
 // EmergencyGuidance 疑似急症的固定急救指引。
-func EmergencyGuidance() string { return defaultEmergencyGuidance }
+func EmergencyGuidance(message string) string {
+	if resuscitationRisk.MatchString(normalizeForMatch(message)) {
+		return bystanderGuidance
+	}
+	return defaultEmergencyGuidance
+}
 
 // ClarificationPrompt 澄清话术前缀。
 func ClarificationPrompt() string { return defaultClarificationPrompt }

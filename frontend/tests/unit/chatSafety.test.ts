@@ -75,7 +75,14 @@ test.each([
       return
     }
     const isCrisis = expected === 'CRISIS'
-    await vi.waitFor(() => expect(isCrisis ? ui.showDialog : ui.showFailToast).toHaveBeenCalledTimes(1))
+    if (isCrisis) {
+      await vi.waitFor(() => expect(ui.showDialog).toHaveBeenCalledTimes(1))
+    } else {
+      await vi.waitFor(() => expect(root.textContent).toContain('发送后将开始新对话'))
+      expect(root.querySelector('textarea')!.value).toBe('模拟问题')
+      expect(store.messages).toEqual([])
+      expect(ui.showFailToast).not.toHaveBeenCalled()
+    }
     expect(root.textContent?.includes('模拟危机指引')).toBe(isCrisis)
     expect(store.messages.filter(m => m.role === 'assistant')).toHaveLength(isCrisis ? 1 : 0)
     expect(loadAnonMessages('testconversation')).toEqual([])

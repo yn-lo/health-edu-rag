@@ -304,9 +304,16 @@ watch(crisis, (event) => {
 }, { flush: 'sync' })
 
 watch(isStreaming, (streaming, prev) => {
-  if (!prev || streaming || aborted.value || crisis.value) return
-  if (error.value) {
-    showFailToast(error.value)
+  if (!prev || streaming || crisis.value) return
+  if (error.value || aborted.value) {
+    const pending = chatStore.messages[chatStore.messages.length - 1]
+    if (isAnon.value && !conversationId.value && pending?.id === pendingUserLocalId) {
+      if (!draft.value) draft.value = pending.content
+      chatStore.messages.pop()
+      pendingUserLocalId = ''
+    } else if (error.value) {
+      showFailToast(error.value)
+    }
     return
   }
   const res = result.value
@@ -405,6 +412,9 @@ onUnmounted(() => {
           @open-article="goToArticle"
         />
 
+        <p v-if="isAnon && !conversationId && !isStreaming && !crisis && (error || aborted)" class="care-muted" role="status">
+          {{ aborted ? '已停止生成' : error }}。请核对下方问题，发送后将开始新对话。
+        </p>
         <ChatStreamingMessage v-if="isStreaming && !crisis" :label="thinkingLabel" />
 
       </div>

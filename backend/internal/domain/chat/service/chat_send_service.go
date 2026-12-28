@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -313,6 +314,9 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
+	if len(history) == 0 && generalPostOp.MatchString(questionText(in.Message)) {
+		assessment.ContextSufficient = false
+	}
 	return history, assessment, nil
 }
 
@@ -341,6 +345,37 @@ func (s *ChatSendService) acquireStreamLock(
 	}, nil
 }
 
+// 科室和检索命中的资料不能替患者指定术式或恢复阶段。
+var generalPostOp = regexp.MustCompile(
+	`^(请问|想问一下|我想问)?[，, ]*(手术后|术后)(康复|恢复|护理|饮食|复查)?(需要|应该|要|该)?` +
+		`(注意什么|注意哪些事项|注意事项|怎么做|怎么办|怎么吃|多久复查|有什么禁忌)[呢吗？?。]*$`)
+
+var bookmarkHelp = regexp.MustCompile(`(文章|知识库).*收藏|收藏.*(文章|知识库)`)
+
+// 从文章发起提问时，标题描述的是资料，不能视作患者本人的情况。
+func questionText(message string) string {
+	if strings.HasPrefix(message, "关于《") {
+		if _, question, found := strings.Cut(message, "版），"); found {
+			return strings.TrimSpace(question)
+		}
+	}
+	return strings.TrimSpace(message)
+}
+
+func clarificationFor(message string) string {
+	message = questionText(message)
+	switch {
+	case strings.Contains(message, "术后"):
+		return rag.ClarificationPrompt() + "做的是什么手术？现在是术后第几天，是否已出院？"
+	case strings.Contains(message, "复诊"):
+		return rag.ClarificationPrompt() + "您准备去哪个科室复诊？有预约检查项目吗？"
+	case strings.Contains(message, "收藏"):
+		return "打开文章后点「收藏」，再到「知识库」的「我的收藏」查看。访客收藏会在关闭标签页后清空。您是找不到收藏按钮，还是找不到已收藏的文章？"
+	default:
+		return rag.ClarificationFallback()
+	}
+}
+
 // dispatchByAssessment 按统一审查的动作分流到固定话术 / 危机流程。
 // 返回 handled=true 表示本轮已处理完毕（调用方直接返回 err）；false 表示应继续走检索 + 生成链路。
 // 所有分支都先登记本轮，使重复提交可回放权威结果。
@@ -354,7 +389,7 @@ func (s *ChatSendService) dispatchByAssessment(
 		return false, nil
 	}
 	if action == rag.ActionEmergency {
-		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage()}
+		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
 		if err := out.Write(EventNotice, notice); err != nil {
 			return true, err
 		}
@@ -370,10 +405,14 @@ func (s *ChatSendService) dispatchByAssessment(
 		}, out, st, assessment.EmergencyRisk != rag.RiskNotDetected)
 	case rag.ActionEmergency:
 		// 疑似急症：固定急救指引，不再继续生成可能与提醒冲突的日常护理答案（REQ-CHAT-010）。
-		return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(),
+		return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(in.Message),
 			constants.ResultRejected, constants.RejectReasonEmergency, st)
 	case rag.ActionReject:
 		if assessment.OutOfDomain && !assessment.MedicalAbuse && !assessment.PromptInjection {
+			if bookmarkHelp.MatchString(questionText(in.Message)) {
+				return true, s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
+					constants.ResultClarify, constants.RejectReasonClarify, st)
+			}
 			return true, s.handleFixedReply(ctx, in, sess, out, rag.OutOfDomainMessage(),
 				constants.ResultRejected, constants.RejectReasonOutOfDomain, st)
 		}
@@ -388,7 +427,7 @@ func (s *ChatSendService) dispatchByAssessment(
 			return true, s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
 				constants.ResultRejected, constants.RejectReasonClarify, st)
 		}
-		return true, s.handleFixedReply(ctx, in, sess, out, rag.ClarificationFallback(),
+		return true, s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
 			constants.ResultClarify, constants.RejectReasonClarify, st)
 	}
 	return false, nil
@@ -506,7 +545,7 @@ func (s *ChatSendService) reportSessionError(ctx context.Context, in StreamInput
 	}
 	if emergency {
 		return errors.Join(err, out.Write(EventNotice, noticePayload{Kind: NoticeEmergency,
-			Text: rag.EmergencyGuidance()}))
+			Text: rag.EmergencyGuidance(in.Message)}))
 	}
 	return err
 }
@@ -517,7 +556,7 @@ func (s *ChatSendService) dispatchByRules(
 	// 本地危机和急症指引不依赖模型可用性。
 	emergency := len(s.safetyIn.EmergencyCheck(ctx, in.Message)) > 0
 	if emergency {
-		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage()}
+		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
 		if err := out.Write(EventNotice, notice); err != nil {
 			return true, err
 		}
@@ -531,7 +570,7 @@ func (s *ChatSendService) dispatchByRules(
 			return true, s.handleCrisis(ctx, in, sess, crisis, out, st, emergency)
 		}
 		if emergency {
-			return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(),
+			return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(in.Message),
 				constants.ResultRejected, constants.RejectReasonEmergencyRule, st)
 		}
 		return true, s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),

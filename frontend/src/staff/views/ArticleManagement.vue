@@ -54,8 +54,22 @@ function canManage(article: ArticleStaff): boolean {
   return user.role === DEPT_ADMIN_ROLE && article.department_id === user.dept_id
 }
 
-function openArticle(article: ArticleStaff) {
-  preview.value = article
+const opening = ref(false)
+async function openArticle(article: ArticleStaff) {
+  if (opening.value) return
+  // 列表不含编辑稿正文。无编辑权限时只展示已有的发布快照。
+  if (!canManage(article)) {
+    preview.value = { ...article, review_comment: null }
+    return
+  }
+  opening.value = true
+  try {
+    preview.value = await wikiApi.getMyArticle(article.id)
+  } catch (e) {
+    showFailToast(errmsg(e, '无法读取文章正文，请重试'))
+  } finally {
+    opening.value = false
+  }
 }
 
 /** 科室筛选仅超管可见；非超管由服务端按本科室隔离 */
@@ -374,6 +388,7 @@ onMounted(async () => {
       <h1>知识库</h1>
       <button class="ds-btn ds-btn--primary" @click="goCreate"><Plus :size="18" />新建文章</button>
     </header>
+    <p v-if="opening" class="staff-state" role="status">正在读取正文…</p>
     <DsPopup v-if="preview" :show="true" height="88dvh" @update:show="preview = undefined">
       <div class="h-full overflow-y-auto px-4 pb-8">
         <div class="staff-line">
@@ -519,6 +534,7 @@ onMounted(async () => {
                 <span class="ds-tag" :class="'ds-tag--' + statusTagType[article.status]">{{ statusConfig[article.status].label }}</span>
                 <span>{{ article.department_name }}</span>
                 <span>{{ metaText(article) }}</span>
+                <span v-if="article.status === 'draft' && article.review_comment && canManage(article)" class="staff-warning">已退回 · {{ article.review_comment }}</span>
                 <span v-if="article.status === 'published' && article.view_count > 0">{{ fmtCompact(article.view_count) }} 阅读</span>
               </span>
             </button>

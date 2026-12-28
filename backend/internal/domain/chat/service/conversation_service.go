@@ -331,7 +331,7 @@ func patientMessages(ctx context.Context, checker rag.SourceChecker, dept *int64
 		if m.Role == constants.MessageRoleUser {
 			continue
 		}
-		if m.SafetyChecked {
+		if m.SafetyChecked && !rag.HasPrescriptionReplacement(m.Content) {
 			switch m.ResultCode {
 			case constants.ResultAnswered:
 				if validSources(m.ReferencedChunks, current) {

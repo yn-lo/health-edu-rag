@@ -23,8 +23,14 @@ const published = computed(() => sanitizeHtml(md.render(props.article.published_
       </dl>
     </div>
     <p v-if="article.summary" class="staff-meta">摘要 {{ article.summary }}</p>
-    <div class="staff-article" v-html="body" />
-    <details v-if="article.published_content && article.published_content !== article.content">
+    <p v-if="article.status === 'draft' && article.review_comment" class="staff-summary wrap-anywhere">退回意见 · {{ article.review_comment }}</p>
+    <div v-if="article.content" class="staff-article" v-html="body" />
+    <template v-else-if="article.published_content">
+      <p class="staff-meta">已发布正文</p>
+      <div class="staff-article" v-html="published" />
+    </template>
+    <p v-else class="staff-meta">当前仅可查看文章摘要</p>
+    <details v-if="article.content && article.published_content && article.published_content !== article.content">
       <summary>对照已发布正文</summary>
       <div class="staff-article" v-html="published" />
     </details>

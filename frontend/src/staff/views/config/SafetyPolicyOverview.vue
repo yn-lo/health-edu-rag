@@ -58,12 +58,15 @@ const sourceIcon: Record<string, typeof Database> = {
 
 /** 安全话术字段（key/label）— heroStats 与话术列表共用，避免写死数量 */
 type MessageFieldKey = Exclude<keyof SafetyMessages, 'updated_at'>
-const messageFieldDefs: { key: MessageFieldKey; label: string }[] = [
- { key: 'rejection_message', label: '拒答话术' },
- { key: 'emergency_message', label: '紧急响应话术' },
- { key: 'crisis_response', label: '危机干预话术' },
- { key: 'safety_warning_message', label: '安全警告话术' },
-]
+const messageLabels: Record<MessageFieldKey, string> = {
+ rejection_message: '拒答话术',
+ emergency_message: '紧急响应话术',
+ crisis_response: '危机干预话术',
+ safety_warning_message: '安全警告话术',
+ no_knowledge_message: '无知识话术',
+ system_error_message: '系统异常话术',
+}
+const messageKeys = Object.keys(messageLabels) as MessageFieldKey[]
 
 const heroStats = computed(() => {
  if (!policy.value) return []
@@ -74,7 +77,7 @@ const heroStats = computed(() => {
  return [
  { value: wordCount, label: '敏感词' },
  { value: p.output_rules.length, label: '输出规则' },
- { value: messageFieldDefs.length, label: '话术项' },
+ { value: messageKeys.length, label: '话术项' },
  ]
 })
 
@@ -108,7 +111,7 @@ const groupedRules = computed<{ category: SafetyRuleCategory; label: string; rul
 const messageFields = computed(() => {
  if (!policy.value) return []
  const m = policy.value.messages
- return messageFieldDefs.map(f => ({ key: f.key, label: f.label, value: m[f.key] }))
+ return messageKeys.map(key => ({ key, label: messageLabels[key], value: m[key] }))
 })
 
 async function load() {

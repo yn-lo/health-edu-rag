@@ -18,7 +18,8 @@ const router = useRouter()
     <template v-else>
       <div class="staff-content"><slot /></div>
       <footer class="staff-save">
-        <span v-if="updatedAt" class="text-body-xs text-text-tertiary">上次更新<br>{{ updatedAt.slice(0, 19).replace('T', ' ') }}</span>
+        <span v-if="updatedAt && !updatedAt.startsWith('0001-01-01')" class="text-body-xs text-text-tertiary">上次更新<br>{{ updatedAt.slice(0, 19).replace('T', ' ') }}</span>
+        <span v-else class="text-body-xs text-text-tertiary">尚未更新</span>
         <button class="ds-btn ds-btn--primary" :disabled="saving || disabled" @click="$emit('save')">
           {{ saving ? '保存中…' : '保存' }}
         </button>

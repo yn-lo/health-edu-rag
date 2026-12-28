@@ -717,7 +717,7 @@ func TestFilterMessages_NotEmpty(t *testing.T) {
 	methods := map[string]func() string{
 		"CrisisResponse":       filter.CrisisResponse,
 		"RejectionMessage":     filter.RejectionMessage,
-		"EmergencyMessage":     filter.EmergencyMessage,
+		"EmergencyMessage":     func() string { return filter.EmergencyMessage("胸痛") },
 		"SafetyWarningMessage": filter.SafetyWarningMessage,
 	}
 
@@ -817,5 +817,36 @@ func TestValidate_NilProvider_FallbackHardcoded(t *testing.T) {
 	result := filter.Validate(ctx, "每天服用 100mg")
 	if !strings.Contains(result.Final, "医嘱") {
 		t.Errorf("nil provider 应使用硬编码安全警告（含用药免责），实际: %q", result.Final)
+	}
+}
+
+func TestEmergencyExplicitDenial(t *testing.T) {
+	filter := NewDefaultInputSafetyFilter(nil)
+	for message, want := range map[string]bool{
+		"我没有胸痛，也没有呼吸困难，只是想问怎么查看预约记录？": false,
+		"没有胸痛但喘不上气":      true,
+		"我没有胸痛，后来突然胸痛了":  true,
+		"胸痛，按时吃药也没有缓解":   true,
+		"没有胸痛，但右边胳膊抬不起来": true,
+		"没有呼吸了":          true,
+		"如何避免胸痛发作":       true,
+		"我没有胸痛吗？":        true,
+	} {
+		if hits := filter.EmergencyCheck(context.Background(), message); (len(hits) > 0) != want {
+			t.Errorf("%s: %v", message, hits)
+		}
+	}
+}
+
+func TestPrescriptionDoesNotLeaveFragments(t *testing.T) {
+	filter := NewDefaultOutputSafetyFilter(nil)
+	for _, msg := range []string{
+		"若疼痛影响休息，可在医生建议下使用口服或外贴式镇痛剂[资料2]。",
+		"若疼痛影响休息，可在医生（用药建议请遵医嘱，切勿自行用药。）式镇痛剂[资料2]。",
+	} {
+		got := filter.Validate(context.Background(), msg)
+		if !got.Blocked || strings.Contains(got.Final, "可在医生") || strings.Contains(got.Final, "式镇痛剂") {
+			t.Errorf("处方残句未拦截: %+v", got)
+		}
 	}
 }

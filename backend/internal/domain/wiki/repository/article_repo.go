@@ -117,8 +117,12 @@ func (r *ArticleRepo) Create(ctx context.Context, a *entity.Article) error {
 // GetByID 按 ID 查询文章（含所有状态，供 staff 端使用）。
 // 未找到返回 (nil, ErrNotFound)。
 func (r *ArticleRepo) GetByID(ctx context.Context, id int64) (*entity.Article, error) {
-	sql := `SELECT ` + articleColumns + ` FROM articles WHERE id = $1 AND is_deleted = false`
-	a, err := scanArticle(postgres.Q(ctx, r.pool).QueryRow(ctx, sql, id))
+	const sql = `SELECT ` + articleScanCols + `, COALESCE(d.name, ''), COALESCE(u.username, '')
+		FROM articles i
+		LEFT JOIN departments d ON d.id = i.department_id
+		LEFT JOIN users u ON u.id = i.author_id
+		WHERE i.id = $1 AND NOT i.is_deleted`
+	a, err := scanArticleWithNames(postgres.Q(ctx, r.pool).QueryRow(ctx, sql, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -720,25 +724,6 @@ func (r *ArticleRepo) RetryReviewNotice(ctx context.Context, id int64) error {
 		return fmt.Errorf("schedule overdue notice retry: %w", err)
 	}
 	return nil
-}
-
-// scanArticle 扫描文章核心列（不含 department_name/author_name）。
-func scanArticle(s postgres.Scanner) (*entity.Article, error) {
-	a := &entity.Article{}
-	err := s.Scan(
-		&a.ID, &a.Title, &a.Content, &a.Summary, &a.CoverImageURL, &a.Status, &a.Version,
-		&a.ContentHash, &a.AuthorID, &a.DepartmentID, &a.ReviewerID, &a.ReviewComment, &a.ViewCount, &a.FeaturedRank,
-		&a.IsDeleted, &a.AllowReference, &a.ReviewOverdue, &a.ReviewOverdueAt, &a.PublishedAt,
-		&a.Source, &a.ApplicablePopulation, &a.ValidUntil, &a.ContentRisk,
-		&a.PublishedContent, &a.PublishedContentHash, &a.PublishedVersion,
-		&a.PublishedTitle, &a.PublishedSummary, &a.PublishedContentRisk,
-		&a.PublishedCoverImageURL, &a.PublishedValidUntil,
-		&a.CreatedAt, &a.UpdatedAt,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("scan article: %w", err)
-	}
-	return a, nil
 }
 
 func scanArticleWithNames(s postgres.Scanner) (*entity.Article, error) {

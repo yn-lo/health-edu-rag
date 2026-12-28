@@ -83,7 +83,7 @@ func TestStream_RejectReason_FixedReplyPaths(t *testing.T) {
 			input:      "我很难受怎么办",
 			wantCode:   constants.ResultRejected,
 			wantReason: constants.RejectReasonEmergency,
-			wantAnswer: rag.EmergencyGuidance(),
+			wantAnswer: rag.EmergencyGuidance("胸痛"),
 		},
 		{
 			name: "注入/医疗滥用",
@@ -316,7 +316,7 @@ func TestStream_RuleEmergencyEscalatesRetrieve(t *testing.T) {
 	if out.hasEvent(EventToken) || out.hasEvent("references") {
 		t.Error("急症升级不应生成普通宣教答案")
 	}
-	if got := out.answerText(); got != rag.EmergencyGuidance() {
+	if got := out.answerText(); got != rag.EmergencyGuidance("胸痛") {
 		t.Errorf("answerText = %q, want 急症固定指引", got)
 	}
 	rp := out.resultPayload(t)
@@ -356,7 +356,7 @@ func TestStream_RuleEmergency_AssessmentEmergency_NotHandledTwice(t *testing.T) 
 	if n := out.countEvents(EventDone); n != 1 {
 		t.Errorf("done 事件数 = %d, want 1", n)
 	}
-	if got := out.answerText(); got != rag.EmergencyGuidance() {
+	if got := out.answerText(); got != rag.EmergencyGuidance("胸痛") {
 		t.Errorf("answerText = %q, want 急症固定指引", got)
 	}
 	if knowledge.lastQuery != "" {

@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test'
 const stream = '**/api/public/chat/stream'
 const frame = (name: string, data: unknown) => 'event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'
 const text = '模拟窗口周一开放[资料1]。'
-const references = [{ article_id: '22', article_version: 2, article_title: '模拟来源', content: '周一开放' }]
+const references = [{ article_id: '22', article_version: 2, article_title: '模拟来源', content: '仅供演示，周一开放' }]
 const draft = frame('conversation', { conversation_id: 'testconversation' }) +
   frame('references', references) +
   frame('answer_replaced', { mode: 'replace', text })
@@ -24,7 +24,7 @@ test('模型不可用时仍只返回固定急症指引', { tag: '@emergency' }, 
   expect(body).not.toMatch(/^event:\s*(token|error)/m)
   expect(body).toMatch(/event:\s*notice[\s\S]*event:\s*answer_replaced[\s\S]*event:\s*result[\s\S]*event:\s*done/)
   expect(body).toContain('"reject_reason":"emergency_rule"')
-  await expect(page.getByText(/马上前往最近的医院急诊科/).first()).toBeVisible()
+  await expect(page.getByText(/请立即拨打 120 呼叫急救/).first()).toBeVisible()
 })
 
 test('终态缺失时不显示正文且不缓存草稿', { tag: '@interrupted' }, async ({ page }) => {
@@ -98,6 +98,7 @@ for (const version of [2, 3]) {
     expect((await request).postDataJSON()).toMatchObject({
       selected_dept_id: 2, message: '关于《模拟来源》（第' + version + '版），周几开放',
     })
+    await expect(page.getByText(/此回答引用了演示资料/)).toBeVisible()
     await expect(page.locator('.care-verification')).toContainText(version === 2 ? '已引用本文，版本一致' : '未引用所选版本')
     expect(decodeURI(page.url())).not.toContain('周几开放')
     await input.fill('下一个问题')
@@ -111,3 +112,49 @@ for (const version of [2, 3]) {
     await expect(input).toHaveValue('')
   })
 }
+
+test('口语化急症在模型不可用时仍能得到现场急救指引', async ({ page }) => {
+  for (const [question, guidance] of [
+    ['我爸爸突然倒地，叫不醒，没有呼吸了，怎么办？', '胸外按压'],
+    ['我爸爸刚才嘴角歪了，右胳膊抬不起来，能等明天吗？', '120'],
+  ] as const) {
+    const response = page.waitForResponse(stream)
+    await ask(page, question)
+    expect(await (await response).text()).toContain('"reject_reason":"emergency_rule"')
+    await expect(page.getByRole('main')).toContainText(guidance)
+    await expect(page.getByRole('main')).not.toContainText('停止自行处理')
+  }
+})
+
+test('匿名首轮断流后保留草稿，再次发送不携带失败的会话', async ({ page }) => {
+  await page.route(stream, route => route.fulfill({ contentType: 'text/event-stream', body: draft }), { times: 1 })
+  await ask(page, '首次提问')
+  const input = page.getByLabel('输入健康问题', { exact: true })
+  await expect(input).toHaveValue('首次提问')
+  await expect(page).not.toHaveURL(/testconversation/)
+  await input.fill('我突然胸痛，呼吸困难')
+  const response = page.waitForResponse(stream)
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  const request = (await response).request().postDataJSON()
+  expect(request.conversation_id).toBe('')
+  expect(request.selected_dept_id).toBeGreaterThan(0)
+  await expect(page.getByRole('main')).toContainText('120')
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('首次提问')
+})
+
+test('匿名首轮主动停止后保留正在输入的新问题，允许直接发送', async ({ page }) => {
+  const input = page.getByLabel('输入健康问题', { exact: true })
+  const next = '我爸爸突然倒地，叫不醒，没有呼吸了，怎么办？'
+  await page.route(stream, async route => {
+    await input.fill(next)
+    await page.getByRole('button', { name: '停止生成' }).click()
+    await route.abort()
+  }, { times: 1 })
+  await ask(page, '原问题')
+  await expect(page.getByRole('status')).toContainText('已停止生成')
+  await expect(input).toHaveValue(next)
+  const response = page.waitForResponse(stream)
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  expect((await response).request().postDataJSON()).toMatchObject({ conversation_id: '', message: next })
+  await expect(page.getByText(/胸外按压/)).toBeVisible()
+})

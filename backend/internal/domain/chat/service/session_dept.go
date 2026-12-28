@@ -307,7 +307,7 @@ func (s *ChatSendService) handleCrisis(
 func (s *ChatSendService) crisisGuidance(in StreamInput, emergency bool) string {
 	guidance := s.safetyIn.CrisisResponse()
 	if emergency {
-		guidance = rag.EmergencyGuidance() + "\n\n" + guidance
+		guidance = rag.EmergencyGuidance(in.Message) + "\n\n" + guidance
 	}
 	if in.Identity.Anon() {
 		guidance += "\n\n" + rag.AnonymousCrisisNote()

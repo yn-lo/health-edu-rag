@@ -67,7 +67,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
   /** 用户主动中止标记 — 用于上层区分"完整回答"与"被截断" */
   const aborted = ref(false)
   const controller = shallowRef<AbortController | null>(null)
-  /** 权威会话 ID — 初始值来自 options，后端 conversation 事件下发后更新；后续请求自动携带 */
+  /** 后续请求使用的会话 ID */
   const conversationId = ref(options.conversationId)
   /** 重连剩余次数 */
   let retryCount = 0
@@ -115,7 +115,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
         let receivedDone = false
         let answer = ''
         const pending: { turn?: TurnResult } = {}
-        let receivedConversation = false
+        let receivedConversation = ''
         const invalid = new Error('未能核验完整回答，请重新提问')
 
         try {
@@ -189,8 +189,9 @@ export function useSSEChat(options: UseSSEChatOptions) {
                 const id = e.data.conversation_id
                 if (receivedConversation || typeof id !== 'string' || !id ||
                     (conversationId.value && conversationId.value !== id)) throw invalid
-                receivedConversation = true
-                conversationId.value = id
+                receivedConversation = id
+                // 匿名首轮只有收到完整终态后才有本地快照，断流时不可复用临时 ID。
+                if (authenticated) conversationId.value = id
                 break
               }
               case 'stage':
@@ -250,8 +251,11 @@ export function useSSEChat(options: UseSSEChatOptions) {
             return
           }
           if (aborted.value || error.value) return
+          if (!crisis.value) conversationId.value = receivedConversation
           result.value = pending.turn
           references.value = pending.turn.references
+          // 同一急救指引在完整回答可见后只展示一次。断流时保留独立提示。
+          notices.value = notices.value.filter(notice => notice.text !== answer)
           currentContent.value = answer
           return
         } catch (err) {

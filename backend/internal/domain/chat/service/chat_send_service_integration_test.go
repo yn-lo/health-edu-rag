@@ -1021,7 +1021,7 @@ func TestStream_EmergencyWarning(t *testing.T) {
 	if out.hasEvent(EventToken) || out.hasEvent("references") {
 		t.Error("急症升级不应进入检索生成链路")
 	}
-	if got := out.answerText(); got != rag.EmergencyGuidance() {
+	if got := out.answerText(); got != rag.EmergencyGuidance("胸痛") {
 		t.Errorf("answerText = %q, want 急症固定指引", got)
 	}
 	if got := out.resultPayload(t); got.ResultCode != constants.ResultRejected ||
@@ -1034,7 +1034,7 @@ func TestStream_EmergencyWarning(t *testing.T) {
 	msg.mu.Lock()
 	defer msg.mu.Unlock()
 	last := msg.messages[len(msg.messages)-1]
-	if last.Content != rag.EmergencyGuidance() {
+	if last.Content != rag.EmergencyGuidance("胸痛") {
 		t.Errorf("落库内容 = %q, want 急症固定指引（独立提示不应写入答案正文）", last.Content)
 	}
 	if last.RejectReason != constants.RejectReasonEmergencyRule {
@@ -1287,7 +1287,7 @@ func TestStream_AssessmentQueryUsedForRetrieval(t *testing.T) {
 }
 
 func TestStream_RewriteNoHits_DoesNotDropContext(t *testing.T) {
-	const raw = "术后康复需要注意什么"
+	const raw = "肺叶切除术后第七天康复需要注意什么"
 	knowledge := &mockKnowledgeSearcher{}
 	// 改写后的 query 命中 0 条；仅原话能命中。
 	knowledge.onSearch = func() {
@@ -1486,7 +1486,7 @@ func TestStream_EmergencyRisk_FixedGuidance(t *testing.T) {
 	if out.hasEvent(EventToken) {
 		t.Error("急症流程不应生成普通宣教答案")
 	}
-	if got := out.answerText(); got != rag.EmergencyGuidance() {
+	if got := out.answerText(); got != rag.EmergencyGuidance("胸痛") {
 		t.Errorf("答案 = %q, want 固定急救指引", got)
 	}
 }

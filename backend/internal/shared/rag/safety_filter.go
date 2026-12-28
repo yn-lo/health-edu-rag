@@ -83,12 +83,12 @@ type InputSafetyFilter interface {
 	CrisisResponse() string
 	// RejectionMessage 拒答话术（注入 / LLM 审查拒绝）。
 	RejectionMessage() string
-	// NoKnowledgeMessage 无知识话术（检索 0 结果 / 检索失败）。
+	// NoKnowledgeMessage 无知识话术（检索成功但无结果）。
 	NoKnowledgeMessage() string
-	// SystemErrorMessage 系统异常话术（LLM 空输出 / 流中断）。
+	// SystemErrorMessage 系统异常话术（检索失败或模型空输出）。
 	SystemErrorMessage() string
-	// EmergencyMessage 紧急就医话术（命中紧急症状关键词时追加）。
-	EmergencyMessage() string
+	// EmergencyMessage 紧急提示。疑似心搏骤停时先发现场急救指引。
+	EmergencyMessage(message string) string
 	// SafetyWarningMessage 安全警告话术（涉及用药时追加，合并了原 medication_disclaimer）。
 	SafetyWarningMessage() string
 }
@@ -138,6 +138,16 @@ func DefaultSensitiveWords() SensitiveWords {
 	}
 }
 
+// 单独否认症状的陈述才排除。保留疑问、双重否定、预防语境和其他分句的红旗。
+var deniedSymptom = regexp.MustCompile(`^(我|患者|目前|现在|也)?(没有|无|否认)(胸痛|呼吸困难)$`)
+var symptomClauses = regexp.MustCompile(`[^，,。；;]+`)
+
+// 无反应或无正常呼吸时使用旁观者指引。不要将“没有呼吸困难”误作呼吸停止。
+var resuscitationRisk = regexp.MustCompile(
+	`(没有?|无)(正常|自主)?呼吸($|了|[，,。；;？！?!]|应该|该|怎么|和?心跳)|` +
+		`(呼吸|心跳)(停止|停了)|停止了?呼吸|不呼吸了|心(脏|跳|搏)骤停|没气了|` +
+		`(叫|喊)不(醒|应)|昏迷|失去意识|不省人事|叹息样呼吸|(倒地|倒下).{0,8}(没有?|无)反应`)
+
 // emergencyPatternRules 内置急症正则红旗，补子串表覆盖不到的组合表达。
 // 匹配前先经 normalizeForMatch 归一化（去空白/零宽字符），正则一律 RE2 语法
 // （不支持 lookahead/lookbehind），`.*` 用有界量词收敛，避免跨句误拼。
@@ -150,11 +160,14 @@ var emergencyPatternRules = []struct {
 	{
 		"疑似卒中",
 		regexp.MustCompile(
-			`口眼歪斜|半身不遂|半边身子?(无力|发麻|麻木)|一侧肢体(无力|麻木)|` +
+			`(嘴角|嘴巴|口角|口眼|半边脸)(歪|斜)|(左|右|一)(侧|边)?(手臂|胳膊|手|腿).{0,4}(抬不(起|动)|无力|没力)|` +
+				`(突然|刚才|突发).{0,6}(说话|讲话|言语)(含含糊糊|含糊|不清)|半身不遂|半边身子?(无力|发麻|麻木)|一侧肢体(无力|麻木)|` +
 				`一边(手脚|胳膊|腿).{0,4}(没力|无力|发麻|麻木)|` +
 				`(突然|突发).{0,6}(言语不清|说话不清|说不清话|说不(出|清)话)`,
 		),
 	},
+	{"无反应或呼吸异常", resuscitationRisk},
+	{"呼吸困难", regexp.MustCompile(`喘不[上过]来?气|无法呼吸|呼吸不了`)},
 	{"疑似急性胸痛", regexp.MustCompile(`胸口(剧痛|疼得(厉害|受不了))|心前区(剧痛|疼痛|压榨)`)},
 	{
 		"疑似过敏性休克",
@@ -255,18 +268,21 @@ func (f *DefaultInputSafetyFilter) CheckRules(ctx context.Context, message strin
 
 // EmergencyCheck 检查是否命中紧急症状关键词。返回命中的关键词切片。
 // 由 Service 在审查前调用，命中后只展示固定急症指引。
-// 用 matchAny——否定词"避免/防止/拒绝"对紧急症状语义反转：
-// "避免胸痛发作""防止大出血"暗示患者已有该症状，若被否定过滤则漏报急救，后果比误报严重得多。
-// 救命场景（Emergency/Suicide 短关键词）均宁可误报不可漏报；
-// Suicide 长关键词走 hasNegationBeforeKeyword 二次过滤，Emergency 不走（紧急症状无关键词自否定问题）。
 func (f *DefaultInputSafetyFilter) EmergencyCheck(ctx context.Context, message string) []string {
-	hits := matchAny(message, f.words(ctx).Emergency)
+	normalized := normalizeForMatch(message)
+	screened := symptomClauses.ReplaceAllStringFunc(normalized, func(clause string) string {
+		if deniedSymptom.MatchString(clause) {
+			return ""
+		}
+		return clause
+	})
+	hits := matchAny(screened, f.words(ctx).Emergency)
 	seen := make(map[string]struct{}, len(hits))
 	for _, h := range hits {
 		seen[h] = struct{}{}
 	}
 	// 内置正则红旗作为兜底始终生效（provider 只覆盖子串表，不影响本表）。
-	for _, label := range matchEmergencyPatterns(normalizeForMatch(message)) {
+	for _, label := range matchEmergencyPatterns(normalized) {
 		if _, ok := seen[label]; ok {
 			continue
 		}
@@ -330,7 +346,10 @@ func (f *DefaultInputSafetyFilter) SystemErrorMessage() string {
 }
 
 // EmergencyMessage 实现 InputSafetyFilter。
-func (f *DefaultInputSafetyFilter) EmergencyMessage() string {
+func (f *DefaultInputSafetyFilter) EmergencyMessage(message string) string {
+	if resuscitationRisk.MatchString(normalizeForMatch(message)) {
+		return bystanderGuidance
+	}
 	if f.provider != nil {
 		return f.provider.EmergencyMessage()
 	}
