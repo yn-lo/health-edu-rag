@@ -107,7 +107,8 @@ func buildTestRouter() http.Handler {
 		chathandler.NewCrisisHandler(nil),
 	).Mount(r)
 
-	// config 域（22 端点，需 JWT + Admin）
+	// config 域公开只读 + 管理端点
+	confighandler.NewConfigHandler(nil).RegisterPublicRoutes(r)
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.JWTAuth(testAuth), middleware.RequireAdmin())
 		confighandler.NewConfigHandler(nil).RegisterRoutes(r)
@@ -261,11 +262,12 @@ var publicEndpoints = []endpoint{
 	{http.MethodDelete, "/api/public/chat/conversations/550e8400-e29b-41d4-a716-446655440000"},
 	{http.MethodGet, "/api/public/departments"},
 	{http.MethodGet, "/api/public/brand"},
+	{http.MethodGet, "/api/public/home-questions"},
 	// 文章正文图片（匿名读取，患者端文章详情引用）
 	{http.MethodGet, "/uploads/" + testUUID},
 }
 
-// protectedEndpoints 需 JWT 的端点（69 个）。
+// protectedEndpoints 需 JWT 的端点。
 var protectedEndpoints = []endpoint{
 	// auth 已登录
 	{http.MethodPost, "/api/auth/logout"},
@@ -325,7 +327,9 @@ var protectedEndpoints = []endpoint{
 	{http.MethodGet, "/api/staff/chat/feedback/stats"},
 	{http.MethodGet, "/api/staff/chat/crisis-events"},
 	{http.MethodPost, "/api/staff/chat/crisis-events/1/handle"},
-	// config（29）
+	// config
+	{http.MethodGet, "/api/staff/config/home-questions"},
+	{http.MethodPut, "/api/staff/config/home-questions"},
 	{http.MethodGet, "/api/staff/config/ai-providers"},
 	{http.MethodPost, "/api/staff/config/ai-providers"},
 	{http.MethodGet, "/api/staff/config/ai-providers/1"},
@@ -422,8 +426,10 @@ var superAdminConfigEndpoints = []endpoint{
 	{http.MethodGet, "/api/staff/config/audit-logs"},
 }
 
-// configEndpoints 需 JWT + Admin 角色的端点（29 个）。
+// configEndpoints 需 JWT + Admin 角色的端点。
 var configEndpoints = []endpoint{
+	{http.MethodGet, "/api/staff/config/home-questions"},
+	{http.MethodPut, "/api/staff/config/home-questions"},
 	{http.MethodGet, "/api/staff/config/ai-providers"},
 	{http.MethodPost, "/api/staff/config/ai-providers"},
 	{http.MethodGet, "/api/staff/config/ai-providers/1"},

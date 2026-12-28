@@ -128,6 +128,13 @@ const routes = [
         meta: hideTabBar,
       },
       {
+        path: 'profile/config/home-questions',
+        name: 'staff-config-home-questions',
+        component: () => import('@/staff/views/config/HomeQuestionsConfig.vue'),
+        beforeEnter: adminRouteGuard,
+        meta: hideTabBar,
+      },
+      {
         path: 'profile/config/rag',
         name: 'staff-config-rag',
         component: () => import('@/staff/views/config/RAGConfig.vue'),

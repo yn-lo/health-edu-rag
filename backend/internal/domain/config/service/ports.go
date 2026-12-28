@@ -62,6 +62,12 @@ type RAGConfigPort interface {
 	Upsert(ctx context.Context, c *entity.RAGConfig) error
 }
 
+// HomeQuestionPort 读取生效配置并维护全院或科室的有序问题。
+type HomeQuestionPort interface {
+	Get(ctx context.Context, departmentID *int64) (*entity.HomeQuestionConfig, error)
+	Save(ctx context.Context, departmentID *int64, items []entity.HomeQuestion) error
+}
+
 // BrandConfigPort 品牌配置仓储能力。
 type BrandConfigPort interface {
 	Get(ctx context.Context) (*entity.BrandConfig, error)

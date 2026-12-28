@@ -221,7 +221,7 @@ func NewConfigService(infra *Infrastructure, aesKey []byte, llmCfg config.LLMCon
 	return configservice.NewConfigServiceWithLLM(
 		aiProviderRepo, sensitiveWordRepo, safetyRuleRepo,
 		ragConfigRepo, promptTemplateRepo, safetyMessageRepo,
-		brandConfigRepo, configAuditLogRepo, infra.TxMgr,
+		brandConfigRepo, configrepo.NewHomeQuestionRepo(infra.Pool), configAuditLogRepo, infra.TxMgr,
 		aesKey, configCache, llmCfg,
 	)
 }

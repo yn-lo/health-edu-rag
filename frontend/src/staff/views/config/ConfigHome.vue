@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import {
   BookSearch, Building2, ChevronRight, FileClock, FileText, KeyRound, ListFilter,
-  MessagesSquare, Server, ShieldCheck, ShieldEllipsis, Users, Wallpaper,
+  MessageCircleQuestionMark, MessagesSquare, Server, ShieldCheck, ShieldEllipsis, Users, Wallpaper,
 } from '@lucide/vue'
 import { useBrandStore } from '@/stores/brand'
 import { useAuthStore } from '@/stores/auth'
@@ -20,6 +20,7 @@ const groups = computed(() => [
   {
     title: '问答设置', color: '',
     rows: [
+      { name: 'home-questions', label: '首页推荐问题', icon: MessageCircleQuestionMark },
       { name: 'rag', label: '知识检索', icon: BookSearch },
       ...(isSuper.value ? [
         { name: 'ai-providers', label: '模型服务', icon: Server },
@@ -71,7 +72,7 @@ const groups = computed(() => [
           <RouterLink v-for="row in group.rows" :key="row.name" class="staff-row" :to="{ name: 'staff-config-' + row.name }">
             <span class="staff-icon" :class="group.color"><component :is="row.icon" :size="19" /></span>
             <span class="grow">{{ row.label }}</span>
-            <span v-if="!isSuper" class="staff-meta">全院 · 只读</span>
+            <span v-if="!isSuper" class="staff-meta">{{ row.name === 'home-questions' ? '本科室' : '全院 · 只读' }}</span>
             <ChevronRight :size="17" />
           </RouterLink>
         </div>

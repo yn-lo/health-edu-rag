@@ -40,6 +40,7 @@ const typeLabel: Record<ConfigAuditEntityType, string> = {
  safety_message: '安全话术',
  prompt_template: '系统提示词',
  brand_config: '医院品牌',
+ home_questions: '首页推荐问题',
 }
 
 const actionLabel: Record<string, string> = {

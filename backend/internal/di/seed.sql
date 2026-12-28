@@ -21,3 +21,10 @@ INSERT INTO users (username, role, password_hash)
 SELECT 'admin', 'SUPER_ADMIN', '{{ADMIN_PASSWORD_HASH}}'
 WHERE '{{ADMIN_PASSWORD_HASH}}' <> ''
 ON CONFLICT (username) DO NOTHING;
+
+-- 首次初始化首页推荐问题，重跑不覆盖管理员设置。
+INSERT INTO home_question_configs (department_id, items) VALUES (NULL, '[
+    {"text":"怎么查预约记录？","icon":"calendar","enabled":true},
+    {"text":"复诊要带什么？","icon":"clipboard","enabled":true},
+    {"text":"在哪里看检验报告？","icon":"report","enabled":true}
+]') ON CONFLICT (department_id) DO NOTHING;

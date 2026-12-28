@@ -24,6 +24,7 @@ const (
 	AuditEntitySafetyMessage  = "safety_message"
 	AuditEntityPromptTemplate = "prompt_template"
 	AuditEntityBrandConfig    = "brand_config"
+	AuditEntityHomeQuestions  = "home_questions"
 
 	AuditActionCreate = "create"
 	AuditActionUpdate = "update"

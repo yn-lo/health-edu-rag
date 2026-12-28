@@ -15,6 +15,8 @@ import type {
   SafetyRuleCategory,
   RAGConfig,
   RAGConfigUpdateRequest,
+  HomeQuestion,
+  HomeQuestionsConfig,
   BrandConfig,
   BrandConfigUpdateRequest,
   SafetyMessages,
@@ -30,6 +32,23 @@ import type {
 } from '../types/config';
 import type { Paginated } from '../types/base';
 import type { SuccessResponse } from '../types/auth';
+
+/** 患者端只读取当前科室已启用的问题。 */
+export function getPublicHomeQuestions(departmentId: number) {
+  return apiClient<HomeQuestion[]>('/public/home-questions', { params: { department_id: departmentId } });
+}
+
+export function getHomeQuestions(departmentId: number | null) {
+  return apiClient<HomeQuestionsConfig>('/staff/config/home-questions', {
+    params: departmentId === null ? {} : { department_id: departmentId },
+  });
+}
+
+export function updateHomeQuestions(departmentId: number | null, body: { inherit: true } | { items: HomeQuestion[] }) {
+  return apiClient<HomeQuestionsConfig>('/staff/config/home-questions', {
+    method: 'PUT', params: departmentId === null ? {} : { department_id: departmentId }, body,
+  });
+}
 
 // ===== 6.1 AI 提供商 =====
 

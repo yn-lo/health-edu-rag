@@ -35,7 +35,7 @@ async function mount(component: Component, role: TokenUser['role'] = 'DEPT_ADMIN
     history: createMemoryHistory(),
     routes: [
       { path: '/', name: 'staff-dashboard', component },
-      ...['accounts', 'invite-codes', 'departments', 'rag', 'ai-providers', 'prompts', 'safety-policy', 'safety-rules',
+      ...['accounts', 'invite-codes', 'departments', 'home-questions', 'rag', 'ai-providers', 'prompts', 'safety-policy', 'safety-rules',
         'sensitive-words', 'safety-messages', 'brand', 'audit-logs'].map(
         slug => ({ path: '/config/' + slug, name: 'staff-config-' + slug, component: { template: '<div />' } }),
       ),
@@ -187,10 +187,11 @@ test.each(['DEPT_ADMIN', 'SUPER_ADMIN'] as const)('%s 的管理入口和范围�
   const { root } = await mount(ConfigHome, role)
   const entries = [...root.querySelectorAll<HTMLAnchorElement>('main a')].map(link => link.getAttribute('href'))
   if (role === 'DEPT_ADMIN') {
-    expect(entries).toEqual(['/config/accounts', '/config/invite-codes', '/config/rag'])
+    expect(entries).toEqual(['/config/accounts', '/config/invite-codes', '/config/home-questions', '/config/rag'])
     expect(root.textContent).toContain('只读')
   } else {
-    expect(entries).toHaveLength(12)
+    expect(entries).toHaveLength(13)
+    expect(entries).toContain('/config/home-questions')
     expect(entries).toContain('/config/safety-rules')
     expect(entries).toContain('/config/audit-logs')
   }

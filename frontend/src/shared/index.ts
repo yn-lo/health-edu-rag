@@ -22,6 +22,7 @@ export type {
   SensitiveWord, SensitiveWordCategory, SensitiveWordCreateRequest, SensitiveWordUpdateRequest,
   SafetyRule, SafetyRuleCategory, SafetyRuleAction, SafetyRuleCreateRequest, SafetyRuleUpdateRequest,
   RAGConfig, RAGConfigUpdateRequest,
+  HomeQuestion, HomeQuestionsConfig,
   BrandConfig, BrandConfigUpdateRequest,
   SafetyMessages, SafetyMessagesUpdateRequest,
   SafetyPolicyWords, SafetyPolicyInputWords, SafetyPolicyOutputRule, SafetyPolicyResponse,

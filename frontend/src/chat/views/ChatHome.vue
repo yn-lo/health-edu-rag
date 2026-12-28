@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { CalendarDays, ClipboardList, FileSearch, X } from '@lucide/vue'
+import { X } from '@lucide/vue'
+import { configApi, type HomeQuestion } from '@/shared'
+import { QUESTION_ICONS } from '@/shared/constants/homeQuestions'
 import { useChatStore } from '@/stores/chat'
 import { useDepartments } from '@/chat/composables/useDepartments'
 import { useChatMode } from '@/chat/composables/useChatMode'
@@ -29,11 +31,24 @@ const draft = computed({
   set: (text: string) => chat.drafts.set(draftKey.value, text),
 })
 const topicPrefix = computed(() => chat.topic ? '关于《' + chat.topic.title + '》（第' + chat.topic.version + '版），' : '')
-const examples = [
-  { icon: CalendarDays, text: '怎么查预约记录？' },
-  { icon: ClipboardList, text: '复诊要带什么？' },
-  { icon: FileSearch, text: '在哪里看检验报告？' },
-]
+const examples = ref<HomeQuestion[]>([])
+const questionsFailed = ref(false)
+const retryQuestions = ref(0)
+
+watch([() => activeMode.value === 'chat' && !chat.topic ? activeDepartment.value?.id : undefined, retryQuestions],
+  async ([departmentId], _, onCleanup) => {
+    examples.value = []
+    questionsFailed.value = false
+    if (!departmentId) return
+    let current = true
+    onCleanup(() => { current = false })
+    try {
+      const items = await configApi.getPublicHomeQuestions(departmentId)
+      if (current) examples.value = items
+    } catch {
+      if (current) questionsFailed.value = true
+    }
+  }, { immediate: true })
 
 function chooseDepartment(id: number) {
   if (id === selectedDepartmentId.value) return
@@ -76,10 +91,11 @@ function reset() {
           </div>
           <button class="care-icon" aria-label="取消关联文章" @click="chat.topic = null"><X :size="19" /></button>
         </div>
-        <div v-else-if="!draft" class="care-examples">
+        <button v-else-if="!draft && questionsFailed" class="care-link" @click="retryQuestions++">推荐问题加载失败，点击重试</button>
+        <div v-else-if="!draft && examples.length" class="care-examples">
           <span class="care-label">点选问题，确认后发送</span>
           <button v-for="item in examples" :key="item.text" @click="draft = item.text; bar?.focus()">
-            <component :is="item.icon" :size="17" />{{ item.text }}
+            <component :is="QUESTION_ICONS[item.icon].icon" :size="17" />{{ item.text }}
           </button>
         </div>
       </main>

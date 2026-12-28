@@ -509,6 +509,14 @@ ALTER TABLE brand_configs ADD COLUMN IF NOT EXISTS org_name VARCHAR(100) NOT NUL
 ALTER TABLE brand_configs ADD COLUMN IF NOT EXISTS slogan VARCHAR(50) NOT NULL DEFAULT '';
 ALTER TABLE brand_configs ADD COLUMN IF NOT EXISTS site_url VARCHAR(500) NOT NULL DEFAULT '';
 
+-- NULL 为全院默认，科室无记录时继承。显式空数组表示关闭推荐。
+CREATE TABLE IF NOT EXISTS home_question_configs (
+    department_id BIGINT REFERENCES departments(id) ON DELETE CASCADE,
+    items         JSONB NOT NULL CHECK (jsonb_typeof(items) = 'array' AND jsonb_array_length(items) <= 3),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE NULLS NOT DISTINCT (department_id)
+);
+
 CREATE TABLE IF NOT EXISTS config_audit_logs (
     id            BIGSERIAL    PRIMARY KEY,
     action        VARCHAR(50)  NOT NULL,

@@ -1,3 +1,5 @@
+import type { QUESTION_ICONS } from '../constants/homeQuestions';
+
 /**
  * config 域类型 — 对齐后端 internal/domain/config/entity/* 与 api-contracts.md §6
  */
@@ -265,6 +267,18 @@ export interface AIProviderTestResult {
   detail: string;
 }
 
+export interface HomeQuestion {
+  text: string;
+  icon: keyof typeof QUESTION_ICONS;
+  enabled: boolean;
+}
+
+export interface HomeQuestionsConfig {
+  inherited: boolean;
+  items: HomeQuestion[];
+  updated_at: string;
+}
+
 // ===== 6.7 配置审计日志 =====
 
 /** 配置审计日志实体类型 */
@@ -275,7 +289,8 @@ export type ConfigAuditEntityType =
   | 'rag_config'
   | 'safety_message'
   | 'prompt_template'
-  | 'brand_config';
+  | 'brand_config'
+  | 'home_questions';
 
 /** 配置审计日志响应 */
 export interface ConfigAuditLog {

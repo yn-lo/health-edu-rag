@@ -122,6 +122,9 @@ test('语音输入经确认后只填草稿，文章朗读支持慢速和停止',
 })
 
 test('默认首页保留简洁输入，关怀模式可切回并恢复独立字号', async ({ page }) => {
+  await page.route('**/api/public/home-questions?*', route => route.fulfill({
+    json: [{ text: '复诊要带什么？', icon: 'clipboard', enabled: true }],
+  }))
   await page.setViewportSize({ width: 320, height: 640 })
   await page.goto('/chat')
   await expect(button(page, '发送')).toHaveCount(0)

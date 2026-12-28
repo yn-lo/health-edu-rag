@@ -74,6 +74,7 @@ var (
 		entity.AuditEntitySafetyMessage,
 		entity.AuditEntityPromptTemplate,
 		entity.AuditEntityBrandConfig,
+		entity.AuditEntityHomeQuestions,
 	}
 )
 

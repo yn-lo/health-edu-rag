@@ -1,4 +1,4 @@
-// Package service 实现 config 域的业务逻辑（统一服务覆盖 6 个子模块）。
+// Package service 实现 config 域的业务逻辑。
 package service
 
 import (
@@ -28,8 +28,7 @@ const (
 	llmReloadChannel = "health-edu-rag:llm:reload"
 )
 
-// ConfigService 系统配置统一服务，覆盖 7 个子模块：
-// AI Provider / 敏感词 / 安全规则 / RAG / Prompt 模板 / 安全话术 / 品牌配置。
+// ConfigService 系统配置统一服务。
 type ConfigService struct {
 	aiProviderRepo     AIProviderPort
 	sensitiveWordRepo  SensitiveWordPort
@@ -38,6 +37,7 @@ type ConfigService struct {
 	promptTemplateRepo PromptTemplatePort
 	safetyMessageRepo  SafetyMessagePort
 	brandConfigRepo    BrandConfigPort
+	homeQuestionRepo   HomeQuestionPort
 	auditLogRepo       AuditLogPort
 	tx                 TxRunner
 	aesKey             []byte
@@ -63,6 +63,7 @@ func NewConfigService(
 	promptTemplateRepo PromptTemplatePort,
 	safetyMessageRepo SafetyMessagePort,
 	brandConfigRepo BrandConfigPort,
+	homeQuestionRepo HomeQuestionPort,
 	auditLogRepo AuditLogPort,
 	tx TxRunner,
 	aesKey []byte,
@@ -76,6 +77,7 @@ func NewConfigService(
 		promptTemplateRepo: promptTemplateRepo,
 		safetyMessageRepo:  safetyMessageRepo,
 		brandConfigRepo:    brandConfigRepo,
+		homeQuestionRepo:   homeQuestionRepo,
 		auditLogRepo:       auditLogRepo,
 		tx:                 tx,
 		aesKey:             aesKey,
@@ -93,6 +95,7 @@ func NewConfigServiceWithLLM(
 	promptTemplateRepo PromptTemplatePort,
 	safetyMessageRepo SafetyMessagePort,
 	brandConfigRepo BrandConfigPort,
+	homeQuestionRepo HomeQuestionPort,
 	auditLogRepo AuditLogPort,
 	tx TxRunner,
 	aesKey []byte,
@@ -101,7 +104,7 @@ func NewConfigServiceWithLLM(
 ) *ConfigService {
 	svc := NewConfigService(aiProviderRepo, sensitiveWordRepo, safetyRuleRepo,
 		ragConfigRepo, promptTemplateRepo, safetyMessageRepo, brandConfigRepo,
-		auditLogRepo, tx, aesKey, cache)
+		homeQuestionRepo, auditLogRepo, tx, aesKey, cache)
 	svc.llmCfg = llmCfg
 	return svc
 }
