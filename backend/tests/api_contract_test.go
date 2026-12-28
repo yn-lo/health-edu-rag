@@ -181,8 +181,8 @@ func (stubArticleRepo) SetFeaturedRank(context.Context, int64, int) error { retu
 func (stubArticleRepo) ListFeaturedRanksByDept(context.Context, int64) ([]entity.FeaturedRankEntry, error) {
 	return nil, nil
 }
-func (stubArticleRepo) ListForStaff(context.Context, repository.ListStaffFilter, int, int) ([]*entity.Article, int64, error) {
-	return nil, 0, nil
+func (stubArticleRepo) ListForStaff(context.Context, repository.ListStaffFilter, int, int) ([]*entity.Article, entity.StaffArticleCounts, error) {
+	return nil, entity.StaffArticleCounts{}, nil
 }
 func (stubArticleRepo) UpdateFields(context.Context, int64, repository.UpdateFields) (*entity.Article, error) {
 	return nil, repository.ErrNotFound

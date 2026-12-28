@@ -347,7 +347,7 @@ async function handleArchive(article: ArticleStaff) {
   }
 }
 
-/** 取消归档（archived → published） */
+/** 取消归档，旧版缺少快照时进入复审。 */
 async function handleUnarchive(article: ArticleStaff) {
   try {
     await wikiApi.unarchiveArticle(article.id)
@@ -531,7 +531,7 @@ onMounted(async () => {
                 {{ article.title }}
               </span>
               <span class="ds-list-item__meta">
-                <span class="ds-tag" :class="'ds-tag--' + statusTagType[article.status]">{{ statusConfig[article.status].label }}</span>
+                <span class="ds-tag" :class="'ds-tag--' + statusTagType[article.status]">{{ article.needs_legacy_review ? '历史复审' : statusConfig[article.status].label }}</span>
                 <span>{{ article.department_name }}</span>
                 <span>{{ metaText(article) }}</span>
                 <span v-if="article.status === 'draft' && article.review_comment && canManage(article)" class="staff-warning">已退回 · {{ article.review_comment }}</span>

@@ -45,7 +45,7 @@ func NewRouter(
 //   - POST   /api/staff/wiki/articles/{article_id}/approve  审核通过
 //   - POST   /api/staff/wiki/articles/{article_id}/reject   驳回
 //   - POST   /api/staff/wiki/articles/{article_id}/archive  归档（published→archived）
-//   - POST   /api/staff/wiki/articles/{article_id}/unarchive 恢复归档（archived→published）
+//   - POST   /api/staff/wiki/articles/{article_id}/unarchive 恢复归档（旧版缺快照时进入待审核）
 //   - GET    /api/staff/wiki/articles/{article_id}/chunks       列出生效切片
 //   - POST   /api/staff/wiki/articles/{article_id}/revectorize  重新切片向量化
 //   - POST   /api/staff/wiki/uploads                   上传正文插图（返回 URL）

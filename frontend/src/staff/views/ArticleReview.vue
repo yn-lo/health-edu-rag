@@ -12,9 +12,14 @@ import StaffQueue from '@/staff/components/StaffQueue.vue'
 const router = useRouter()
 const { showSuccessToast, showFailToast } = useDsToast()
 const { showConfirmDialog } = useDsDialog()
+const legacyReviewCount = ref(0)
 const { items, page, pageSize, total, loading, failed, load } = usePagedList({
   pageSize: 20,
-  fetcher: params => wikiApi.listMyArticles({ ...params, status: 'pending' }),
+  fetcher: async params => {
+    const result = await wikiApi.listMyArticles({ ...params, status: 'pending' })
+    legacyReviewCount.value = result.legacy_review_count
+    return result
+  },
 })
 const draft = ref<ArticleStaff>()
 const busy = ref(false)
@@ -99,6 +104,7 @@ onMounted(load)
         </footer>
       </template>
       <StaffQueue v-else v-bind="{ page, pageSize, total, loading, failed }" empty="暂无待审核文章" @retry="load" @change="changePage">
+        <p v-if="legacyReviewCount" class="staff-notice mb-3">含历史复审 {{ legacyReviewCount }} 篇。请核对适用人群和正文，确认无误后可直接发布。</p>
         <div class="staff-panel">
           <button v-for="article in items" :key="article.id" class="staff-row" :disabled="busy" @click="review(article)">
             <span class="staff-icon" :class="{ amber: article.content_risk === 'high' }">
@@ -106,6 +112,7 @@ onMounted(load)
               <FileClock v-else :size="19" />
             </span>
             <span class="grow">
+              <span v-if="article.needs_legacy_review" class="ds-tag ds-tag--primary mr-1">历史复审</span>
               <span v-if="article.content_risk === 'high'" class="ds-tag ds-tag--warning mr-1">高风险</span>{{ article.title }}
               <small>{{ article.department_name }} · {{ article.author_name }} · {{ fmtShortDate(article.updated_at) }}</small>
             </span>

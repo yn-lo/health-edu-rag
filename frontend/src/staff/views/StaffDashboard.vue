@@ -13,6 +13,7 @@ const auth = useAuthStore()
 const brand = useBrandStore()
 const scope = computed(() => auth.user?.role === SUPER_ADMIN_ROLE ? '全院' : '本科室')
 const first = { page: 1, page_size: 1 }
+const legacyReviewCount = ref(0)
 const tasks = computed(() => [
   {
     label: '未处理危机', icon: ShieldAlert, to: { name: 'staff-crisis-events' },
@@ -20,7 +21,11 @@ const tasks = computed(() => [
   },
   ...(auth.user && ADMIN_ROLES.includes(auth.user.role) ? [{
     label: '待审文章', icon: ClipboardCheck, to: { name: 'staff-article-review' },
-    getCount: () => wikiApi.listMyArticles({ ...first, status: 'pending' }),
+    getCount: async () => {
+      const result = await wikiApi.listMyArticles({ ...first, status: 'pending' })
+      legacyReviewCount.value = result.legacy_review_count
+      return result
+    },
   }] : []),
   {
     label: '我的草稿', icon: FilePenLine, to: { name: 'staff-articles', query: { status: 'draft', only_mine: 'true' } },
@@ -35,6 +40,7 @@ async function refresh() {
   if (updating.value) return
   updating.value = true
   counts.value = {}
+  legacyReviewCount.value = 0
   await Promise.all(tasks.value.map(async task => {
     try {
       counts.value[task.label] = (await task.getCount()).total
@@ -88,6 +94,7 @@ onUnmounted(() => document.removeEventListener('visibilitychange', onVisibilityC
             </span>
             <span v-if="counts[task.label] === null" class="staff-warning">加载失败</span>
             <b v-else>{{ counts[task.label] ?? '…' }}</b>
+            <span v-if="task.to.name === 'staff-article-review' && legacyReviewCount" class="staff-meta pr-4">含历史复审 {{ legacyReviewCount }} 篇</span>
             <span v-if="task.to.name === 'staff-crisis-events'" class="staff-crisis-link" :class="{ urgent: counts[task.label] }">
               {{ scope }} · {{ counts[task.label] ? '优先查看' : '查看记录' }} <ChevronRight :size="15" />
             </span>

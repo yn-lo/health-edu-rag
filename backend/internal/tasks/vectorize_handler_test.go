@@ -1277,8 +1277,8 @@ func (m *chainArticleRepo) SetFeaturedRank(_ context.Context, _ int64, _ int) er
 func (m *chainArticleRepo) ListFeaturedRanksByDept(_ context.Context, _ int64) ([]entity.FeaturedRankEntry, error) {
 	return nil, nil
 }
-func (m *chainArticleRepo) ListForStaff(_ context.Context, _ repository.ListStaffFilter, _, _ int) ([]*entity.Article, int64, error) {
-	return nil, 0, nil
+func (m *chainArticleRepo) ListForStaff(_ context.Context, _ repository.ListStaffFilter, _, _ int) ([]*entity.Article, entity.StaffArticleCounts, error) {
+	return nil, entity.StaffArticleCounts{}, nil
 }
 func (m *chainArticleRepo) UpdateFields(_ context.Context, _ int64, fields repository.UpdateFields) (*entity.Article, error) {
 	updated := *m.article

@@ -51,6 +51,19 @@ var readableSnapshotSQL = `a.published_at IS NOT NULL AND a.published_version > 
        AND a.published_at > now() - interval '90 days'))
  AND ` + onlineDepartmentSQL("a")
 
+// legacySnapshotSQL 将首次送审与历史复审区分开。部分旧文没有发布时间或版本，
+// 此时依赖送审记录，不从当前编辑稿反推历史快照。归档文章恢复时也须检查快照。
+func legacySnapshotSQL(alias string) string {
+	return fmt.Sprintf(`%[1]s.published_applicable_population IS NULL AND (
+		%[1]s.status = 'archived' OR (%[1]s.status = 'pending' AND (
+			%[1]s.published_at IS NOT NULL OR %[1]s.published_version > 0 OR EXISTS (
+				SELECT 1 FROM article_audit_logs l WHERE l.article_id = %[1]s.id
+					AND l.from_status IN ('published', 'archived') AND l.to_status = 'pending'
+			)
+		))
+	)`, alias)
+}
+
 // articleColumns articles 表的核心列（不含 view 字段），用于 INSERT/SELECT。
 const articleColumns = `id, title, content, summary, cover_image_url, status, version,
 	content_hash, author_id, department_id, reviewer_id, review_comment, view_count, featured_rank,
@@ -117,7 +130,8 @@ func (r *ArticleRepo) Create(ctx context.Context, a *entity.Article) error {
 // GetByID 按 ID 查询文章（含所有状态，供 staff 端使用）。
 // 未找到返回 (nil, ErrNotFound)。
 func (r *ArticleRepo) GetByID(ctx context.Context, id int64) (*entity.Article, error) {
-	const sql = `SELECT ` + articleScanCols + `, COALESCE(d.name, ''), COALESCE(u.username, '')
+	sql := `SELECT ` + articleScanCols + `, COALESCE(d.name, ''), COALESCE(u.username, ''), ` +
+		legacySnapshotSQL("i") + `
 		FROM articles i
 		LEFT JOIN departments d ON d.id = i.department_id
 		LEFT JOIN users u ON u.id = i.author_id
@@ -168,7 +182,7 @@ func (r *ArticleRepo) GetPublishedByID(ctx context.Context, id int64) (*entity.A
 		"published_applicable_population AS applicable_population", 1) + `
 	)
 	SELECT ` + articleScanCols + `,
-		COALESCE(d.name, ''), COALESCE(u.username, '')
+		COALESCE(d.name, ''), COALESCE(u.username, ''), false AS legacy_snapshot
 	FROM bumped i
 	LEFT JOIN departments d ON d.id = i.department_id
 	LEFT JOIN users u ON u.id = i.author_id`
@@ -249,7 +263,7 @@ func (r *ArticleRepo) ListPublished(
 		a.published_title, a.published_summary, a.published_content_risk,
 		a.published_cover_image_url, a.published_valid_until,
 		a.created_at, a.updated_at,
-		COALESCE(d.name, ''), COALESCE(u.username, '')
+		COALESCE(d.name, ''), COALESCE(u.username, ''), false AS legacy_snapshot
 	FROM articles a
 	LEFT JOIN departments d ON d.id = a.department_id
 	LEFT JOIN users u ON u.id = a.author_id
@@ -291,7 +305,7 @@ func (r *ArticleRepo) ListFeatured(ctx context.Context, departmentID *int64, lim
 		a.published_title, a.published_summary, a.published_content_risk,
 		a.published_cover_image_url, a.published_valid_until,
 		a.created_at, a.updated_at,
-		COALESCE(d.name, ''), COALESCE(u.username, '')
+		COALESCE(d.name, ''), COALESCE(u.username, ''), false AS legacy_snapshot
 	FROM articles a
 	LEFT JOIN departments d ON d.id = a.department_id
 	LEFT JOIN users u ON u.id = a.author_id
@@ -327,7 +341,7 @@ type ListStaffFilter struct {
 // 调用方负责传入 DepartmentID 进行数据隔离（REQ-SEC-001）。
 func (r *ArticleRepo) ListForStaff(
 	ctx context.Context, f ListStaffFilter, limit, offset int,
-) ([]*entity.Article, int64, error) {
+) ([]*entity.Article, entity.StaffArticleCounts, error) {
 	where := "a.is_deleted = false"
 	args := []any{}
 	// status=deleted 时改用 is_deleted=true 过滤：SoftDelete 同时写 is_deleted=true + status=deleted，
@@ -351,10 +365,14 @@ func (r *ArticleRepo) ListForStaff(
 		where += fmt.Sprintf(" AND (a.title ILIKE $%d OR a.summary ILIKE $%d)", len(args), len(args))
 	}
 
-	var total int64
-	countSQL := `SELECT count(*) FROM articles a WHERE ` + where
-	if err := postgres.Q(ctx, r.pool).QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count staff articles: %w", err)
+	var counts entity.StaffArticleCounts
+	// 首次送审也没有快照，只统计有过发布记录的待审文章。筛选和权限条件与列表一致。
+	countSQL := `SELECT count(*), count(*) FILTER (
+		WHERE a.status = 'pending' AND ` + legacySnapshotSQL("a") + `
+	) FROM articles a WHERE ` + where
+	row := postgres.Q(ctx, r.pool).QueryRow(ctx, countSQL, args...)
+	if err := row.Scan(&counts.Total, &counts.LegacyReview); err != nil {
+		return nil, entity.StaffArticleCounts{}, fmt.Errorf("count staff articles: %w", err)
 	}
 
 	args = append(args, limit, offset)
@@ -367,7 +385,7 @@ func (r *ArticleRepo) ListForStaff(
 		a.published_title, a.published_summary, a.published_content_risk,
 		a.published_cover_image_url, a.published_valid_until,
 		a.created_at, a.updated_at,
-		COALESCE(d.name, ''), COALESCE(u.username, '')
+		COALESCE(d.name, ''), COALESCE(u.username, ''), `+legacySnapshotSQL("a")+`
 	FROM articles a
 	LEFT JOIN departments d ON d.id = a.department_id
 	LEFT JOIN users u ON u.id = a.author_id
@@ -379,7 +397,7 @@ func (r *ArticleRepo) ListForStaff(
 	LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
 	rows, err := postgres.Q(ctx, r.pool).Query(ctx, listSQL, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list staff articles: %w", err)
+		return nil, entity.StaffArticleCounts{}, fmt.Errorf("list staff articles: %w", err)
 	}
 	defer rows.Close()
 
@@ -387,11 +405,11 @@ func (r *ArticleRepo) ListForStaff(
 	for rows.Next() {
 		a, err := scanArticleWithNames(rows)
 		if err != nil {
-			return nil, 0, err
+			return nil, entity.StaffArticleCounts{}, err
 		}
 		out = append(out, a)
 	}
-	return out, total, rows.Err()
+	return out, counts, rows.Err()
 }
 
 // UpdateFields 更新文章可变字段（不含阅读量）。仅更新非 nil 字段。
@@ -411,20 +429,12 @@ func (r *ArticleRepo) UpdateFields(ctx context.Context, id int64, fields UpdateF
 	b.args = append(b.args, id)
 	sql := fmt.Sprintf(`WITH updated AS (
 		UPDATE articles SET %s WHERE id = $%d AND is_deleted = false%s
-		RETURNING `+articleColumns+`
+		RETURNING `+articleColumns+`, published_applicable_population
 	)
-	SELECT u.id, u.title, u.content, u.summary, u.cover_image_url, u.status, u.version,
-		u.content_hash, u.author_id, u.department_id, u.reviewer_id, u.review_comment, u.view_count, u.featured_rank,
-		u.is_deleted, u.allow_reference, u.review_overdue, u.review_overdue_at, u.published_at,
-		u.source, u.applicable_population, u.valid_until, u.content_risk,
-		u.published_content, u.published_content_hash, u.published_version,
-		u.published_title, u.published_summary, u.published_content_risk,
-		u.published_cover_image_url, u.published_valid_until,
-		u.created_at, u.updated_at,
-		COALESCE(d.name, ''), COALESCE(u2.username, '')
-	FROM updated u
-	LEFT JOIN departments d ON d.id = u.department_id
-	LEFT JOIN users u2 ON u2.id = u.author_id`, strings.Join(b.sets, ", "), len(b.args), versionClause)
+	SELECT `+articleScanCols+`, COALESCE(d.name, ''), COALESCE(u.username, ''), `+legacySnapshotSQL("i")+`
+	FROM updated i
+	LEFT JOIN departments d ON d.id = i.department_id
+	LEFT JOIN users u ON u.id = i.author_id`, strings.Join(b.sets, ", "), len(b.args), versionClause)
 	a, err := scanArticleWithNames(postgres.Q(ctx, r.pool).QueryRow(ctx, sql, b.args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 带版本守卫时 0 行可能是"文章不存在"或"版本已被他人改动"，同事务内二次读取区分。
@@ -737,7 +747,7 @@ func scanArticleWithNames(s postgres.Scanner) (*entity.Article, error) {
 		&a.PublishedTitle, &a.PublishedSummary, &a.PublishedContentRisk,
 		&a.PublishedCoverImageURL, &a.PublishedValidUntil,
 		&a.CreatedAt, &a.UpdatedAt,
-		&a.DepartmentName, &a.AuthorName,
+		&a.DepartmentName, &a.AuthorName, &a.LegacySnapshot,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("scan article with names: %w", err)

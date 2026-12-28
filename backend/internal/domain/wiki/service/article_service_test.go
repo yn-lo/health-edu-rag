@@ -88,9 +88,9 @@ func (m *mockArticleRepo) SetFeaturedRank(_ context.Context, id int64, rank int)
 func (m *mockArticleRepo) ListFeaturedRanksByDept(_ context.Context, _ int64) ([]entity.FeaturedRankEntry, error) {
 	return m.featuredEntries, nil
 }
-func (m *mockArticleRepo) ListForStaff(_ context.Context, filter repository.ListStaffFilter, _, _ int) ([]*entity.Article, int64, error) {
+func (m *mockArticleRepo) ListForStaff(_ context.Context, filter repository.ListStaffFilter, _, _ int) ([]*entity.Article, entity.StaffArticleCounts, error) {
 	m.filter = filter
-	return nil, 0, nil
+	return nil, entity.StaffArticleCounts{}, nil
 }
 func (m *mockArticleRepo) UpdateFields(_ context.Context, _ int64, f repository.UpdateFields) (*entity.Article, error) {
 	m.updateFields = f
@@ -632,6 +632,18 @@ func TestArticleService_Unarchive_EnqueuesVectorize(t *testing.T) {
 	// 事务外仍尝试直接 Enqueue。
 	if d.vector.enqueueCnt != 1 {
 		t.Errorf("期望 Enqueue 调用 1 次，实际 %d", d.vector.enqueueCnt)
+	}
+}
+
+func TestUnarchiveLegacyArticleRequiresReviewBeforeVectorization(t *testing.T) {
+	article := &entity.Article{ID: 42, Status: constants.ArticleStatusArchived, LegacySnapshot: true}
+	d := buildSvcWithOutbox(article)
+	if err := d.svc.Unarchive(t.Context(), article.ID, Actor{UserID: 1, Role: constants.RoleSuperAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if article.Status != constants.ArticleStatusPending || d.audit.createCnt != 1 ||
+		d.outbox.insertCall != 0 || d.vector.enqueueCnt != 0 {
+		t.Fatal("未保留审核快照的归档文章应进入待复审队列，不能直接发布或重建切片")
 	}
 }
 

@@ -76,6 +76,8 @@ export interface ArticleStaff {
   content_risk: ContentRisk;
   /** 是否已超过复审周期（后端按风险等级计算） */
   review_overdue: boolean;
+  /** 曾发布但缺少适用人群审核快照，正在等待人工复审 */
+  needs_legacy_review: boolean;
 }
 
 /** 创建文章请求（对齐契约 §4.3） */

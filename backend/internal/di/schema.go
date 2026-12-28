@@ -30,6 +30,9 @@ const (
 //go:embed schema.sql
 var schemaSQL string
 
+//go:embed requeue_legacy_articles.sql
+var requeueLegacyArticlesSQL string
+
 //go:embed seed.sql
 var seedSQL string
 
@@ -48,6 +51,7 @@ type seedFile struct {
 
 // ApplySchema 在启动时按"内容哈希"幂等应用数据库结构与种子数据：
 //   - schema.sql：结构（始终应用）；
+//   - requeue_legacy_articles.sql：历史已发布文章缺少审核快照时送审；
 //   - seed.sql：内置超管（始终应用，密码为空时跳过）；
 //   - seed.dev.sql：测试数据（仅 env=development 应用，生产保持数据库干净）。
 //
@@ -111,6 +115,7 @@ func buildSeedFiles(env, adminPassword string) ([]seedFile, error) {
 	}
 	files := []seedFile{
 		{name: "schema.sql", sql: schemaSQL},
+		{name: "requeue_legacy_articles.sql", sql: requeueLegacyArticlesSQL},
 		{name: "seed.sql", sql: seedContent},
 	}
 	if env == config.EnvDevelopment {

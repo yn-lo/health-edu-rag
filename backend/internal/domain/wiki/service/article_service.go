@@ -47,7 +47,8 @@ type ArticleRepoPort interface {
 	ListPublished(
 		ctx context.Context, f repository.ListPublishedFilter, limit, offset int,
 	) ([]*entity.Article, int64, error)
-	ListForStaff(ctx context.Context, f repository.ListStaffFilter, limit, offset int) ([]*entity.Article, int64, error)
+	ListForStaff(ctx context.Context, f repository.ListStaffFilter,
+		limit, offset int) ([]*entity.Article, entity.StaffArticleCounts, error)
 	UpdateFields(ctx context.Context, id int64, fields repository.UpdateFields) (*entity.Article, error)
 	UpdateStatus(ctx context.Context, id int64, fromStatus, toStatus string, opts repository.StatusUpdateOpts) error
 	ListFeatured(ctx context.Context, departmentID *int64, limit int) ([]*entity.Article, error)
@@ -180,6 +181,7 @@ type ArticleStaffDTO struct {
 	ValidUntil           *time.Time `json:"valid_until"`
 	ContentRisk          string     `json:"content_risk"`
 	ReviewOverdue        bool       `json:"review_overdue"`
+	NeedsLegacyReview    bool       `json:"needs_legacy_review"`
 	CreatedAt            time.Time  `json:"created_at"`
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
@@ -455,11 +457,11 @@ type ListMineInput struct {
 // ListMine 医护端文章列表。数据隔离：非超管仅本科室；超管可指定 department_id 或全部（REQ-SEC-001）。
 func (s *ArticleService) ListMine(
 	ctx context.Context, in ListMineInput, limit, offset int,
-) ([]ArticleStaffDTO, int64, error) {
+) ([]ArticleStaffDTO, entity.StaffArticleCounts, error) {
 	if in.Status != "" && !isValidArticleStatus(in.Status) {
 		// Medium 2: 用独立错误码区分"查询参数校验"(422)与"状态机迁移冲突"(409)，
 		// 避免 WIKI_INVALID_STATUS 同时承载 409/422 两个 HTTP 状态码语义冲突。
-		return nil, 0, apperrors.Validation("WIKI_INVALID_STATUS_PARAM", "status 参数无效")
+		return nil, entity.StaffArticleCounts{}, apperrors.Validation("WIKI_INVALID_STATUS_PARAM", "status 参数无效")
 	}
 	filter := repository.ListStaffFilter{Status: in.Status, Search: in.Search}
 	if in.OnlyMine {
@@ -471,15 +473,15 @@ func (s *ArticleService) ListMine(
 		deptID := in.Actor.DeptID
 		filter.DepartmentID = &deptID
 	}
-	list, total, err := s.repo.ListForStaff(ctx, filter, limit, offset)
+	list, counts, err := s.repo.ListForStaff(ctx, filter, limit, offset)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list mine: %w", err)
+		return nil, entity.StaffArticleCounts{}, fmt.Errorf("list mine: %w", err)
 	}
 	dtos := make([]ArticleStaffDTO, 0, len(list))
 	for _, a := range list {
 		dtos = append(dtos, toStaffDTO(a))
 	}
-	return dtos, total, nil
+	return dtos, counts, nil
 }
 
 // GetMine 医护端按 ID 获取单篇文章（编辑回填用）。鉴权：仅作者或超管可读。
@@ -933,14 +935,19 @@ func (s *ArticleService) Approve(ctx context.Context, in ApproveInput) error {
 	if err != nil {
 		return err
 	}
-	// 事务外：直接入队向量化任务（快速路径）。失败仅记录，outbox relay 兜底。
-	if s.vector != nil {
-		if enqErr := s.vector.Enqueue(ctx, in.ArticleID); enqErr != nil {
-			slog.ErrorContext(ctx, "wiki: enqueue vectorize failed (outbox will retry)",
-				"article_id", in.ArticleID, "err", enqErr)
-		}
-	}
+	s.enqueuePublishedArticle(ctx, in.ArticleID)
 	return nil
+}
+
+// 发布与恢复归档共用快速投递路径。任务已在事务内写入 outbox，投递失败由 relay 重试。
+func (s *ArticleService) enqueuePublishedArticle(ctx context.Context, articleID int64) {
+	if s.vector == nil {
+		return
+	}
+	if err := s.vector.Enqueue(ctx, articleID); err != nil {
+		slog.ErrorContext(ctx, "wiki: enqueue vectorize failed (outbox will retry)",
+			"article_id", articleID, "err", err)
+	}
 }
 
 // ============ Reject ============
@@ -1032,8 +1039,7 @@ func (s *ArticleService) Archive(ctx context.Context, articleID int64, actor Act
 	return nil
 }
 
-// Unarchive 恢复归档文章（archived → published）。
-// 仅 SUPER_ADMIN/DEPT_ADMIN 可执行；恢复后文章重新对公众可见，需重建切片。
+// Unarchive 恢复归档文章。未留存适用人群快照的旧文须先复审，通过后再重建切片。
 // 事务内：状态迁移 + outbox 记录 + 审计日志；事务外：直接入队向量化任务（快速路径）。
 func (s *ArticleService) Unarchive(ctx context.Context, articleID int64, actor Actor) error {
 	article, err := s.repo.GetByID(ctx, articleID)
@@ -1052,14 +1058,18 @@ func (s *ArticleService) Unarchive(ctx context.Context, articleID int64, actor A
 	if article.Status != constants.ArticleStatusArchived {
 		return apperrors.Conflict("WIKI_INVALID_STATUS", "仅归档文章可恢复")
 	}
+	target := constants.ArticleStatusPublished
+	if article.LegacySnapshot {
+		target = constants.ArticleStatusPending
+	}
 	err = s.tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.repo.UpdateStatus(ctx, articleID,
-			constants.ArticleStatusArchived, constants.ArticleStatusPublished,
+			constants.ArticleStatusArchived, target,
 			repository.StatusUpdateOpts{}); err != nil {
 			return s.translateArticleStatusErr(ctx, articleID, err)
 		}
 		// 事务内写 outbox：保证向量化任务最终投递，重建切片。
-		if s.outbox != nil {
+		if target == constants.ArticleStatusPublished && s.outbox != nil {
 			if oErr := s.outbox.Insert(ctx, articleID); oErr != nil {
 				return fmt.Errorf("outbox insert on unarchive: %w", oErr)
 			}
@@ -1069,19 +1079,15 @@ func (s *ArticleService) Unarchive(ctx context.Context, articleID int64, actor A
 			OperatorID: actor.UserID,
 			Action:     entity.AuditActionUnarchive,
 			FromStatus: constants.ArticleStatusArchived,
-			ToStatus:   constants.ArticleStatusPublished,
+			ToStatus:   target,
 			Summary:    auditSummary(article),
 		})
 	})
 	if err != nil {
 		return err
 	}
-	// 事务外：直接入队向量化任务（快速路径）。失败仅记录，outbox relay 兜底。
-	if s.vector != nil {
-		if enqErr := s.vector.Enqueue(ctx, articleID); enqErr != nil {
-			slog.ErrorContext(ctx, "wiki: enqueue vectorize on unarchive failed (outbox will retry)",
-				"article_id", articleID, "err", enqErr)
-		}
+	if target == constants.ArticleStatusPublished {
+		s.enqueuePublishedArticle(ctx, articleID)
 	}
 	return nil
 }
@@ -1216,6 +1222,7 @@ func toStaffDTO(a *entity.Article) ArticleStaffDTO {
 		ValidUntil:           a.ValidUntil,
 		ContentRisk:          a.ContentRisk,
 		ReviewOverdue:        a.ReviewOverdue,
+		NeedsLegacyReview:    a.Status == constants.ArticleStatusPending && a.LegacySnapshot,
 		CreatedAt:            a.CreatedAt,
 		UpdatedAt:            a.UpdatedAt,
 	}

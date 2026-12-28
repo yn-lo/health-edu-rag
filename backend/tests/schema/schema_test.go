@@ -41,7 +41,7 @@ var specs = []tableSpec{
 	},
 	{table: "articles", entityType: wikientity.Article{},
 		dbOnlyCols: map[string]bool{"published_applicable_population": true},
-		viewFields: map[string]bool{"DepartmentName": true, "AuthorName": true},
+		viewFields: map[string]bool{"DepartmentName": true, "AuthorName": true, "LegacySnapshot": true},
 	},
 	{table: "article_chunks", entityType: wikientity.ArticleChunk{},
 		dbOnlyCols: map[string]bool{},

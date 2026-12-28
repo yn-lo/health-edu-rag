@@ -63,12 +63,13 @@ test('审核稿与发布快照渲染前都过滤危险 HTML', () => {
 
 test.each(['DOCTOR', 'DEPT_ADMIN', 'SUPER_ADMIN'] as const)('%s 仅显示有权限的待办，部分失败不能显示零', async role => {
   vi.spyOn(staff, 'listCrisisEvents').mockRejectedValue(new Error('网络错误'))
-  const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [], total: 6, page: 1, page_size: 1 })
+  const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [], total: 6, legacy_review_count: 3, page: 1, page_size: 1 })
   const { root, router } = await mount(Dashboard, role)
   await vi.waitFor(() => expect(root.textContent).toContain('加载失败'))
   expect(root.querySelector('a[href="/crisis-events"]')!.querySelector('b')).toBeNull()
   expect(root.querySelector('nav')?.textContent?.includes('管理')).toBe(role !== 'DOCTOR')
   expect(root.textContent?.includes('待审文章')).toBe(role !== 'DOCTOR')
+  expect(root.textContent?.includes('含历史复审 3 篇')).toBe(role !== 'DOCTOR')
   expect(list).toHaveBeenCalledWith(expect.objectContaining({ status: 'draft', only_mine: true }))
   const drafts = root.querySelector<HTMLAnchorElement>('a[href*="only_mine"]')!
   expect(drafts.textContent).toContain('6')
@@ -94,7 +95,7 @@ test('危机事件先查未处理，搜索跨页保留级别且回到首页', as
 })
 
 test('审核先核对版本，展示全文后才可确认发布', async () => {
-  vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [article], total: 43, page: 1, page_size: 20 })
+  vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [article], total: 43, legacy_review_count: 0, page: 1, page_size: 20 })
   vi.spyOn(wiki, 'getMyArticle').mockResolvedValueOnce({ ...article, version: 5 }).mockResolvedValue(article)
   const approve = vi.spyOn(wiki, 'approveArticle').mockResolvedValue({ success: true })
   const { root } = await mount(Review)
@@ -111,8 +112,30 @@ test('审核先核对版本，展示全文后才可确认发布', async () => {
   await vi.waitFor(() => expect(approve).toHaveBeenCalledWith(18, 4))
 })
 
+test('历史复审显示跨页统计，确认时只提交审阅版本，成功后刷新', async () => {
+  const legacy = { ...article, needs_legacy_review: true, applicable_population: '示例人群' }
+  vi.spyOn(wiki, 'listMyArticles')
+    .mockResolvedValueOnce({ items: [legacy], total: 41, legacy_review_count: 21, page: 1, page_size: 20 })
+    .mockResolvedValue({ items: [], total: 0, legacy_review_count: 0, page: 1, page_size: 20 })
+  vi.spyOn(wiki, 'getMyArticle').mockResolvedValue(legacy)
+  const approve = vi.spyOn(wiki, 'approveArticle').mockResolvedValue({ success: true })
+  const { root } = await mount(Review)
+  await vi.waitFor(() => expect(root.textContent).toContain('含历史复审 21 篇'))
+  const row = root.querySelector<HTMLButtonElement>('.staff-row')!
+  expect(row.textContent).toContain('历史复审')
+  row.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('旧版未留存已审核的适用人群'))
+  expect(root.textContent).toContain('示例人群')
+  root.querySelector<HTMLButtonElement>('.staff-actions .ds-btn--primary')!.click()
+  expect(approve).not.toHaveBeenCalled()
+  useDsDialog().confirm()
+  await vi.waitFor(() => expect(root.textContent).toContain('暂无待审核文章'))
+  expect(approve).toHaveBeenCalledWith(18, 4)
+  expect(root.textContent).not.toContain('历史复审')
+})
+
 test('退回时绑定已审阅的版本，版本冲突后返回列表重新审核', async () => {
-  const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [article], total: 1, page: 1, page_size: 20 })
+  const list = vi.spyOn(wiki, 'listMyArticles').mockResolvedValue({ items: [article], total: 1, legacy_review_count: 0, page: 1, page_size: 20 })
   const read = vi.spyOn(wiki, 'getMyArticle').mockResolvedValue(article)
   const reject = vi.spyOn(wiki, 'rejectArticle').mockRejectedValue({ response: { status: 409 } })
   const { root } = await mount(Review)

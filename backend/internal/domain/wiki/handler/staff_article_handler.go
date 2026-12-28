@@ -102,7 +102,7 @@ func (h *StaffArticleHandler) List(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	items, total, err := h.svc.ListMine(r.Context(), service.ListMineInput{
+	items, counts, err := h.svc.ListMine(r.Context(), service.ListMineInput{
 		OnlyMine:     onlyMine,
 		Status:       r.URL.Query().Get("status"),
 		DepartmentID: deptID,
@@ -113,7 +113,10 @@ func (h *StaffArticleHandler) List(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, r, err)
 		return
 	}
-	response.WriteOK(w, pagination.NewResult(items, total, p))
+	response.WriteOK(w, struct {
+		pagination.Result[service.ArticleStaffDTO]
+		LegacyReviewCount int64 `json:"legacy_review_count"`
+	}{pagination.NewResult(items, counts.Total, p), counts.LegacyReview})
 }
 
 // Get GET /api/staff/wiki/articles/{article_id} — 获取单篇文章详情（编辑回填用）。
@@ -389,8 +392,8 @@ func (h *StaffArticleHandler) Archive(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w)
 }
 
-// Unarchive POST /api/staff/wiki/articles/{article_id}/unarchive — 恢复归档文章（archived→published）。
-// 仅管理员可执行；恢复后文章重新对公众可见，自动入队向量化重建切片。
+// Unarchive POST /api/staff/wiki/articles/{article_id}/unarchive — 恢复归档文章（旧版缺快照时进入待审核）。
+// 仅管理员可执行；有审核快照时直接恢复发布并重建切片。
 func (h *StaffArticleHandler) Unarchive(w http.ResponseWriter, r *http.Request) {
 	actor, err := currentActor(r)
 	if err != nil {

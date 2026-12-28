@@ -20,6 +20,7 @@ const published = computed(() => sanitizeHtml(md.render(props.article.published_
     </div>
     <h2>{{ article.title }}</h2>
     <p class="staff-meta">{{ article.department_name }} · {{ article.author_name }}</p>
+    <p v-if="article.needs_legacy_review" class="staff-notice mt-4">历史复审 · 旧版未留存已审核的适用人群。复审通过前，患者无法阅读，问答也不会引用此文。</p>
     <p v-if="article.status === 'draft' && article.review_comment" class="staff-notice mt-4">退回意见 · {{ article.review_comment }}</p>
     <dl class="staff-info">
       <div><dt>适用人群</dt><dd>{{ article.applicable_population || '未填写' }}</dd></div>

@@ -58,6 +58,13 @@ type Article struct {
 	// View 字段（JOIN 填充，写操作忽略）
 	DepartmentName string
 	AuthorName     string
+	LegacySnapshot bool // 已发布过但未留存经审核的适用人群。
+}
+
+// StaffArticleCounts 为相同权限和筛选范围下的文章数及其中待补审的历史文章数。
+type StaffArticleCounts struct {
+	Total        int64
+	LegacyReview int64
 }
 
 // FeaturedRankEntry 科室内置顶序列表项：重排时用于定位相邻置顶文章。

@@ -35,7 +35,7 @@ export function createArticle(data: ArticleCreateRequest) {
 
 /** 获取我的文章列表（契约 §4.4，含草稿/待审核等所有状态） */
 export function listMyArticles(params?: ArticleStaffListParams) {
-  return apiClient<Paginated<ArticleStaff>>('/staff/wiki/articles', { params });
+  return apiClient<Paginated<ArticleStaff> & { legacy_review_count: number }>('/staff/wiki/articles', { params });
 }
 
 /** 获取单篇文章详情（含正文，用于编辑回填） */
