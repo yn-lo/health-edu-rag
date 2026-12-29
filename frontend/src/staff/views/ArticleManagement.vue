@@ -6,8 +6,8 @@
  * - 行内操作统一收进 ⋮ 动作面板，破坏性操作（删除）与常用操作不再同权重
  * API: wikiApi.listMyArticles() + 置顶/归档/删除接口
  */
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import ArticleReader from '@/staff/components/ArticleReader.vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
+import { ARTICLE_STATUS_LABELS } from '@/shared/constants/wiki'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Plus, Trash2, Search, FileText, ChevronUp, ChevronDown,
@@ -38,7 +38,7 @@ const loadingMore = ref(false)
 const searchQuery = ref('')
 const onlyMine = computed(() => route.query.only_mine === 'true')
 const activeTab = computed(() => tabItems.find(tab => tab.key === route.query.status)?.key ?? 'all')
-const preview = ref<ArticleStaff>()
+const showingList = computed(() => route.name === 'staff-articles')
 const failed = ref(false)
 const moreFailed = ref(false)
 
@@ -54,22 +54,19 @@ function canManage(article: ArticleStaff): boolean {
   return user.role === DEPT_ADMIN_ROLE && article.department_id === user.dept_id
 }
 
-const opening = ref(false)
-async function openArticle(article: ArticleStaff) {
-  if (opening.value) return
-  // 列表不含编辑稿正文。无编辑权限时只展示已有的发布快照。
-  if (!canManage(article)) {
-    preview.value = { ...article, review_comment: null }
-    return
-  }
-  opening.value = true
-  try {
-    preview.value = await wikiApi.getMyArticle(article.id)
-  } catch (e) {
-    showFailToast(errmsg(e, '无法读取文章正文，请重试'))
-  } finally {
-    opening.value = false
-  }
+// 列表保留在父路由中。只读同事沿用科室列表返回的发布快照，无需请求编辑稿。
+const readOnlyArticle = computed(() => {
+  const item = articles.value.find(article => article.id === Number(route.params.id))
+  return item && !canManage(item) ? item : undefined
+})
+
+function openArticle(article: ArticleStaff) {
+  // 只读用户刷新详情时可重新请求原列表页，不在历史记录中保存文章内容。
+  const page = Math.floor(articles.value.indexOf(article) / PAGE_SIZE) + 1
+  router.push({
+    name: 'staff-article-detail', params: { id: article.id }, query: route.query,
+    state: canManage(article) ? {} : { readOnlyList: listParams(page) },
+  })
 }
 
 /** 科室筛选仅超管可见；非超管由服务端按本科室隔离 */
@@ -91,14 +88,6 @@ const tabItems = [
   { key: 'draft', label: '草稿' },
   { key: 'archived', label: '已归档' },
 ]
-
-const statusConfig: Record<ArticleStatus, { label: string }> = {
-  published: { label: '已发布' },
-  pending: { label: '待审核' },
-  draft: { label: '草稿' },
-  archived: { label: '已归档' },
-  deleted: { label: '已删除' },
-}
 
 const statusTagType: Record<ArticleStatus, 'success' | 'primary' | 'default'> = {
   published: 'success',
@@ -122,15 +111,19 @@ const hasMore = computed(() => articles.value.length < total.value)
 /** 请求序号：筛选/搜索/并发 loadMore 时丢弃过期响应，避免旧数据覆盖新结果 */
 let requestSeq = 0
 
-async function fetchPage(target: number, replace: boolean, seq: number) {
-  const res = await wikiApi.listMyArticles({
-    page: target,
+function listParams(page: number) {
+  return {
+    page,
     page_size: PAGE_SIZE,
     department_id: scopedDeptId.value,
     only_mine: onlyMine.value || undefined,
     status: activeTab.value === 'all' ? undefined : (activeTab.value as ArticleStatus),
     search: searchQuery.value.trim() || undefined,
-  })
+  }
+}
+
+async function fetchPage(target: number, replace: boolean, seq: number) {
+  const res = await wikiApi.listMyArticles(listParams(target))
   if (seq !== requestSeq) return false
   total.value = res.total
   currentPage.value = target
@@ -364,9 +357,11 @@ watch(deptFilter, () => {
 })
 
 // 状态与搜索走后端过滤（搜索覆盖全部分页，而不是只过滤当前已加载页）
-watch([activeTab, onlyMine], () => {
+watch([showingList, activeTab, onlyMine], ([visible], [wasVisible]) => {
+  if (!visible || (!wasVisible && currentPage.value > 0)) return
+  if (!wasVisible && isSuperAdmin.value) void loadDeptOptions()
   void reload()
-})
+}, { immediate: true })
 let searchTimer: number | undefined
 watch(searchQuery, () => {
   window.clearTimeout(searchTimer)
@@ -375,31 +370,15 @@ watch(searchQuery, () => {
   }, 300)
 })
 onUnmounted(() => window.clearTimeout(searchTimer))
-
-onMounted(async () => {
-  if (isSuperAdmin.value) void loadDeptOptions()
-  await reload()
-})
 </script>
 
 <template>
-  <main class="staff-home staff-library">
+  <RouterView v-if="!showingList" :key="String(route.params.id)" :read-only-article="readOnlyArticle" />
+  <main v-else class="staff-home staff-library">
     <header class="staff-heading">
       <h1>知识库</h1>
       <button class="ds-btn ds-btn--primary" @click="goCreate"><Plus :size="18" />新建文章</button>
     </header>
-    <p v-if="opening" class="staff-state" role="status">正在读取正文…</p>
-    <DsPopup v-if="preview" :show="true" height="88dvh" @update:show="preview = undefined">
-      <div class="staff-preview h-full overflow-y-auto px-4 pb-8" role="dialog" aria-label="文章预览">
-        <div class="staff-line">
-          <button class="staff-link" @click="preview = undefined">关闭</button>
-          <span>{{ statusConfig[preview.status].label }}</span>
-          <button v-if="canManage(preview)" class="staff-link" @click="goEdit(preview.id)">编辑文章</button>
-        </div>
-        <ArticleReader :article="preview" />
-      </div>
-    </DsPopup>
-
     <!-- 搜索 + 科室筛选（超管）：一行内完成，不再叠加统计卡 -->
     <section class="px-[var(--spacer-16)] pt-[var(--spacer-12)] pb-[var(--spacer-8)]">
       <div class="flex items-center gap-[var(--spacer-8)]">
@@ -531,7 +510,7 @@ onMounted(async () => {
                 {{ article.title }}
               </span>
               <span class="ds-list-item__meta">
-                <span class="ds-tag" :class="'ds-tag--' + statusTagType[article.status]">{{ article.needs_legacy_review ? '历史复审' : statusConfig[article.status].label }}</span>
+                <span class="ds-tag" :class="'ds-tag--' + statusTagType[article.status]">{{ article.needs_legacy_review ? '历史复审' : ARTICLE_STATUS_LABELS[article.status] }}</span>
                 <span>{{ article.department_name }}</span>
                 <span>{{ metaText(article) }}</span>
                 <span v-if="article.status === 'draft' && article.review_comment && canManage(article)" class="staff-warning">已退回 · {{ article.review_comment }}</span>
@@ -592,7 +571,7 @@ onMounted(async () => {
             {{ actionArticle?.title }}
           </h2>
           <p class="m-0 mt-[var(--spacer-4)] text-body-xs text-text-tertiary">
-            {{ actionArticle?.department_name }} · {{ actionArticle ? statusConfig[actionArticle.status].label : '' }}
+            {{ actionArticle?.department_name }} · {{ actionArticle ? ARTICLE_STATUS_LABELS[actionArticle.status] : '' }}
           </p>
         </header>
         <div class="flex flex-col">

@@ -1,16 +1,7 @@
 /* 仅 chat.html 引用，弹层挂载在 body，与正文共享字号与配色。 */
 :root {
   --care-gutter: 20px;
-  --care-title: 18px;
   --care-hero: 30px;
-  --reading-font-size: 17px;
-  --reading-line-height: 1.7;
-  --body-base-font-size: 16px;
-  --body-base-line-height: 1.5;
-  --body-sm-font-size: 14px;
-  --body-sm-line-height: 1.55;
-  --body-xs-font-size: 13px;
-  --body-xs-line-height: 1.5;
   --ds-control-height-md: var(--ds-control-height-lg);
   --brand-glow-border: var(--border-neutral-l2);
   --brand-glow-border-strong: var(--bg-brand);
@@ -65,7 +56,7 @@ body:has(.ds-popup-backdrop) { overflow: hidden; }
 .care-muted, .care-paging { font-size: var(--body-sm-font-size); color: var(--text-tertiary); }
 /* 共用导航 */
 .care-between, .care-top, .care-tabs, .care-tools, .care-link, .care-icon, .care-send,
-.care-option, .care-entry-meta, .care-search-row, .care-search, .care-audio, .care-filter,
+.care-option, .care-search-row, .care-search, .care-audio, .care-filter,
 .care-audio button, .feedback-btn, .care-scale, .care-dept, .care-ask, .ref-card {
   display: flex;
   align-items: center;
@@ -291,24 +282,6 @@ body:has(.ds-popup-backdrop) { overflow: hidden; }
   box-shadow: none;
   color: var(--text-default);
 }
-.chat-row .markdown-content, .chat-row .markdown-content :is(p,li),
-.care-article .markdown-body, .care-article .markdown-body :is(p,li) {
-  font-size: var(--reading-font-size);
-  line-height: var(--reading-line-height);
-  overflow-wrap: anywhere;
-}
-.chat-row .markdown-content :is(ol,ul), .care-article .markdown-body :is(ol,ul) {
-  padding-left: 1.55em;
-  margin: .55em 0;
-}
-:is(.markdown-content,.markdown-body) :is(ol,ul) > li { display: list-item; margin: .35em 0; }
-:is(.markdown-content,.markdown-body) ol, :is(.markdown-content,.markdown-body) ol > li { list-style: decimal; }
-:is(.markdown-content,.markdown-body) ul > li { list-style: disc; }
-:is(.markdown-content,.markdown-body) li::before { content: none; }
-:is(.markdown-content,.markdown-body) li::marker { color: var(--text-brand); font-weight: 650; }
-:is(.markdown-content,.markdown-body) :is(h1,h2,h3,h4) { font-size: var(--care-title); line-height: 1.5; font-weight: 650; }
-:is(.markdown-content,.markdown-body) pre { max-width: 100%; white-space: pre-wrap; }
-:is(.markdown-content,.markdown-body) table { display: block; max-width: 100%; overflow-x: auto; }
 .care-thinking { align-items: center; gap: 5px; color: var(--text-tertiary); }
 .markdown-content .cite-chip { padding: 0; background: var(--bg-brand-light); font-size: var(--body-xs-font-size); }
 .markdown-content .cite-chip button { min-width: 26px; min-height: 26px; }
@@ -375,22 +348,13 @@ body:has(.ds-popup-backdrop) { overflow: hidden; }
   color: var(--text-secondary);
 }
 .care-featured { color: var(--bg-brand-active); font-weight: 500; }
-.care-entry-meta { margin-top: 10px; gap: 6px 12px; color: var(--text-tertiary); font-size: var(--body-xs-font-size); flex-wrap: wrap; }
+
 .care-paging { min-height: 50px; display: grid; place-items: center; font-size: var(--body-xs-font-size); }
 .care-article { min-height: 100dvh; background: var(--bg-base-default); }
 .care-article .care-top { position: sticky; top: 0; background: var(--bg-base-default); z-index: 10; border-bottom: 1px solid var(--border-neutral-l1); }
 .care-progress { position: absolute; bottom: 0; left: 0; height: 2px; background: var(--bg-brand); }
-.care-article article { padding: 12px 20px calc(126px + env(safe-area-inset-bottom,0px)); }
+.care-article article { padding-bottom: calc(126px + env(safe-area-inset-bottom,0px)); }
 .care-article .care-between { flex-wrap: wrap; }
-.care-article h2 { margin-block: 10px 15px; font-size: calc(var(--reading-font-size) + 8px); line-height: 1.42; font-weight: 700; text-wrap: balance; }
-.care-article aside { padding-block: 16px; border-block: 1px solid var(--border-neutral-l1); margin: 20px 0; color: var(--text-secondary); font-size: var(--body-base-font-size); }
-.care-article aside p + p { margin-top: 8px; }
-.care-article .markdown-body { margin-top: 24px; }
-.care-article .markdown-body :is(h1,h2,h3) { margin: 22px 0 9px; font-size: calc(var(--reading-font-size) + 3px); }
-.care-article .markdown-body p { color: var(--text-default); }
-.care-cover { width: 100%; margin-bottom: 14px; border-radius: 18px; aspect-ratio: 16/9; object-fit: cover; }
-.care-article-note { margin-top: 32px; display: flex; align-items: baseline; gap: 8px; font-size: var(--body-sm-font-size); color: var(--text-secondary); }
-.care-article-note svg { flex-shrink: 0; }
 .care-article-actions {
   position: fixed;
   bottom: 0;

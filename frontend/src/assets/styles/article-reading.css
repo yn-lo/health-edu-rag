@@ -1,0 +1,50 @@
+/* 患者阅读与医护预览共用标准字号。患者端还可通过阅读设置放大。 */
+:root, #staff-app .article-reading {
+  --care-title: 18px;
+  --reading-font-size: 17px;
+  --reading-line-height: 1.7;
+  --body-base-font-size: 16px;
+  --body-base-line-height: 1.5;
+  --body-sm-font-size: 14px;
+  --body-sm-line-height: 1.55;
+  --body-xs-font-size: 13px;
+  --body-xs-line-height: 1.5;
+}
+
+.article-reading {
+  padding: 12px 20px 28px;
+  background: var(--bg-base-default);
+  color: var(--text-default);
+  font-size: var(--body-base-font-size);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  --brand-glow-border-strong: var(--bg-brand);
+}
+.care-entry-meta { display: flex; align-items: center; margin-top: 10px; gap: 6px 12px; color: var(--text-tertiary); font-size: var(--body-xs-font-size); flex-wrap: wrap; }
+.chat-row .markdown-content, .chat-row .markdown-content :is(p,li),
+.article-reading .markdown-body, .article-reading .markdown-body :is(p,li) {
+  font-size: var(--reading-font-size);
+  line-height: var(--reading-line-height);
+  overflow-wrap: anywhere;
+}
+.chat-row .markdown-content :is(ol,ul), .article-reading .markdown-body :is(ol,ul) {
+  padding-left: 1.55em;
+  margin: .55em 0;
+}
+:is(.markdown-content,.markdown-body) :is(ol,ul) > li { display: list-item; margin: .35em 0; }
+:is(.markdown-content,.markdown-body) ol, :is(.markdown-content,.markdown-body) ol > li { list-style: decimal; }
+:is(.markdown-content,.markdown-body) ul > li { list-style: disc; }
+:is(.markdown-content,.markdown-body) li::before { content: none; }
+:is(.markdown-content,.markdown-body) li::marker { color: var(--text-brand); font-weight: 650; }
+:is(.markdown-content,.markdown-body) :is(h1,h2,h3,h4) { font-size: var(--care-title); line-height: 1.5; font-weight: 650; }
+:is(.markdown-content,.markdown-body) pre { max-width: 100%; white-space: pre-wrap; }
+:is(.markdown-content,.markdown-body) table { display: block; max-width: 100%; overflow-x: auto; }
+.article-reading h2 { margin-block: 10px 15px; font-size: calc(var(--reading-font-size) + 8px); line-height: 1.42; font-weight: 700; text-wrap: balance; }
+.article-reading aside { padding-block: 16px; border-block: 1px solid var(--border-neutral-l1); margin: 20px 0; color: var(--text-secondary); font-size: var(--body-base-font-size); }
+.article-reading aside p + p { margin-top: 8px; }
+.article-reading .markdown-body { margin-top: 24px; }
+.article-reading .markdown-body :is(h1,h2,h3) { margin: 22px 0 9px; font-size: calc(var(--reading-font-size) + 3px); }
+.article-reading .markdown-body p { color: var(--text-default); }
+.care-cover { width: 100%; margin-bottom: 14px; border-radius: 18px; aspect-ratio: 16/9; object-fit: cover; }
+.care-article-note { margin-top: 32px; display: flex; align-items: baseline; gap: 8px; font-size: var(--body-sm-font-size); color: var(--text-secondary); }
+.care-article-note svg { flex-shrink: 0; }

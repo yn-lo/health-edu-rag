@@ -21,6 +21,12 @@ const routes = [
         path: 'articles',
         name: 'staff-articles',
         component: () => import('@/staff/views/ArticleManagement.vue'),
+        children: [{
+          path: ':id(\\d+)',
+          name: 'staff-article-detail',
+          component: () => import('@/staff/views/ArticleDetail.vue'),
+          meta: hideTabBar,
+        }],
       },
       {
         path: 'articles/new',
@@ -242,6 +248,6 @@ export const router = createRouter({
   routes,
   scrollBehavior(to, from, savedPosition) {
     if (savedPosition) return savedPosition
-    if (to.path !== from.path) return { top: 0 }
+    if (to.path !== from.path || to.query.preview === '1') return { top: 0 }
   },
 })

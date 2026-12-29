@@ -1,6 +1,7 @@
 @import './tokens.css';
 @import 'tailwindcss';
 @import './components.css';
+@import './article-reading.css';
 
 /* 字体：纯系统字体栈（零下载），见 tokens.css --font-family-* */
 

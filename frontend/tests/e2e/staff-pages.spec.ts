@@ -307,7 +307,7 @@ test('未保存文章返回可取消，保留内容后仍能保存', async ({ au
   await expect(page).toHaveURL(/\/staff\/articles$/)
 })
 
-test('作者能在草稿、预览和编辑中查看退回意见与完整正文', async ({ page }) => {
+test('作者能在草稿、详情和编辑中查看退回意见与完整正文', async ({ page }) => {
   await injectAuth(page, ACCOUNTS.nurse_liu)
   const title = '退回测试 ' + Date.now()
   const id = await writeArticle(page, '提交审核', title)
@@ -316,7 +316,8 @@ test('作者能在草稿、预览和编辑中查看退回意见与完整正文',
   await injectAuth(reviewer, ACCOUNTS.dept_admin)
   await reviewer.goto('/staff/articles/review')
   await reviewer.getByRole('button', { name: new RegExp(title) }).click()
-  await expect(reviewer.getByRole('article')).toContainText('全科医学科 · nurse_liu')
+  await expect(reviewer.getByRole('article')).toContainText('全科医学科')
+  await expect(reviewer.getByRole('article')).toContainText('nurse_liu')
   await reviewer.getByRole('button', { name: '退回修改' }).click()
   const comment = '请补充参考资料'
   await reviewer.getByLabel('退回原因').fill(comment)
@@ -330,11 +331,155 @@ test('作者能在草稿、预览和编辑中查看退回意见与完整正文',
   const row = page.getByRole('button', { name: new RegExp(title) })
   await expect(row).toContainText(comment)
   await row.click()
-  const preview = page.getByRole('article')
-  await expect(preview).toContainText(comment)
-  await expect(preview).toContainText('流程验证摘要')
-  await expect(preview.locator('.staff-article')).toContainText('示例正文')
+  await expect(page).toHaveURL('/staff/articles/' + id + '?status=draft&only_mine=true')
+  await expect(page.getByRole('region', { name: '文章管理信息' })).toContainText(comment)
+  await expect(page.getByRole('article')).toContainText('流程验证摘要')
+  await expect(page.locator('.markdown-body')).toContainText('示例正文')
+  await expect(page.getByRole('region', { name: '切片检查' })).toHaveCount(0)
   await page.getByRole('button', { name: '编辑文章' }).click()
   await expect(page).toHaveURL('/staff/articles/' + id + '/edit')
   await expect(page.getByText(comment, { exact: false })).toBeVisible()
+})
+
+const published = {
+  id: 64, status: 'published', version: 4, title: '文章排版校对', author_id: 7, author_name: '测试医生',
+  department_name: '全科医学科', department_id: 1, source: '示例资料', applicable_population: '示例读者',
+  summary: '这是文章摘要。', published_at: '2026-12-01T00:00:00Z', view_count: 36, cover_url: '',
+  content_risk: 'normal', updated_at: '2026-12-01T00:00:00Z', featured_rank: 0,
+  content: '<h2>校对要点</h2><p style="text-align: center">示例段落</p><ol><li><p>第一项</p></li><li><p>第二项</p></li></ol>',
+}
+
+test('详情可重试切片失败，区分空结果和有数据，编辑和预览不再加载切片', async ({ page }) => {
+  await seedDoctor(page)
+  await page.setViewportSize({ width: 320, height: 640 })
+  const path = articles + '/' + published.id
+  await page.route('**/api/base/departments', route => route.fulfill({ json: [{ id: 1, name: published.department_name }] }))
+  await page.route('**' + path, route => route.fulfill({ json: published }))
+  let requests = 0
+  await page.route('**' + path + '/chunks', route => {
+    requests++
+    if (requests === 1) return route.fulfill({ status: 403, json: { message: '模拟请求失败' } })
+    const items = requests === 2 ? [] : [{
+      id: 5, chunk_index: 0, version: 4, content: '第一条切片正文', content_hash: '0123456789', created_at: published.published_at,
+    }]
+    return route.fulfill({ json: { items, total: items.length } })
+  })
+  await page.goto('/staff/articles/64')
+  await expect(page.getByRole('heading', { name: '文章详情' })).toBeVisible()
+  await expect(page.getByRole('article')).toContainText('示例段落')
+  const panel = page.getByRole('region', { name: '切片检查' })
+  await page.getByRole('button', { name: '切片', exact: true }).click()
+  await expect(panel).toBeInViewport()
+  await expect(panel.getByRole('alert')).toContainText('切片加载失败')
+  await expect(panel).not.toContainText('暂无切片')
+  await panel.getByRole('button', { name: '重试' }).click()
+  await expect(panel).toContainText('暂无切片')
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await panel.getByRole('button', { name: /共 1 片/ }).click()
+  const first = panel.getByRole('button', { name: /第一条切片正文/ })
+  await first.click()
+  await expect(first).toHaveAttribute('aria-expanded', 'true')
+  await expect(first).toContainText('01234567')
+  await page.route('**' + path + '/revectorize', route => route.fulfill({ json: { success: true } }))
+  await panel.getByRole('button', { name: '重新切片' }).click()
+  const queued = response(page, path + '/revectorize', 'POST')
+  await page.locator('.ds-dialog').getByRole('button', { name: '重新切片' }).click()
+  expect((await queued).status()).toBe(200)
+  await expect(page.getByText(/重新切片任务已提交/)).toBeVisible()
+  await checkWidth(page)
+  await page.getByRole('button', { name: '编辑文章' }).click()
+  await expect(page.getByLabel('文章标题')).toHaveValue(published.title)
+  await page.getByLabel('文章标题').fill('编辑中标题')
+  await page.getByRole('button', { name: '预览' }).click()
+  await expect(page.getByRole('article')).toContainText('编辑中标题')
+  await expect(page.locator('.markdown-body ol li')).toHaveCount(2)
+  await expect(panel).toHaveCount(0)
+  await checkWidth(page)
+  await page.goBack()
+  await expect(page.getByLabel('文章标题')).toHaveValue('编辑中标题')
+  expect(requests).toBe(3)
+})
+
+test('同科室只读详情沿用发布快照，不请求编辑稿和切片', async ({ page }) => {
+  await seedDoctor(page)
+  const item = { ...published, author_id: 9, published_content: '同事已发布的内容', review_comment: '内部意见' }
+  await page.route('**' + articles + '?*', route => route.fulfill({ json: { items: [item], total: 1 } }))
+  const requests: string[] = []
+  page.on('request', req => { if (req.url().includes('/wiki/articles/64')) requests.push(req.url()) })
+  await page.goto('/staff/articles')
+  await page.getByRole('button', { name: /文章排版校对/ }).click()
+  await expect(page.getByRole('article')).toContainText(item.published_content)
+  expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(item.published_content)
+  await page.reload()
+  await expect(page.getByRole('article')).toContainText(item.published_content)
+  await expect(page.locator('main')).not.toContainText('示例段落')
+  await expect(page.getByRole('button', { name: '编辑文章' })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '切片检查' })).toHaveCount(0)
+  expect(requests).toEqual([])
+})
+
+test('知识库详情保留搜索、科室、状态和滚动位置，患者与医护端正文排版一致', async ({ page }) => {
+  await seedAdmin(page)
+  await page.setViewportSize({ width: 360, height: 640 })
+  const items = Array.from({ length: 20 }, (_, i) => ({ ...published, id: 51 + i, title: '排版示例 ' + (51 + i) }))
+  await page.route('**/api/staff/base/departments', route => route.fulfill({ json: [{ id: 1, name: published.department_name, parent_id: null }] }))
+  await page.route('**' + articles + '?*', route => route.fulfill({ json: { items, total: items.length } }))
+  await page.route('**' + articles + '/64', route => route.fulfill({ json: published }))
+  await page.route('**' + articles + '/64/chunks', route => route.fulfill({ json: { items: [], total: 0 } }))
+  await page.goto('/staff/articles?status=published')
+  await page.getByRole('button', { name: '全部科室' }).click()
+  await page.getByRole('listitem').filter({ hasText: /^全科医学科/ }).click()
+  const filtered = page.waitForRequest(req => {
+    const query = new URL(req.url()).searchParams
+    return query.get('search') === '排版' && query.get('department_id') === '1' && query.get('status') === 'published'
+  })
+  await page.getByRole('searchbox').fill('排版')
+  await filtered
+  const row = page.getByRole('button', { name: /排版示例 64/ })
+  await row.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  const position = await page.evaluate(() => window.scrollY)
+  expect(position).toBeGreaterThan(0)
+  await row.click()
+  await expect(page).toHaveURL('/staff/articles/64?status=published')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  await expect(page.getByRole('article')).toContainText(published.title)
+  const layout = () => page.getByRole('article').evaluate(el =>
+    Array.from(el.querySelectorAll('h2, aside, p, ol, li, .care-entry-meta'), node => {
+      const style = getComputedStyle(node)
+      return [node.tagName, node.clientWidth, node.clientHeight, style.fontSize, style.lineHeight, style.color,
+        style.margin, style.padding, style.textAlign, style.listStyleType]
+    }))
+  const staffLayout = await layout()
+  await page.getByRole('button', { name: '返回' }).click()
+  await expect(page.getByRole('searchbox')).toHaveValue('排版')
+  await expect(page.getByRole('button', { name: published.department_name, exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '已发布', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(position)
+  await page.route('**/api/wiki/articles/64', route => route.fulfill({ json: published }))
+  await page.goto('/wiki/article/64')
+  await expect(page.getByRole('article')).toContainText(published.title)
+  expect(await layout()).toEqual(staffLayout)
+})
+
+test('创建时预览自动摘要和未保存的排版，继续编辑保留草稿', async ({ authedPageStaff: page }) => {
+  const writes: string[] = []
+  page.on('request', req => { if (req.url().includes(articles) && req.method() !== 'GET') writes.push(req.url()) })
+  await page.goto('/staff/articles/new')
+  await page.getByLabel('文章标题').fill('文章排版')
+  const body = '文字与标点 & '.repeat(12)
+  await page.locator('.tiptap').fill(body)
+  await page.getByRole('button', { name: '居中' }).click()
+  await page.getByPlaceholder('如 高血压患者、孕产妇，可留空').fill('测试人群')
+  await page.getByRole('button', { name: '预览' }).click()
+  const article = page.getByRole('article')
+  await expect(article).toContainText('文章排版')
+  await expect(article).toContainText('适用人群 测试人群')
+  await expect(article.locator('aside p').last()).toHaveText(body.slice(0, 100))
+  await expect(article.locator('.markdown-body p')).toHaveCSS('text-align', 'center')
+  expect(await page.evaluate(() => JSON.stringify([location.href, localStorage, sessionStorage, history.state]))).not.toContain('文字与标点')
+  await page.getByRole('button', { name: '继续编辑' }).click()
+  await expect(page.locator('.tiptap')).toHaveText(body)
+  await expect(page.getByLabel('文章标题')).toHaveValue('文章排版')
+  expect(writes).toEqual([])
 })

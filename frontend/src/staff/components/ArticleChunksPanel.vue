@@ -1,38 +1,78 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { ChevronDown, Layers, RefreshCw } from '@lucide/vue'
-import { stripHtml, fmtDateTime } from '@/shared'
-import type { ArticleChunk } from '@/shared'
+import { wikiApi, fmtDateTime, type ArticleChunk } from '@/shared'
+import { errmsg } from '@/shared/api/client'
+import { useDsDialog, useDsToast } from '@/shared/composables'
 
-const props = defineProps<{
-  chunks: ArticleChunk[]
-  loading: boolean
-  revectorizing: boolean
-}>()
-
-const emit = defineEmits<{ revectorize: [] }>()
-
+const props = defineProps<{ articleId: number }>()
+const { showConfirmDialog } = useDsDialog()
+const { showSuccessToast, showFailToast } = useDsToast()
+const chunks = ref<ArticleChunk[]>([])
+const loading = ref(true)
+const failed = ref(false)
+const revectorizing = ref(false)
 const expanded = ref(false)
 const expandedChunkId = ref<number | null>(null)
 
-/** 切片最后生成时间（取首片 created_at 作为代理） */
-const createdAt = computed(() => props.chunks[0]?.created_at ?? '')
+async function loadChunks() {
+  loading.value = true
+  failed.value = false
+  expandedChunkId.value = null
+  try {
+    const result = await wikiApi.listArticleChunks(props.articleId)
+    chunks.value = result.items
+  } catch {
+    failed.value = true
+  } finally {
+    loading.value = false
+  }
+}
+
+async function revectorize() {
+  try {
+    await showConfirmDialog({
+      title: '重新切片',
+      message: '将为已发布正文重新生成切片和向量，确认继续吗？',
+      confirmButtonText: '重新切片',
+      cancelButtonText: '取消',
+    })
+  } catch (e) {
+    if (e === 'cancel') return
+    throw e
+  }
+  revectorizing.value = true
+  try {
+    await wikiApi.revectorizeArticle(props.articleId)
+    showSuccessToast('重新切片任务已提交，请稍后刷新查看')
+  } catch (e) {
+    showFailToast(errmsg(e, '重新切片任务提交失败'))
+  } finally {
+    revectorizing.value = false
+  }
+}
+
+onMounted(loadChunks)
 </script>
 
 <template>
-  <section>
-    <div class="staff-line">
-      <h2 class="staff-group-title"><Layers :size="18" />切片状态</h2>
-      <button class="staff-link" :disabled="revectorizing" @click="emit('revectorize')">
-        <RefreshCw :size="15" :class="{ 'animate-spin': revectorizing }" />重新切片
-      </button>
+  <div class="staff-line">
+    <h2 class="staff-group-title"><Layers :size="18" />切片检查</h2>
+    <button v-if="!failed" class="staff-link" :disabled="loading || revectorizing" @click="loadChunks">
+      <RefreshCw :size="15" :class="{ 'animate-spin': loading }" />刷新
+    </button>
+  </div>
+  <div class="staff-panel">
+    <p v-if="loading" class="staff-state" role="status">正在加载切片…</p>
+    <div v-else-if="failed" class="staff-state" role="alert">
+      切片加载失败
+      <button class="staff-link" @click="loadChunks">重试</button>
     </div>
-    <div class="staff-panel">
-      <p v-if="loading" class="staff-state">加载中…</p>
-      <p v-else-if="!chunks.length" class="staff-warning p-4">暂无切片，向量化可能失败，可尝试重新切片。</p>
-      <button v-else class="staff-row" :aria-expanded="expanded" @click="expanded = !expanded">
-        <span class="grow">共 {{ chunks.length }} 片 · 版本 v{{ chunks[0]?.version }}
-          <small v-if="createdAt">生成于 {{ fmtDateTime(createdAt) }}</small>
+    <p v-else-if="!chunks.length" class="staff-warning p-4">暂无切片。刚发布的文章可能仍在处理中，请稍后刷新。</p>
+    <template v-else>
+      <button class="staff-row" :aria-expanded="expanded" @click="expanded = !expanded">
+        <span class="grow">共 {{ chunks.length }} 片 · 版本 v{{ chunks[0]!.version }}
+          <small>生成于 {{ fmtDateTime(chunks[0]!.created_at) }}</small>
         </span>
         <ChevronDown :size="18" :class="{ 'rotate-180': expanded }" />
       </button>
@@ -42,10 +82,13 @@ const createdAt = computed(() => props.chunks[0]?.created_at ?? '')
           <span class="staff-icon">{{ chunk.chunk_index + 1 }}</span>
           <span class="min-w-0">
             <small>{{ chunk.content_hash.slice(0, 8) }}</small>
-            <span class="text-body-sm" :class="{ 'line-clamp-2': expandedChunkId !== chunk.id }">{{ stripHtml(chunk.content) }}</span>
+            <span class="text-body-sm whitespace-pre-wrap" :class="{ 'line-clamp-2': expandedChunkId !== chunk.id }">{{ chunk.content }}</span>
           </span>
         </button>
       </template>
-    </div>
-  </section>
+    </template>
+  </div>
+  <button v-if="!loading && !failed" class="staff-link ml-auto" :disabled="revectorizing" @click="revectorize">
+    {{ revectorizing ? '提交中…' : '重新切片' }}
+  </button>
 </template>

@@ -92,7 +92,7 @@ onMounted(load)
 <template>
   <main class="staff-page">
     <AppHeader :title="draft ? '审阅正文' : '文章审核'" @back="back" />
-    <div class="staff-content">
+    <div :class="{ 'staff-content': !draft }">
       <template v-if="draft">
         <ArticleReader :article="draft" />
         <footer class="staff-save staff-compose-actions">

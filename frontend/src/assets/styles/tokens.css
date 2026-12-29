@@ -176,7 +176,10 @@
   --heading-display-sm-font-weight: 600;
   --heading-display-sm-line-height: 48px;
   --heading-display-sm-letter-spacing: -0.02em;
+}
 
+/* 医护端的文章阅读区沿用患者端基础配色。 */
+:root, :where(#staff-app .article-reading) {
   /* ── background ────────────────────────────────────────── */
   --bg-base-default: #FFFFFF;
   --bg-base-secondary: #F5F5F5;
@@ -241,7 +244,9 @@
   --border-neutral-l3: rgba(115, 115, 115, 0.36);
   --border-contrast: #000000;
   --border-brand: #6366F1;
+}
 
+:root {
   /* ── accent（图表/标签辅助色） ────────────────────────── */
   --accent-teal: #00B983;
   --accent-coral: #FF6B45;
