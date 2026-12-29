@@ -181,3 +181,14 @@ func TestConversationSelection(t *testing.T) {
 		t.Fatal("换题不能选取无关历史")
 	}
 }
+
+func TestAssessmentStageTasks(t *testing.T) {
+	for _, task := range []string{"day_before_surgery", "postop_stage_unknown", "general"} {
+		if err := validateContext(rag.Assessment{Relation: "new", Task: task, ResolvedQuestion: "本轮问题"}, 0); err != nil {
+			t.Errorf("unexpected task error for %q: %v", task, err)
+		}
+	}
+	if err := validateContext(rag.Assessment{Relation: "new", Task: "aftercare", ResolvedQuestion: "本轮问题"}, 0); !errors.Is(err, rag.ErrAssessmentInvalid) {
+		t.Error("ambiguous stage assignment accepted")
+	}
+}

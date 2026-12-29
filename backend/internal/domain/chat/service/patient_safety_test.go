@@ -588,7 +588,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: tc.source}}}
 			model := &mockStreamer{ready: true, tokens: []string{tc.answer}}
 			reviewer := &mockOutputReviewer{review: allowReview()}
-			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RelatedTurns: []int{1}, Task: "aftercare", ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RelatedTurns: []int{1}, Task: "postop_stage_unknown", ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
 			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
 			svc.clarificationEnabled = true
 			in := newStreamInput(question)
@@ -624,7 +624,7 @@ func TestEvidenceCorrectionIsBounded(t *testing.T) {
 }
 
 func TestShortPreparationExcludesLongPlansAndSchedules(t *testing.T) {
-	focus := taskFocus["preparation"]
+	focus := taskFocus["day_before_surgery"]
 	for _, draft := range []string{"请提前四周开始准备。", "术晨六点服药。", "22:00禁食。", "术前晚停药。", "２２：００禁食。"} {
 		if !incompatiblePreparation(focus, draft) || incompatiblePreparation(continuationFocus, draft) {
 			t.Errorf("术前准备限定处理错误 %s", draft)
@@ -646,12 +646,12 @@ func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
 	checker := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, Reason: "CONFLICT|同一阶段冲突"}}
 	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true},
 		&mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-	_, _, failure, err := svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "aftercare"}, nil, chunks, "出院后保留出院记录。[资料1]")
+	_, _, failure, err := svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "postop_stage_unknown"}, nil, chunks, "出院后保留出院记录。[资料1]")
 	if err != nil || failure != "conflict" || len(checker.evidence) != 2 {
 		t.Fatalf("完整候选须参与独立冲突复核: %s %v", failure, err)
 	}
 	checker.called = false
-	_, _, failure, err = svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "aftercare"}, nil, chunks, "术后请保留记录。[资料3]")
+	_, _, failure, err = svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "postop_stage_unknown"}, nil, chunks, "术后请保留记录。[资料3]")
 	if err != nil || failure != "citation" || checker.called {
 		t.Fatal("不得引用生成阶段未提供的资料编号")
 	}

@@ -38,8 +38,10 @@ const assessSystemPrompt = `你是医院健康宣教平台的"理解与审查"�
 - relation: new | follow_up | supplement | correction | switch | return。首问必为 new。
 - related_turns: 还原当前问题所需的历史轮号数组（整数，从1开始，仅使用提供的轮号）。首问或换题为 []。延续、补充、纠正、回到旧主题时选择相关轮次，包括仍有效的时间和对象。
 - resolved_question: 字符串。按患者原话还原的完整问题，保留口吻、否定、时间、人群、询问目的、格式和限制，不能补造病情。最多500字。
-- task: general | procedure | names | definition | preparation | aftercare。分别为普通问题、操作步骤、只列名称、解释概念、临近手术通用准备、术后阶段未明确的泛问。
-- standalone_query: 字符串，用于知识库检索的独立问题
+- task: general | procedure | names | definition | day_before_surgery | postop_stage_unknown。
+  分别为普通问题、操作步骤、只列名称、解释概念、仅手术前一日的通用准备、仅术后阶段未知的泛问。
+  已说明在院、出院、居家等阶段或问某项具体护理时，用 general 或对应的具体任务，禁止选 postop_stage_unknown。
+- standalone_query: 紧凑的知识库检索主题。聚焦目标章节，把相对日期换成相对于事件的阶段，保留专名、否定和适用条件。用资料中常见的书面术语表达口语，去掉语气、格式要求和无关背景。
 - clarification_question: 缺少的最关键条件，只能是 subject（对象或指代）、procedure（术式）、stage（恢复阶段）、time（时间）、department（科室）之一，或 null
 - risk_evidence: 字符串数组，触发风险判定的患者原话片段（附类别），最多 5 条
 - recommended_action: retrieve | clarify | restricted | emergency | crisis | reject
@@ -86,7 +88,7 @@ const clarificationPrompt = `
    已明确病种及阶段、仅问术语或操作步骤、结合历史提问即可理解的短追问，应检索作答，不再追问无关病史。
    已给出科室和手术时间、想知道术前通用准备，或明确询问文章内容时，检索对应主题。不得推断具体术式或个人医嘱。
    先区分延续、补充条件和新主题。上一轮问术后注意事项，本轮补充疾病或手术名称时，独立问题保留疾病和“术后注意事项”。
-   这类问题可以分阶段介绍通用宣教，不假定患者已经出院。补充了疾病但没有明确恢复阶段时，允许检索有限定的通用宣教，task=aftercare；
+   这类问题可以分阶段介绍通用宣教，不假定患者已经出院。补充了疾病但没有明确恢复阶段时，允许检索有限定的通用宣教，task=postop_stage_unknown；
    只问“里面的某项”时保留上轮资料主题；问术前一天的准备时保留时间限定。遇到明确纠正、换题，采用新限定，不拼入无关旧问题。`
 
 // LLMAssessor 统一理解与审查的 LLM 实现（rag.Assessor）。
@@ -200,7 +202,7 @@ func validateContext(a rag.Assessment, n int) error {
 		}
 	}
 	switch a.Task {
-	case "general", "procedure", "names", "definition", "preparation", "aftercare":
+	case "general", "procedure", "names", "definition", "day_before_surgery", "postop_stage_unknown":
 	default:
 		return fmt.Errorf("%w: invalid task", rag.ErrAssessmentInvalid)
 	}
