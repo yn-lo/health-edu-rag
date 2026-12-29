@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -118,6 +119,11 @@ func chunkContents(chunks []rag.Chunk) []string {
 	return out
 }
 
+// 旧索引可能从承接上文的指代句开始。召回顺序不等于原文顺序，不能用相邻命中替它补条件。
+// 宁可舍弃整片，也不让模型猜测适用范围或把同一切片后半段误当成前提。
+var missingCondition = regexp.MustCompile(
+	`^(?:【章节：[^】\n]+】\s*)?(?:若|如|如果)?(?:出现|遇到|发生|针对|对于|有)?(?:这种|此种|上述|以上|这些|此类)(?:情况|情形|现象|症状|表现|并发症)`)
+
 // groupChunksByArticle 按 article_id 归并命中切片，使引用编号以"文章"为单位。
 // 目的：与前端"参考来源"列表（按 article_id 去重）语义一致——同一篇文章的多个命中切片
 // 合并为一条，编号 = 文章首次出现顺序，避免"列表 1 条、正文却引用 [资料3]"的错位。
@@ -128,7 +134,7 @@ func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
 	out := make([]rag.Chunk, 0, len(chunks))
 	index := make(map[string]int, len(chunks))
 	for _, c := range chunks {
-		if strings.TrimSpace(c.Content) == "" {
+		if text := strings.TrimSpace(c.Content); text == "" || missingCondition.MatchString(text) {
 			continue
 		}
 		key := strings.TrimSpace(c.ArticleID)

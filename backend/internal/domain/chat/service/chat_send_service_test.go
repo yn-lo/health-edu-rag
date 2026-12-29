@@ -398,6 +398,22 @@ func TestNormalizeCitations(t *testing.T) {
 // ============================================================================
 
 func TestGroupChunksByArticle(t *testing.T) {
+	t.Run("缺前提的旧切片不可借同篇其他命中补足", func(t *testing.T) {
+		complete := rag.Chunk{ArticleID: "1", ChunkID: "b", Content: "头晕时请坐下。出现这种情况要联系工作人员。"}
+		chunks := []rag.Chunk{
+			{ArticleID: "1", ChunkID: "a", Content: " 出现这种情况，我们应注意以下几点。"},
+			complete,
+			{ArticleID: "2", Content: "【章节：注意事项】\n如有上述症状，请联系工作人员。"},
+		}
+		got := groupChunksByArticle(chunks)
+		if len(got) != 1 || got[0].Content != complete.Content || got[0].ChunkID != "b" {
+			t.Fatalf("归并误用缺前提片段，得到 %+v", got)
+		}
+		if len(groupChunksByArticle(chunks[:1])) != 0 {
+			t.Fatal("仅缺前提片段命中时不应生成回答")
+		}
+	})
+
 	t.Run("同篇文章多切片_归并为一条_分数取最大_风险不稀释", func(t *testing.T) {
 		chunks := []rag.Chunk{
 			{ChunkID: "c1", ArticleID: "1", Content: "切口护理", Score: 0.71, VecScore: 0.71, ContentRisk: "normal"},

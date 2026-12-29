@@ -388,8 +388,13 @@ func questionText(message string) string {
 func clarificationFor(message string) string {
 	message = questionText(message)
 	switch {
+	case strings.Contains(message, "伤口") || strings.Contains(message, "切口"):
+		return rag.ClarificationPrompt() + "现在是术后第几天？想了解日常护理，还是伤口出现了变化？"
 	case strings.Contains(message, "术后"):
 		return rag.ClarificationPrompt() + "做的是什么手术？现在是术后第几天，是否已出院？"
+	case strings.Contains(message, "术前") || strings.Contains(message, "手术前") ||
+		(strings.Contains(message, "手术") && strings.Contains(message, "准备")):
+		return rag.ClarificationPrompt() + "准备做哪种手术？想了解术前检查、物品准备，还是其他事项？"
 	case strings.Contains(message, "复诊"):
 		return rag.ClarificationPrompt() + "您准备去哪个科室复诊？有预约检查项目吗？"
 	case strings.Contains(message, "收藏"):

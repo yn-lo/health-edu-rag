@@ -372,6 +372,8 @@ func TestTargetedClarifications(t *testing.T) {
 		{"术后康复要注意什么", rag.ActionRetrieve, "手术"},
 		{"关于《肺部手术》（第1版），术后康复要注意什么？", rag.ActionRetrieve, "手术"},
 		{"复诊要带什么？", rag.ActionClarify, "科室"},
+		{"那我回家以后，伤口怎么护理？", rag.ActionClarify, "伤口"},
+		{"明天去做胸外科手术，今天要准备些什么？", rag.ActionClarify, "术前检查"},
 		{"关于《如何在知识库中收藏文章，稍后继续阅读？》（第1版），怎么收藏这篇文章？", rag.ActionClarify, "收藏"},
 		{"关于《术后康复》（第1版），怎么收藏这篇文章？", rag.ActionClarify, "我的收藏"},
 		{"如何在知识库中收藏文章，稍后继续阅读？", rag.ActionReject, "我的收藏"},
