@@ -690,3 +690,41 @@ func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
 		t.Fatal("不得引用生成阶段未提供的资料编号")
 	}
 }
+
+func TestProcedureOrderDespitePositiveReview(t *testing.T) {
+	const question = "呼吸训练器怎么用？请说简单点。"
+	const source = "持续深吸气，并保持黄球在best标识位置，移开咬口，平静呼气。"
+	const reversed = "持续深吸气，移开咬口，平静呼气；保持黄球在 BEST 标识位置 [资料1]。"
+	checker := &mockOutputReviewer{review: allowReview()}
+	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true},
+		&mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	chunks := []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: source}}
+	for _, tc := range []struct{ draft, issue string }{
+		{reversed, "step_order"}, {source + "[资料1]", ""},
+	} {
+		final, _, issue, err := svc.checkDraft(t.Context(), "外科", question, resolveFocus(question, nil, false), nil, chunks, tc.draft)
+		if err != nil || issue != tc.issue || (final == "") != (issue != "") || !checker.called {
+			t.Fatalf("步骤顺序判断有误 %q %v", issue, err)
+		}
+	}
+	if corrections["step_order"] == "" {
+		t.Fatal("操作错序应允许按原文重新生成一次")
+	}
+}
+
+func TestProcedureOrderRequiresUnambiguousPhrases(t *testing.T) {
+	const swapped = "检查连接状态，放好操作工具。"
+	for _, tc := range []struct {
+		focus, source string
+		reversed      bool
+	}{
+		{continuationFocus + procedureFocus, "放好操作工具，检查连接状态。", true},
+		{procedureFocus, "放好操作工具。检查连接状态。", false},
+		{procedureFocus, "放好操作工具，检查连接状态，放好操作工具。", false},
+		{continuationFocus, "放好操作工具，检查连接状态。", false},
+	} {
+		if reversedProcedure(tc.focus, swapped, []entity.Reference{{Content: tc.source}}) != tc.reversed {
+			t.Errorf("操作顺序判断不符合预期 %s", tc.source)
+		}
+	}
+}

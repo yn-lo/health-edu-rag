@@ -110,10 +110,11 @@ const retryInstruction = "\n重新作答。优先从最相关的一份资料中�
 
 // 只允许修正依据或引用问题。诊疗越界、规则拦截、资料冲突和审核异常均不重试。
 var corrections = map[string]string{
-	"citation":  "核对编号，不得使用未提供的来源。",
-	"evidence":  "删除无法逐字核实的细节，尤其是数字、频次、因果关系。",
-	"scope":     "先点明资料的适用条件，只回答条件明确的部分，不把某一阶段的要求推广给所有人。",
-	"off_topic": "回到本轮任务，保留前一问中仍适用的主题和恢复阶段。",
+	"step_order": "逐字摘录原文中连续的操作说明，不要分组重排。",
+	"citation":   "核对编号，不得使用未提供的来源。",
+	"evidence":   "删除无法逐字核实的细节，尤其是数字、频次、因果关系。",
+	"scope":      "先点明资料的适用条件，只回答条件明确的部分，不把某一阶段的要求推广给所有人。",
+	"off_topic":  "回到本轮任务，保留前一问中仍适用的主题和恢复阶段。",
 }
 
 func evidenceFailure(reason string) string {
@@ -187,6 +188,9 @@ func (s *ChatSendService) checkDraft(ctx context.Context, dept, question, focus 
 		return "", nil, "reviewer", err
 	}
 	if review.Pass() {
+		if reversedProcedure(focus, final, refs) {
+			return "", nil, "step_order", nil
+		}
 		if focus == postOpFocus && !coversPostOp(final, refs) {
 			return "", nil, "off_topic", nil
 		}

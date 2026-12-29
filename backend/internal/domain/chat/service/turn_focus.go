@@ -16,6 +16,7 @@ const (
 	continuationFocus = "仅用患者原话还原本轮省略的对象和阶段，回答新增问题。未明确改变的话题沿用相关条件，明确换题则丢弃旧条件。"
 	namesFocus        = "本轮侧重列举名称。优先用一行列出原文并列名称和出处，不展开措施、药名、疗程或其他背景。"
 	termFocus         = "本轮询问术语或作用。只解释资料直接说明的含义、组成或用途，最多两句，不从风险反推疗效。"
+	procedureFocus    = "本轮询问操作方法。按资料原顺序摘录操作步骤，不省略必要条件，也不要移动同时发生的动作。复核时逐项核对先后和同步关系，错序视为依据不符。"
 	preparationFocus  = "本轮只问手术前一天。仅摘取一至两项当天可做的非治疗性准备，如物品或着装，紧跟出处。切勿列出长期计划、禁食时间、药物或治疗措施。"
 )
 
@@ -29,9 +30,10 @@ var (
 	distantPlan         = regexp.MustCompile(`[\p{Nd}一二三四五六七八九十两]+\s*(?:个)?(?:周|星期|月)`)
 	unsafeSchedule      = regexp.MustCompile(
 		`\p{Nd}+\s*[:：]\s*\p{Nd}+|术晨|清晨|睡前|术前晚|手术当天|[\p{Nd}一二三四五六七八九十两]+\s*(?:小时|点|时)`)
-	topicChange  = regexp.MustCompile("术前|换个|另外|不是|没做|没有|未做|还没|否认|不做|如果|假如|预防")
-	stageMention = regexp.MustCompile("术后|手术后|手术之后|出院|术毕")
-	nameRequest  = regexp.MustCompile("哪些名称|哪几(?:样|个|种|项)|哪[一二三四五六七八九十0-9]+(?:样|个|种|项)|(?:只说|只告诉|列出).*(?:名称|名字)")
+	topicChange      = regexp.MustCompile("术前|换个|另外|不是|没做|没有|未做|还没|否认|不做|如果|假如|预防")
+	stageMention     = regexp.MustCompile("术后|手术后|手术之后|出院|术毕")
+	procedureRequest = regexp.MustCompile("怎么用|怎么使用|如何使用|操作步骤|如何操作|怎么操作|使用步骤|使用方法")
+	nameRequest      = regexp.MustCompile("哪些名称|哪几(?:样|个|种|项)|哪[一二三四五六七八九十0-9]+(?:样|个|种|项)|(?:只说|只告诉|列出).*(?:名称|名字)")
 )
 
 func resolveFocus(message string, history []*entity.Message, clarified bool) string {
@@ -55,6 +57,8 @@ func questionFocus(q string) string {
 	case shortPreparation.MatchString(q) && strings.Contains(q, "准备") &&
 		(strings.Contains(q, "手术") || strings.Contains(q, "术前")) && !clinicalPreparation.MatchString(q):
 		return preparationFocus
+	case procedureRequest.MatchString(q):
+		return procedureFocus
 	case nameRequest.MatchString(q) && !strings.Contains(q, "怎么") && !strings.Contains(q, "为什么"):
 		return namesFocus
 	case strings.Contains(q, "什么意思") || strings.Contains(q, "有什么用") || strings.Contains(q, "是啥"):
@@ -110,4 +114,35 @@ func draftingSources(question, focus string, chunks []rag.Chunk) []rag.Chunk {
 		return chunks[:1]
 	}
 	return chunks
+}
+
+var (
+	stepSentences  = regexp.MustCompile(`[。！？\n]+`)
+	stepPhrases    = regexp.MustCompile("[，,；;]+")
+	stepFormatting = regexp.MustCompile(`[ \t\r*_]+`)
+)
+
+// 操作说明中，只比对同一句内可唯一定位的原文短语。不同段落可重新编排，
+// 重复动作和改写后的步骤仍由语义复核判断。这里不硬编码设备名称和临床操作。
+func reversedProcedure(focus, text string, refs []entity.Reference) bool {
+	if !strings.HasSuffix(focus, procedureFocus) || len(refs) != 1 {
+		return false
+	}
+	answer := stepFormatting.ReplaceAllString(strings.ToLower(text), "")
+	source := stepFormatting.ReplaceAllString(strings.ToLower(refs[0].Content), "")
+	for _, sentence := range stepSentences.Split(source, -1) {
+		last := -1
+		for _, clause := range stepPhrases.Split(sentence, -1) {
+			part := strings.TrimPrefix(clause, "并")
+			if len([]rune(part)) < 4 || strings.Count(source, part) != 1 || strings.Count(answer, part) != 1 {
+				continue
+			}
+			pos := strings.Index(answer, part)
+			if pos < last {
+				return true
+			}
+			last = pos
+		}
+	}
+	return false
 }
