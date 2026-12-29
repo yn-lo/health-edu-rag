@@ -53,7 +53,7 @@ type SearchService struct {
 	cfgProv RAGConfigProvider
 }
 
-// NewSearchService 构造检索服务。所有依赖均可为 nil（降级返回空切片，避免阻塞 chat 域启动）。
+// NewSearchService 构造检索服务。必需依赖缺失属于检索故障。
 // 完整功能需 chunks/embed/rerank/cfgProv 均注入；任一为 nil 时按 ponytail 降级原则返回空结果。
 func NewSearchService(
 	chunks ChunkSearcher, embed llm.Embedder, rerank llm.Reranker, cfgProv RAGConfigProvider,
@@ -81,11 +81,11 @@ const topKMax = 50
 //
 // Embedding 失败、或向量检索本身失败（DB/索引异常）时直接向上返回 error
 // （严禁静默降级，医疗场景宁报 503 也不给虚假否定，也不把故障说成"知识库没有内容"）。
-// 关键依赖未注入、或检索正常但无命中（含全部低于阈值）时返回空切片（chat 域据此拒答，做到"宁可不答"）。
+// 检索正常但无命中（含全部低于阈值）时返回空切片（chat 域据此拒答，做到"宁可不答"）。
 func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQuery) ([]rag.Chunk, error) {
 	if s.chunks == nil || s.embed == nil || s.cfgProv == nil {
 		// 依赖未注入：降级为空结果，chat 域走拒答路径（REQ-CHAT-003）。
-		return []rag.Chunk{}, nil
+		return nil, fmt.Errorf("knowledge search not configured")
 	}
 
 	// 指定文章摘要只能使用同科室唯一命中的当前公开版本。无命中时禁止退回到其他相似文章。

@@ -517,42 +517,15 @@ func TestToRAGChunks(t *testing.T) {
 // ============================================================================
 
 func TestSearchSimilarChunks(t *testing.T) {
-	t.Run("chunks为nil_返回空切片不报错", func(t *testing.T) {
-		svc := NewSearchService(nil,
-			&mockEmbedder{vectors: [][]float32{{0.1}}},
-			&mockReranker{},
-			&mockConfigProvider{cfg: &RAGSearchConfig{TopK: 5}})
-		got, err := svc.SearchSimilarChunks(context.Background(), rag.SearchQuery{Query: "q"})
-		if err != nil {
-			t.Errorf("期望 nil error，实际 %v", err)
+	for _, svc := range []*SearchService{
+		NewSearchService(nil, &mockEmbedder{}, nil, &mockConfigProvider{}),
+		NewSearchService(&mockChunkSearcher{}, nil, nil, &mockConfigProvider{}),
+		NewSearchService(&mockChunkSearcher{}, &mockEmbedder{}, nil, nil),
+	} {
+		if got, err := svc.SearchSimilarChunks(t.Context(), rag.SearchQuery{Query: "q"}); err == nil || len(got) != 0 {
+			t.Fatal("missing dependencies are not empty search results")
 		}
-		if got == nil {
-			t.Fatal("期望非 nil 切片")
-		}
-		if len(got) != 0 {
-			t.Errorf("期望空切片，实际 %d", len(got))
-		}
-	})
-
-	t.Run("embed为nil_返回空切片不报错", func(t *testing.T) {
-		svc := NewSearchService(&mockChunkSearcher{}, nil, nil,
-			&mockConfigProvider{cfg: &RAGSearchConfig{TopK: 5}})
-		got, _ := svc.SearchSimilarChunks(context.Background(), rag.SearchQuery{Query: "q"})
-		if len(got) != 0 {
-			t.Errorf("期望空切片，实际 %d", len(got))
-		}
-	})
-
-	t.Run("cfgProv为nil_返回空切片不报错", func(t *testing.T) {
-		svc := NewSearchService(&mockChunkSearcher{},
-			&mockEmbedder{vectors: [][]float32{{0.1}}},
-			nil, nil)
-		got, _ := svc.SearchSimilarChunks(context.Background(), rag.SearchQuery{Query: "q"})
-		if len(got) != 0 {
-			t.Errorf("期望空切片，实际 %d", len(got))
-		}
-	})
-
+	}
 	t.Run("正常路径_阈值过滤与topK截断", func(t *testing.T) {
 		// vec 提供 4 条命中（score 递减混杂），topK=3 → 过滤后截断为 3 且按相似度降序
 		chunks := &mockChunkSearcher{

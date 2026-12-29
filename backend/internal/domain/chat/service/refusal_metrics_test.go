@@ -208,7 +208,7 @@ func TestStream_RejectReason_RAGPaths(t *testing.T) {
 			knowledge: &mockKnowledgeSearcher{chunks: []rag.Chunk{chunk}},
 			streamer:  &mockStreamer{ready: true, tokens: []string{"请遵医嘱服用。[资料1]"}},
 			reviewer: &mockOutputReviewer{review: rag.OutputReview{
-				BoundaryOK: false, EvidenceSupported: true,
+				BoundaryOK: false, Issue: "boundary",
 			}},
 			input: "降压药剂量怎么安排", wantCode: constants.ResultRejected,
 			wantReason: constants.RejectReasonReviewRejected,
@@ -222,7 +222,7 @@ func TestStream_RejectReason_RAGPaths(t *testing.T) {
 			wantReason: constants.RejectReasonReviewUnavailable,
 		},
 		{
-			name: "正常回答", reviewer: &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}, assessor: &mockAssessor{},
+			name: "正常回答", reviewer: &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}, assessor: &mockAssessor{},
 			knowledge: &mockKnowledgeSearcher{chunks: []rag.Chunk{chunk}},
 			streamer:  &mockStreamer{ready: true, tokens: []string{"规律服药。[资料1]"}},
 			input:     "高血压怎么控制", wantCode: constants.ResultAnswered,

@@ -3,7 +3,7 @@ package service
 import (
 	"fmt"
 	"math"
-	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,20 +65,16 @@ func trimHistoryForTokens(history []*entity.Message, currentQuery string, budget
 // 提示词体积不可控（管理员可配 4K 字人格 + 代码护栏），必须从预算里扣，不能只看历史与切片。
 func generationBudget(systemPrompt, currentQuery string) int {
 	budget := constants.TokenBudgetGenerate - estimateTokens(systemPrompt) - estimateTokens(currentQuery)
-	if budget < minGenerationBudget {
-		return minGenerationBudget
-	}
-	return budget
+	return max(budget, 0)
 }
 
-// trimChunksForTokens 按 token 预算从尾部（相似度最低）丢弃检索切片。
-// 至少保留 1 条：切片是答案的唯一依据，全部丢掉会让模型无资料可依。
-// 单条切片超预算时仍保留该条，超过模型输入硬上限时整轮拒答。
+// 预留编号、适用人群和标题的开销。仅按完整片段裁剪，不切断原文。
 func trimChunksForTokens(chunks []rag.Chunk, budget int) []rag.Chunk {
-	total := estimateChunks(chunks)
-	for len(chunks) > 1 && total > budget {
-		total -= estimateTokens(chunks[len(chunks)-1].Content)
-		chunks = chunks[:len(chunks)-1]
+	for i, doc := range numberedEvidence(chunkContents(chunks)) {
+		budget -= estimateTokens(doc)
+		if budget < 0 {
+			return chunks[:i]
+		}
 	}
 	return chunks
 }
@@ -101,27 +97,50 @@ func toLLMMessages(in []*entity.Message) []llm.Message {
 	return out
 }
 
-// chunkContents 提取（已按文章归并的）资料内容用于审核证据，过滤空/纯空白内容（编号由审核侧按序添加）。
+// chunkContents 按本轮片段顺序构造审核与匹配共用的证据。
 func chunkContents(chunks []rag.Chunk) []string {
 	out := make([]string, 0, len(chunks))
+	var previous rag.Chunk
 	for _, c := range chunks {
 		if strings.TrimSpace(c.Content) == "" {
 			continue
 		}
 		body := c.Content
+		if previous.ArticleID != "" && previous.ArticleID == c.ArticleID && c.Index > previous.Index+1 {
+			body = "【原文不连续】" + body
+		}
 		if c.ApplicablePopulation != "" {
 			body = "适用人群：" + c.ApplicablePopulation + "\n" + body
 		}
 		if title := strings.TrimSpace(c.ArticleTitle); title != "" {
 			body = "《" + title + "》\n" + body
 		}
+		previous = c
 		out = append(out, body)
 	}
 	return out
 }
 
-var missingCondition = regexp.MustCompile(
-	`^(?:【章节：[^】\n]+】\s*)?(?:若|如|如果)?(?:出现|遇到|发生|针对|对于|有)?(?:这种|此种|上述|以上|这些|此类)(?:情况|情形|现象|症状|表现|并发症)`)
+// 保持文章首次命中顺序，片段编号留到审核结束后再换成展示编号。
+func orderedEvidence(chunks []rag.Chunk) []rag.Chunk {
+	order := map[string]int{}
+	for _, c := range chunks {
+		if _, found := order[c.ArticleID]; !found {
+			order[c.ArticleID] = len(order)
+		}
+	}
+	out := slices.DeleteFunc(chunks, func(c rag.Chunk) bool { return strings.TrimSpace(c.Content) == "" })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ArticleID != out[j].ArticleID {
+			return order[out[i].ArticleID] < order[out[j].ArticleID]
+		}
+		return out[i].Index < out[j].Index
+	})
+	return slices.CompactFunc(out, func(a, b rag.Chunk) bool {
+		return a.ChunkID != "" && a.ChunkID == b.ChunkID && a.ArticleID == b.ArticleID &&
+			a.ArticleVersion == b.ArticleVersion
+	})
+}
 
 // 保留文章首次命中的相关性顺序。每篇文章内只按发布时的原文序号阅读。
 func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
@@ -146,10 +165,6 @@ func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
 		var merged rag.Chunk
 		last := -1
 		for _, c := range parts {
-			contiguous := merged.Content != "" && c.Index == last+1
-			if !contiguous && missingCondition.MatchString(strings.TrimSpace(c.Content)) {
-				continue
-			}
 			if merged.Content == "" {
 				merged = c
 			} else {
@@ -174,11 +189,8 @@ func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
 	return out
 }
 
-// chunkContentsForLLM 构造送入生成模型的参考资料：每条（已按文章归并）资料加稳定编号 [资料N]
-// 与文章标题，使模型可在答案中用 [资料N] 内联引用，且编号与审核侧证据、references 顺序、
-// 前端参考来源列表保持一致（可溯源）。过滤规则与 chunkContents 完全一致，保证两侧"第 N 条"指向同一资料。
-func chunkContentsForLLM(chunks []rag.Chunk) []string {
-	docs := chunkContents(chunks)
+func numberedEvidence(evidence []string) []string {
+	docs := slices.Clone(evidence)
 	for i, doc := range docs {
 		docs[i] = fmt.Sprintf("[资料%d]\n%s", i+1, doc)
 	}
@@ -243,8 +255,8 @@ func deptIDPtr(selectedDeptID *int64, conv *entity.Conversation) *int64 {
 
 func estimateChunks(chunks []rag.Chunk) int {
 	total := 0
-	for _, c := range chunks {
-		total += estimateTokens(c.Content)
+	for _, doc := range numberedEvidence(chunkContents(chunks)) {
+		total += estimateTokens(doc)
 	}
 	return total
 }

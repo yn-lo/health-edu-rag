@@ -83,3 +83,10 @@ func (s *ChatSendService) verifyHistory(ctx context.Context, sess *Session, st *
 	st.historySources = refs
 	return nil
 }
+
+func (s *ChatSendService) checkPriorSources(ctx context.Context, sess *Session, st *ragStreamState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return verifyConversationSources(ctx, s.knowledge, sess.DeptID, st.historySources, nil)
+}

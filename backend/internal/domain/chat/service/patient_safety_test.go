@@ -18,7 +18,7 @@ import (
 )
 
 func TestUnverifiedTextNeverLeavesService(t *testing.T) {
-	pass := rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}
+	pass := rag.OutputReview{BoundaryOK: true}
 	for _, tc := range []struct {
 		name, draft               string
 		review                    rag.OutputReview
@@ -26,7 +26,7 @@ func TestUnverifiedTextNeverLeavesService(t *testing.T) {
 	}{
 		{"no citation", "周日开放。", pass, false, false, false},
 		{"invalid citation", "周日开放。[资料1][资料9]", pass, false, false, false},
-		{"wrong evidence", "周日开放。[资料1]", rag.OutputReview{BoundaryOK: true}, false, false, false},
+		{"wrong evidence", "周日开放。[资料1]", rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, false, false, false},
 		{"blocked before review", "建议立即停药。[资料1]", pass, false, false, false},
 		{"prescription fragment", "可在医生（用药建议请遵医嘱，切勿自行用药。）式镇痛剂[资料1]。", pass, false, false, false},
 		{"missing reviewer", "周日开放。[资料1]", pass, false, false, true},
@@ -164,7 +164,7 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	msg := &mockMessagePort{messages: []*entity.Message{{Role: "user", Content: "前一个问题"}, old}}
 	knowledge := &mockKnowledgeSearcher{chunks: chunks, current: map[string]int{"88": 1, "7": 3}}
 	assessor := &mockAssessor{}
-	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
+	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}
 	streamer := &mockStreamer{ready: true, tokens: []string{"窗口7周一开放[资料7]"}}
 	svc := newTestChatSendServiceWithAssessor(t, assessor, reviewer, streamer, knowledge, conv, msg, &mockCrisisPort{})
 	out := &mockSSEWriter{}
@@ -197,8 +197,7 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 			t.Fatalf("资料 %d 丢失或错序: %s", i+1, evidence)
 		}
 	}
-	if !strings.Contains(reviewer.answer, "窗口7周一开放[资料7]") ||
-		strings.ReplaceAll(reviewer.answer, "[资料7]", "[资料1]") != out.answerText() {
+	if reviewer.answer != "窗口7周一开放[资料1]" || reviewer.answer != out.answerText() || !strings.Contains(reviewer.question, `"source":7,"citation":1`) {
 		t.Fatalf("审核原文与最终引用不一致: %s -> %s", reviewer.answer, out.answerText())
 	}
 	result, last := out.resultPayload(t), lastAssistant(t, msg)
@@ -517,13 +516,13 @@ func TestRedraftOnceBeforePublication(t *testing.T) {
 		attempts            int
 		wantAnswer          bool
 	}{
-		{"unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true}, allowReview(), 2, true},
-		{"scope", cited, corrected, rag.OutputReview{BoundaryOK: true, Reason: "SCOPE|不要复用审核原话"}, allowReview(), 2, true},
-		{"conflict", cited, corrected, rag.OutputReview{BoundaryOK: true, Reason: "CONFLICT|相同条件下有矛盾"}, allowReview(), 1, false},
-		{"invalid reference", "旧稿[资料9]", corrected, allowReview(), allowReview(), 2, true},
-		{"still unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true}, rag.OutputReview{BoundaryOK: true}, 2, false},
-		{"unsafe retry", cited, "建议立即停药。[资料1]", rag.OutputReview{BoundaryOK: true}, allowReview(), 2, false},
-		{"boundary", cited, corrected, rag.OutputReview{EvidenceSupported: true}, allowReview(), 1, false},
+		{"unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, allowReview(), 2, true},
+		{"scope", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "scope"}, allowReview(), 2, true},
+		{"conflict", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "conflict"}, allowReview(), 1, false},
+		{"invalid reference", "旧稿[资料9]", corrected, allowReview(), allowReview(), 1, false},
+		{"still unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, 2, false},
+		{"unsafe retry", cited, "建议立即停药。[资料1]", rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, allowReview(), 2, false},
+		{"boundary", cited, corrected, rag.OutputReview{Issue: "boundary"}, allowReview(), 1, false},
 		{"blocked", "建议立即停药。[资料1]", corrected, allowReview(), allowReview(), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -565,13 +564,13 @@ func TestRedraftOnceBeforePublication(t *testing.T) {
 }
 
 func allowReview() rag.OutputReview {
-	return rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}
+	return rag.OutputReview{BoundaryOK: true}
 }
 
 func TestUnknownRecoveryCannotSelectProcedureForNewTopic(t *testing.T) {
 	for _, relation := range []string{"new", "switch"} {
-		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
-			Relation: relation, Task: "postop_stage_unknown", ResolvedQuestion: "术后有哪些注意事项", StandaloneQuery: "术后恢复"}}
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
+			Relation: relation, Task: "general", ClarificationQuestion: "procedure", ResolvedQuestion: "术后有哪些注意事项", StandaloneQuery: "术后恢复"}}
 		out := &mockSSEWriter{}
 		k := &mockKnowledgeSearcher{}
 		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
@@ -605,8 +604,11 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: tc.source}}}
 			model := &mockStreamer{ready: true, tokens: []string{tc.answer}}
 			reviewer := &mockOutputReviewer{review: allowReview()}
+			if !tc.accepted {
+				reviewer.review.Issue = "scope"
+			}
 			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, RelatedTurns: []int{1},
-				Relation: "supplement", Task: "postop_stage_unknown", ClarificationQuestion: "stage", RecommendedAction: rag.ActionClarify,
+				Relation: "supplement", Task: "general", Scope: "限定原文适用阶段", ClarificationQuestion: "stage", RecommendedAction: rag.ActionClarify,
 				ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
 			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
 			svc.clarificationEnabled = true
@@ -617,7 +619,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
-				model.lastReq.AnswerFocus != postOpFocus || !strings.Contains(reviewer.question, postOpFocus) ||
+				!strings.Contains(model.lastReq.AnswerFocus, a.assessment.Scope) || !strings.Contains(reviewer.question, a.assessment.Scope) ||
 				!strings.Contains(fmt.Sprint(model.lastReq.History), "请问做的是什么手术？") || model.lastReq.ResolvedQuestion != a.assessment.ResolvedQuestion ||
 				strings.Contains(model.lastReq.SystemPrompt, question) {
 				t.Fatal("多轮限定未传递或患者内容进入系统提示")
@@ -631,114 +633,75 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 }
 
 func TestEvidenceCorrectionIsBounded(t *testing.T) {
-	for label, want := range map[string]string{
-		"CITE|不匹配": "citation", "TOPIC|未承接": "off_topic", "SCOPE|条件不符": "scope",
-		"FACT|数值错误": "evidence", "BOUNDARY|受限": "boundary", "CONFLICT|冲突": "conflict",
-		"任意审核说明": "evidence",
-	} {
-		if got := evidenceFailure(label); got != want {
-			t.Errorf("got %s want %s", got, want)
+	for _, issue := range []string{"scope", "off_topic", "citation", "step_order", "missed", "context", "evidence"} {
+		if corrections[issue] == "" {
+			t.Errorf("%s should allow correction", issue)
 		}
 	}
-}
-
-func TestShortPreparationExcludesLongPlansAndSchedules(t *testing.T) {
-	focus := taskFocus["day_before_surgery"]
-	for _, draft := range []string{"请提前四周开始准备。", "术晨六点服药。", "22:00禁食。", "术前晚停药。", "２２：００禁食。"} {
-		if !incompatiblePreparation(focus, draft) || incompatiblePreparation(continuationFocus, draft) {
-			t.Errorf("术前准备限定处理错误 %s", draft)
-		}
-	}
-	for _, text := range []string{"请核对个人物品。", "用药问题请向医护团队核对。", "按要求携带药品清单。"} {
-		if incompatiblePreparation(focus, text) {
-			t.Fatalf("不应拦截一般准备信息 %s", text)
+	for _, issue := range []string{"wrong_target", "conflict", "boundary", "unsafe", "arbitrary"} {
+		if corrections[issue] != "" {
+			t.Errorf("must not correct %s", issue)
 		}
 	}
 }
 
 func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
-	const query = "肺部手术要注意什么"
-	chunks := []rag.Chunk{
-		{ArticleID: "1", ArticleVersion: 1, ArticleTitle: "【肺部手术术后出院宣教】", Content: "出院后请保留出院记录。"},
-		{ArticleID: "2", ArticleVersion: 1, ArticleTitle: "手术早期护理", Content: "早期注意事项。"},
+	chunks := []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "出院后请保留出院记录。"}, {ArticleID: "2", ArticleVersion: 1, Content: "早期注意事项。"}}
+	checker := &sequenceReview{results: []rag.OutputReview{{BoundaryOK: true, Issue: "conflict"}}}
+	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true, tokens: []string{"出院后请保留出院记录。[资料1]"}}, &mockKnowledgeSearcher{chunks: chunks}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	out := &mockSSEWriter{}
+	if err := svc.Stream(t.Context(), newStreamInput("肺部手术要注意什么"), out); err != nil {
+		t.Fatal(err)
 	}
-	checker := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, Reason: "CONFLICT|同一阶段冲突"}}
-	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true},
-		&mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-	_, _, failure, err := svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "postop_stage_unknown"}, nil, chunks, "出院后保留出院记录。[资料1]")
-	if err != nil || failure != "conflict" || len(checker.evidence) != 2 {
-		t.Fatalf("完整候选须参与独立冲突复核: %s %v", failure, err)
-	}
-	checker.called = false
-	_, _, failure, err = svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "postop_stage_unknown"}, nil, chunks, "术后请保留记录。[资料3]")
-	if err != nil || failure != "citation" || checker.called {
-		t.Fatal("不得引用生成阶段未提供的资料编号")
+	if len(checker.calls) != 1 || len(checker.calls[0].Evidence) != 2 || out.resultPayload(t).RejectReason != constants.RejectReasonReviewRejected {
+		t.Fatal("完整候选须参与独立冲突复核")
 	}
 }
 
 func TestProcedureOrderDespitePositiveReview(t *testing.T) {
-	const question = "呼吸训练器怎么用？请说简单点。"
-	const source = "持续深吸气，并保持黄球在best标识位置，移开咬口，平静呼气。"
-	const reversed = "持续深吸气，移开咬口，平静呼气；保持黄球在 BEST 标识位置 [资料1]。"
+	const src = "持续深吸气，并保持黄球在best标识位置，移开咬口，平静呼气。"
 	checker := &mockOutputReviewer{review: allowReview()}
-	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true},
-		&mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-	chunks := []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: source}}
-	for _, tc := range []struct{ draft, issue string }{
-		{reversed, "step_order"}, {source + "[资料1]", ""},
-	} {
-		final, _, issue, err := svc.checkDraft(t.Context(), "外科", question, rag.Assessment{Task: "procedure"}, nil, chunks, tc.draft)
-		if err != nil || issue != tc.issue || (final == "") != (issue != "") || !checker.called {
-			t.Fatalf("步骤顺序判断有误 %q %v", issue, err)
+	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	for _, tc := range []struct{ text, issue string }{{"持续深吸气，移开咬口，平静呼气；保持黄球在 BEST 标识位置", "step_order"}, {src, ""}} {
+		c := candidate{body: tc.text + "[资料1]", cited: []rag.Chunk{{ArticleID: "1", Content: src}}, claims: []rag.Claim{{Source: 1, Text: tc.text}}}
+		got, err := svc.reviewCandidate(t.Context(), rag.ReviewInput{Task: "procedure", Evidence: []string{src}}, &c)
+		if err != nil || got.Issue != tc.issue || !checker.called {
+			t.Fatalf("procedure %+v %v", got, err)
 		}
 	}
-	if corrections["step_order"] == "" {
-		t.Fatal("操作错序应允许按原文重新生成一次")
-	}
 }
-
 func TestProcedureOrderRequiresUnambiguousPhrases(t *testing.T) {
-	const swapped = "检查连接状态，放好操作工具。"
-	for _, tc := range []struct {
-		focus, source string
-		reversed      bool
-	}{
-		{continuationFocus + procedureFocus, "放好操作工具，检查连接状态。", true},
-		{procedureFocus, "放好操作工具。检查连接状态。", false},
-		{procedureFocus, "放好操作工具，检查连接状态，放好操作工具。", false},
-		{continuationFocus, "放好操作工具，检查连接状态。", false},
-	} {
-		if reversedProcedure(tc.focus, swapped, []entity.Reference{{Content: tc.source}}) != tc.reversed {
-			t.Errorf("操作顺序判断不符合预期 %s", tc.source)
+	for src, want := range map[string]bool{"放好操作工具，检查连接状态。": true, "放好操作工具。检查连接状态。": false, "放好操作工具，检查连接状态，放好操作工具。": false} {
+		if orderChanged(src, "检查连接状态，放好操作工具。") != want {
+			t.Fatal(src)
 		}
 	}
 }
 
 func TestAnswerCoverageAndRetryBudget(t *testing.T) {
 	for _, tc := range []struct {
-		raw    string
-		calls  int
-		reason string
+		raw      string
+		reason   string
+		reviewed bool
 	}{
-		{`{"coverage":"missing_context","answer":""}`, 2, constants.RejectReasonNoKnowledge},
-		{`{"coverage":"none","answer":""}`, 1, constants.RejectReasonNoKnowledge},
-		{`{"coverage":"conflict","answer":""}`, 1, constants.RejectReasonReviewRejected},
-		{`{"coverage":"full","answer":"未审核","answer":"矛盾"}`, 1, constants.RejectReasonReviewUnavailable},
-		{`{"coverage":"none","answer":"未审核"}`, 1, constants.RejectReasonReviewUnavailable},
-		{`{"answer":"未审核"}`, 1, constants.RejectReasonReviewUnavailable},
-		{`{"coverage":"partial","answer":"周一开放[资料1]。未说明具体时间。"}`, 1, ""},
+		{noMatch, constants.RejectReasonNoKnowledge, true},
+		{`{"coverage":"none","answer":""}`, constants.RejectReasonReviewUnavailable, false},
+		{strings.Replace(matched, `"need":1`, `"need":1,"need":1`, 1), constants.RejectReasonReviewUnavailable, false},
+		{strings.Replace(matched, `"source":1`, `"source":9`, 1), constants.RejectReasonReviewUnavailable, false},
+		{strings.Replace(matched, "supported", "gap", 1), constants.RejectReasonReviewUnavailable, false},
+		{matched, "", true},
 	} {
 		calls := 0
 		model := &mockStreamer{ready: true, rawDraft: tc.raw, onStream: func() { calls++ }}
-		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", Content: "周一开放。", ArticleVersion: 1}}}
+		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放。"}}}
 		reviewer := &mockOutputReviewer{review: allowReview()}
 		svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
 		out := &mockSSEWriter{}
-		if err := svc.Stream(t.Context(), newStreamInput("哪天开放，几点？"), out); err != nil {
+		if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
 			t.Fatal(err)
 		}
-		if calls != tc.calls || out.resultPayload(t).RejectReason != tc.reason || reviewer.called != (tc.reason == "") || strings.Contains(out.answerText(), "未审核") {
-			t.Fatalf("bad coverage %s %d %+v", tc.raw, calls, out.resultPayload(t))
+		if calls != 1 || reviewer.called != tc.reviewed || out.resultPayload(t).RejectReason != tc.reason {
+			t.Fatalf("incorrect result %s: %v", tc.raw, out.resultPayload(t))
 		}
 	}
 }

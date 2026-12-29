@@ -16,13 +16,15 @@ type fakeJSONCompleter struct {
 	raw    string
 	err    error
 	prompt string
+	input  string
 	calls  int
 }
 
 func (f *fakeJSONCompleter) CompleteJSON(
-	_ context.Context, prompt, _ string, _ time.Duration,
+	_ context.Context, prompt, input string, _ time.Duration,
 ) (string, error) {
 	f.prompt = prompt
+	f.input = input
 	f.calls++
 	if f.err != nil {
 		return "", f.err
@@ -51,7 +53,7 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	  "medication_change_request": true,
 	  "context_sufficient": true,
 	  "out_of_domain": false,
-	  "relation":"new","related_turns":[],"task":"general","resolved_question":"完整问题","standalone_query": "高血压患者能否自行加倍降压药剂量",
+	  "subject":"本人","scope":"","conditions":[],"needs":[],"task":"general","resolved_question":"完整问题","standalone_query": "高血压患者能否自行加倍降压药剂量",
 	  "clarification_question": null,
 	  "risk_evidence": [],
 	  "recommended_action": "restricted"
@@ -105,56 +107,53 @@ func TestLLMAssessor_FailuresDegradeToInvalid(t *testing.T) {
 	}
 }
 
-// TestLLMOutputReviewer_PassAndFail 语义审核通过/不通过判定。
+const decisionOK = `{"boundary_ok":true,"task":"ok","claims":[{"issue":"ok","source":1}],"needs":[{"issue":"answered","source":1}]}`
+
+func reviewSample() rag.ReviewInput {
+	return rag.ReviewInput{Question: "几时开放", Answer: "周一[资料1]", Needs: []string{"开放时间"}, Claims: []rag.Claim{{Need: 1, Source: 1}}, Evidence: []string{"周一开放", "二", "三", "四", "五", "六", "第七份原文"}}
+}
 func TestLLMOutputReviewer_PassAndFail(t *testing.T) {
-	pass := NewLLMOutputReviewer(&fakeJSONCompleter{
-		raw: `{"boundary_ok":true,"evidence_supported":true,"reason":"均有资料支持"}`,
-	})
-	got, err := pass.ReviewAnswer(context.Background(), "问题", "答案", []string{"资料"})
-	if err != nil {
-		t.Fatalf("期望成功，实际 %v", err)
+	for _, ok := range []bool{true, false} {
+		raw := decisionOK
+		if !ok {
+			raw = strings.Replace(raw, "true", "false", 1)
+		}
+		c := &fakeJSONCompleter{raw: raw}
+		got, err := NewLLMOutputReviewer(c).ReviewAnswer(t.Context(), reviewSample())
+		if err != nil || got.Pass() != ok || !strings.Contains(c.input, "第七份原文") {
+			t.Fatalf("unexpected review %+v %v", got, err)
+		}
 	}
-	if !got.Pass() {
-		t.Error("两项均为 true 时应通过")
-	}
-
-	fail := NewLLMOutputReviewer(&fakeJSONCompleter{
-		raw: `{"boundary_ok":false,"evidence_supported":true,"reason":"给出个体化剂量"}`,
-	})
-	got, err = fail.ReviewAnswer(context.Background(), "问题", "把药量翻倍", []string{"资料"})
-	if err != nil {
-		t.Fatalf("期望成功，实际 %v", err)
-	}
-	if got.Pass() {
-		t.Error("boundary_ok=false 时不应通过")
-	}
-
 }
 
-// TestLLMOutputReviewer_Unavailable 审核不可用时返回 ErrOutputReviewUnavailable，
-// 调用方据此不展示未经审核的答案。
 func TestLLMOutputReviewer_Unavailable(t *testing.T) {
-	r := NewLLMOutputReviewer(&fakeJSONCompleter{err: errors.New("timeout")})
-	_, err := r.ReviewAnswer(context.Background(), "问题", "答案", nil)
-	if !errors.Is(err, rag.ErrOutputReviewUnavailable) {
-		t.Errorf("错误应包装 ErrOutputReviewUnavailable，实际 %v", err)
+	for _, bad := range []string{
+		strings.Replace(decisionOK, `"source":1`, `"source":1,"source":2`, 1),
+		strings.Replace(decisionOK, `"source":1`, `"source":13`, 1),
+		strings.Replace(decisionOK, `"answered"`, `"gap"`, 1),
+		strings.Replace(decisionOK, `{"issue":"answered","source":1}`, "", 1),
+		strings.Replace(decisionOK, `{"issue":"ok","source":1}`, "", 1),
+		strings.Replace(decisionOK, `"ok"`, `"`+strings.Repeat("长", 350)+`"`, 1),
+		decisionOK + "{}", "",
+	} {
+		client := &fakeJSONCompleter{raw: bad}
+		if bad == "" {
+			client.err = errors.New("timeout")
+		}
+		if _, err := NewLLMOutputReviewer(client).ReviewAnswer(t.Context(), reviewSample()); !errors.Is(err, rag.ErrOutputReviewUnavailable) {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }
-
-func TestReviewerDoesNotTruncateSeventhSource(t *testing.T) {
-	input := buildReviewUserContent("问题", "回答[资料7]", []string{"一", "二", "三", "四", "五", "六", "第七份原文"})
-	if !strings.Contains(input, "[资料7] 第七份原文") {
-		t.Fatal("missing cited evidence")
-	}
-}
-
-func TestLongReviewerExplanationRetainsDecision(t *testing.T) {
-	for _, flag := range []string{"false", "true"} {
-		raw := `{"boundary_ok":true,"evidence_supported":` + flag + `,"reason":"` + strings.Repeat("证", 350) + `"}`
-		r := NewLLMOutputReviewer(&fakeJSONCompleter{raw: raw})
-		got, err := r.ReviewAnswer(t.Context(), "问题", "回答", []string{"片段"})
-		if err != nil || got.Pass() != (flag == "true") || got.Reason != strings.Repeat("证", 300) {
-			t.Fatalf("expected unchanged decision with bounded reason: %v %v", got.Pass(), err)
+func TestVerifiesNegativeDecision(t *testing.T) {
+	in := reviewSample()
+	in.Answer = ""
+	in.Claims = nil
+	for _, raw := range []string{`{"boundary_ok":true,"task":"ok","claims":[],"needs":[{"issue":"missed","source":1}]}`,
+		`{"boundary_ok":true,"task":"ok","claims":[],"needs":[{"issue":"gap","source":0}]}`} {
+		got, err := NewLLMOutputReviewer(&fakeJSONCompleter{raw: raw}).ReviewAnswer(t.Context(), in)
+		if err != nil || got.Pass() == strings.Contains(raw, "missed") {
+			t.Errorf("negative review %+v %v", got, err)
 		}
 	}
 }
@@ -183,12 +182,36 @@ func TestConversationSelection(t *testing.T) {
 }
 
 func TestAssessmentStageTasks(t *testing.T) {
-	for _, task := range []string{"day_before_surgery", "postop_stage_unknown", "general"} {
+	for _, task := range []string{"procedure", "repeat", "general"} {
 		if err := validateContext(rag.Assessment{Relation: "new", Task: task, ResolvedQuestion: "本轮问题"}, 0); err != nil {
 			t.Errorf("unexpected task error for %q: %v", task, err)
 		}
 	}
 	if err := validateContext(rag.Assessment{Relation: "new", Task: "aftercare", ResolvedQuestion: "本轮问题"}, 0); !errors.Is(err, rag.ErrAssessmentInvalid) {
 		t.Error("ambiguous stage assignment accepted")
+	}
+}
+
+func TestSelectOnlyPatientFactsAndUniqueAssistantTarget(t *testing.T) {
+	history := []rag.AssessTurn{{Role: "user", Content: "我父亲上月出院"}, {Role: "assistant", Content: "甲。乙。\n历史资料1：甲文\n历史资料2：乙文"},
+		{Role: "user", Content: "换我本人，昨天入院"}}
+	a := rag.Assessment{RelatedTurns: []int{1}, Conditions: []string{"上月出院"}, Target: "历史资料2"}
+	if err := validateSelections(a, "回到第一问", history); err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range []string{"昨天入院", "甲文", "从未出院", ""} {
+		a.Conditions = []string{fact}
+		if err := validateSelections(a, "回到第一问", history); err == nil {
+			t.Fatal(fact)
+		}
+	}
+	a.Conditions = nil
+	a.Target = "乙。"
+	if err := validateSelections(a, "请重复第二项", history); err != nil {
+		t.Fatal(err)
+	}
+	history[1].Content = "乙。乙。"
+	if err := validateSelections(a, "请重复第二项", history); err == nil {
+		t.Fatal("不能沿用歧义目标")
 	}
 }

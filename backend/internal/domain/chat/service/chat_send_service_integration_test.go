@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +59,7 @@ func (m *mockDeptResolver) ResolveDefault(_ context.Context) (rag.Department, er
 // --- mockKnowledgeSearcher ---
 
 type mockKnowledgeSearcher struct {
+	query       rag.SearchQuery
 	current     map[string]int
 	versionErr  error
 	versionDept int64
@@ -84,6 +86,7 @@ func (m *mockKnowledgeSearcher) CurrentVersions(_ context.Context, ids []string,
 }
 
 func (m *mockKnowledgeSearcher) SearchSimilarChunks(_ context.Context, q rag.SearchQuery) ([]rag.Chunk, error) {
+	m.query = q
 	m.lastQuery = q.Query
 	if m.onSearch != nil {
 		m.onSearch()
@@ -132,6 +135,9 @@ func (m *mockAssessor) AssessAndRewrite(
 	if a.StandaloneQuery == "" {
 		a.StandaloneQuery = message
 	}
+	if len(a.Needs) == 0 {
+		a.Needs = []string{message}
+	}
 	return a, nil
 }
 
@@ -147,9 +153,13 @@ type mockOutputReviewer struct {
 }
 
 func (m *mockOutputReviewer) ReviewAnswer(
-	_ context.Context, question, answer string, evidence []string,
+	_ context.Context, in rag.ReviewInput,
 ) (rag.OutputReview, error) {
-	m.question, m.answer, m.evidence = question, answer, evidence
+	data, err := json.Marshal(in)
+	if err != nil {
+		return rag.OutputReview{}, err
+	}
+	m.question, m.answer, m.evidence = string(data), in.Answer, in.Evidence
 	m.called = true
 	if m.err != nil {
 		return rag.OutputReview{}, m.err
@@ -189,7 +199,17 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 		}
 		raw := m.rawDraft
 		if raw == "" && len(m.tokens) > 0 && strings.TrimSpace(strings.Join(m.tokens, "")) != "" {
-			data, err := json.Marshal(answerDraft{Coverage: "full", Answer: strings.Join(m.tokens, "")})
+			text := strings.Join(m.tokens, "")
+			source := 0
+			if markers := citeMarkerRe.FindAllStringSubmatch(text, -1); len(markers) == 1 {
+				n, err := strconv.Atoi(markers[0][1])
+				if err != nil {
+					panic(err)
+				}
+				source = n
+				text = strings.Replace(text, markers[0][0], "", 1)
+			}
+			data, err := json.Marshal(answerDraft{Items: []match{{Need: 1, State: "supported", Claims: []statement{{Text: text, Source: source}}}}})
 			if err != nil {
 				panic(err)
 			}
@@ -700,7 +720,7 @@ func newTestChatSendService(
 	tx := mockTxRunner{}
 
 	return NewChatSendService(
-		dept, safetyIn, safetyOut, &mockAssessor{}, &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}, knowledge,
+		dept, safetyIn, safetyOut, &mockAssessor{}, &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}, knowledge,
 		streamer,
 		conv, msg, crisis, &noopCrisisNotifier{},
 		locker, tx, nil, // ring=nil -> 匿名退化为单轮（无历史）
@@ -1344,7 +1364,7 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assessor := &mockAssessor{}
-			reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
+			reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}
 			streamer := &mockStreamer{ready: true, tokens: []string{"一般宣教内容。[资料1]"}}
 			searches := 0
 			k := &mockKnowledgeSearcher{onSearch: func() { searches++ }}
@@ -1571,8 +1591,7 @@ func TestStream_MedicationQuestion_DeferredReviewBeforeShow(t *testing.T) {
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"把药量翻倍", "服用即可。[资料1]"}}
 	reviewer := &mockOutputReviewer{review: rag.OutputReview{
-		BoundaryOK: false, EvidenceSupported: true,
-		Reason: "给出个体化用药建议",
+		BoundaryOK: false, Issue: "boundary",
 	}}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, reviewer, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
@@ -1608,7 +1627,7 @@ func TestStream_MedicationQuestion_ReviewPass_ShowsFullAnswer(t *testing.T) {
 		chunks: []rag.Chunk{{ChunkID: "c1", ArticleVersion: 1, ArticleID: "a1", Content: "资料", Score: 0.9, VecScore: 0.9}},
 	}
 	streamer := &mockStreamer{ready: true, tokens: []string{"通常建议", "遵医嘱服用。[资料1]"}}
-	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
+	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, reviewer, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
 	out := &mockSSEWriter{}
@@ -1755,7 +1774,7 @@ func TestStream_DeferredInterrupted_DoesNotPersistUnreviewedAnswer(t *testing.T)
 		tokens: []string{"把药量翻倍", "服用即可。[资料1]"},
 		midErr: errors.New("upstream reset"),
 	}
-	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
+	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}
 	msg := &mockMessagePort{}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, reviewer, streamer, knowledge, &mockConversationPort{}, msg, &mockCrisisPort{})

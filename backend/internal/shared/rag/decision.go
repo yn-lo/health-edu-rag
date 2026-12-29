@@ -38,7 +38,7 @@ func DecodeDecision(raw string, target any, required ...string) error {
 				return err
 			}
 			if slices.Contains(evidence, nil) {
-				return errors.New("null risk evidence")
+				return errors.New("null decision element")
 			}
 		}
 		if seen[name] || (string(value) == "null" && name != "clarification_question") {
@@ -53,13 +53,13 @@ func DecodeDecision(raw string, target any, required ...string) error {
 }
 
 func checkDecisionFields(seen map[string]bool, required []string) error {
-	if len(seen) != len(required) {
-		return errors.New("invalid decision fields")
-	}
 	for _, field := range required {
 		if !seen[field] {
 			return fmt.Errorf("missing %s", field)
 		}
+	}
+	if len(seen) != len(required) {
+		return errors.New("invalid decision fields")
 	}
 	return nil
 }

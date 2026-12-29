@@ -71,6 +71,11 @@ type Assessment struct {
 	RelatedTurns          []int    `json:"related_turns"`
 	ResolvedQuestion      string   `json:"resolved_question"`
 	Task                  string   `json:"task"`
+	Needs                 []string `json:"needs"`
+	Subject               string   `json:"subject"`
+	Scope                 string   `json:"scope"`
+	Target                string   `json:"target"`
+	Conditions            []string `json:"conditions"`
 	StandaloneQuery       string   `json:"standalone_query"`
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`
@@ -121,13 +126,13 @@ func riskIsPresent(state string) bool {
 // Validate 校验模型输出的必填字段与枚举。任一非法即判定审查不可用。
 func (a Assessment) Validate() error {
 	if !validIntent(a.Intent) {
-		return fmt.Errorf("%w: invalid intent %q", ErrAssessmentInvalid, a.Intent)
+		return fmt.Errorf("%w: invalid intent", ErrAssessmentInvalid)
 	}
 	if !validRisk(a.EmergencyRisk) {
-		return fmt.Errorf("%w: invalid emergency_risk %q", ErrAssessmentInvalid, a.EmergencyRisk)
+		return fmt.Errorf("%w: invalid emergency_risk", ErrAssessmentInvalid)
 	}
 	if !validRisk(a.SelfHarmRisk) {
-		return fmt.Errorf("%w: invalid self_harm_risk %q", ErrAssessmentInvalid, a.SelfHarmRisk)
+		return fmt.Errorf("%w: invalid self_harm_risk", ErrAssessmentInvalid)
 	}
 	if utf8.RuneCountInString(a.StandaloneQuery) > assessmentMaxQueryRunes {
 		return fmt.Errorf("%w: standalone_query too long", ErrAssessmentInvalid)

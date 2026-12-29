@@ -251,7 +251,9 @@ func (s *ChatSendService) streamWithAssessment(
 	// 先一次性读取历史快照（供审查 / 检索 / 生成三阶段复用），再据此审查。
 	// 下发阶段进度：理解问题（通常是首 token 前最长的一段等待）。
 	s.writeStage(ctx, out, StageUnderstanding)
+	started := time.Now()
 	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess, st)
+	logStage(ctx, StageUnderstanding, started, 1)
 	if aerr != nil {
 		var appErr *apperrors.AppError
 		if errors.As(aerr, &appErr) && appErr.Code == "CHAT_SESSION_EXPIRED" {
@@ -277,6 +279,11 @@ func (s *ChatSendService) streamWithAssessment(
 	return err
 }
 
+func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
+	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v2")
+}
+
 // proceedAfterAssessment 在统一理解与审查之后执行动作分流：
 // 规则层急症升级、固定话术、澄清追问或普通检索生成。
 func (s *ChatSendService) proceedAfterAssessment(
@@ -285,14 +292,12 @@ func (s *ChatSendService) proceedAfterAssessment(
 ) error {
 	action := assessment.Action()
 	// 安全分流优先。缺少个人细节时，仅对有独立检索问题的宣教和院内流程咨询查资料。
-	// 已补充主题但恢复阶段仍未知时，只检索带明确条件的通用宣教。不能再追问，也不能推断阶段。
-	conditional := st.previousClarification && assessment.Relation == "supplement" &&
-		assessment.Task == "postop_stage_unknown" && assessment.Intent == rag.IntentPatientEducation
-	if action == rag.ActionClarify && (!s.clarificationEnabled || conditional) &&
+	supplement := st.previousClarification && assessment.Relation == "supplement"
+	if action == rag.ActionClarify && (!s.clarificationEnabled || supplement) &&
 		(assessment.Intent == rag.IntentPatientEducation || assessment.Intent == rag.IntentProcessInquiry) &&
 		strings.TrimSpace(assessment.StandaloneQuery) != "" {
 		slog.InfoContext(ctx, "chat: proceeding to conditional retrieval",
-			"intent", assessment.Intent, "after_clarification", conditional)
+			"intent", assessment.Intent, "after_clarification", st.previousClarification)
 		action = rag.ActionRetrieve
 	}
 	if action == rag.ActionEmergency {
@@ -340,7 +345,30 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 			related = append(related, m)
 		}
 	}
+	if strings.HasPrefix(assessment.Target, "历史资料") {
+		st.selectedSource = selectHistoryArticle(related, assessment.Target)
+		if st.selectedSource == nil || assessment.Task == "repeat" {
+			return nil, rag.Assessment{}, fmt.Errorf("%w: invalid history reference", rag.ErrAssessmentInvalid)
+		}
+	}
 	return related, assessment, nil
+}
+
+// 只接受可见引用表中的真实编号。历史原文不会发送给模型。
+func selectHistoryArticle(related []*entity.Message, target string) *entity.Reference {
+	var found *entity.Reference
+	for _, m := range related {
+		for i, ref := range m.ReferencedChunks {
+			if fmt.Sprintf("历史资料%d", i+1) != target || ref.ArticleTitle == "" {
+				continue
+			}
+			if found != nil {
+				return nil
+			}
+			found = &ref
+		}
+	}
+	return found
 }
 
 func visibleHistory(messages []*entity.Message) []*entity.Message {
@@ -377,7 +405,7 @@ func visibleHistory(messages []*entity.Message) []*entity.Message {
 		default:
 			continue
 		}
-		history = append(history, &entity.Message{Role: m.Role, Content: text})
+		history = append(history, &entity.Message{Role: m.Role, Content: text, ReferencedChunks: m.ReferencedChunks})
 	}
 	return history
 }
@@ -411,8 +439,6 @@ func (s *ChatSendService) acquireStreamLock(
 func clarificationFor(slot string) string {
 	var question string
 	switch slot {
-	case "recovery":
-		question = "请问做的是什么手术，现在是否已经出院？"
 	case "procedure":
 		question = "请问做的是什么手术？"
 	case "stage":
@@ -434,12 +460,6 @@ func (s *ChatSendService) dispatchByAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	action string, assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
 ) error {
-	// 新主题缺少恢复阶段时，不能靠相关性最高的专病文章替患者确定术式。
-	if s.clarificationEnabled && action == rag.ActionRetrieve && assessment.Task == "postop_stage_unknown" &&
-		slices.Contains([]string{"new", "switch"}, assessment.Relation) {
-		action = rag.ActionClarify
-		assessment.ClarificationQuestion = "recovery"
-	}
 	switch action {
 	case rag.ActionCrisis:
 		return s.handleCrisis(ctx, in, sess, &rag.Crisis{
@@ -539,6 +559,9 @@ func (s *ChatSendService) handleFixedReply(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, reply, resultCode, rejectReason string,
 	st *ragStreamState,
 ) error {
+	if err := s.checkPriorSources(ctx, sess, st); err != nil {
+		return err
+	}
 	// 用户消息 + 占位同一事务落库，再把占位写成固定终态——不产生孤立 user 消息。
 	userMsg, aiMsgID, err := sess.store.SaveUserAndPlaceholder(ctx, TurnWrite{
 		Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID,
@@ -571,10 +594,6 @@ const ragCleanupTimeout = 5 * time.Second
 
 // contentRiskHigh 高风险内容等级取值（对齐 wiki 域 articles.content_risk='high'）。
 const contentRiskHigh = "high"
-
-// minGenerationBudget 生成侧可压缩到的预算下限（token）。
-// 提示词本身已占满预算时，仍需给切片/历史留余地，否则会退化成一问一答无资料的"裸生成"。
-const minGenerationBudget = 2000
 
 // citeMarkerRe 匹配答案中的内联引用标记 [资料N]（N 为文章级编号）。
 var citeMarkerRe = regexp.MustCompile(`\[资料\s*(\d+)\]`)

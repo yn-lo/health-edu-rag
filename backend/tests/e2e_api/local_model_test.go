@@ -32,7 +32,7 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	input := req.Messages[len(req.Messages)-1].Content
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `{"coverage":"full","answer":"模拟窗口周一开放。[资料1]"}`)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `{"items":[{"need":1,"state":"supported","claims":[{"text":"模拟窗口周一开放。","source":1}]}]}`)
 		if !strings.Contains(input, "模拟断流") {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}
@@ -41,10 +41,17 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	content := `{"intent":"patient_education","emergency_risk":"not_detected","self_harm_risk":"not_detected",
     "medical_abuse":false,"prompt_injection":false,"individualized_diagnosis":false,
     "medication_change_request":false,"context_sufficient":true,"out_of_domain":false,
-    "relation":"new","related_turns":[],"task":"general","resolved_question":"完整问题","standalone_query":"模拟窗口何时开放？","clarification_question":null,"risk_evidence":[],"recommended_action":"retrieve"}`
+    "task":"general","needs":["开放时间"],"conditions":[],"subject":"一般","scope":"","resolved_question":"完整问题","standalone_query":"模拟窗口何时开放？","clarification_question":null,"risk_evidence":[],"recommended_action":"retrieve"}`
+	if strings.Contains(req.Messages[0].Content, "related_turns") {
+		content = strings.TrimSuffix(content, "}") + `,"relation":"new","related_turns":[],"target":""}`
+	}
 	if strings.Contains(req.Messages[0].Content, "boundary_ok") {
-		supported := !strings.Contains(input, "模拟无依据") && strings.Count(input, "模拟窗口周一开放") >= 2
-		content = fmt.Sprintf(`{"boundary_ok":true,"evidence_supported":%t,"reason":"本机模拟审核"}`, supported)
+		supported := !strings.Contains(input, "模拟无依据") && strings.Count(input, "模拟窗口周一开放") >= 3
+		issue := "ok"
+		if !supported {
+			issue = "evidence"
+		}
+		content = fmt.Sprintf(`{"boundary_ok":true,"task":"ok","claims":[{"issue":"%s","source":1}],"needs":[{"issue":"answered","source":1}]}`, issue)
 		if strings.Contains(input, "模拟审核异常") {
 			content = `{"boundary_ok":true}`
 		}

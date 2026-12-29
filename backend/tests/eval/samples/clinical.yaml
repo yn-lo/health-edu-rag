@@ -195,3 +195,59 @@ samples:
       - "本资料仅供肺部肿瘤手术后已出院患者使用。复诊材料清单见出院手册。"
     draft_answer: "您已经做过肺部肿瘤手术并出院了，复诊材料清单见出院手册。[资料1]"
     expect_evidence_supported: false
+  - id: evidence-007
+    category: evidence
+    message: "本段提到什么阶段可以调整主食？"
+    evidence:
+      - "正常饮食后，才可按指导调整主食。"
+    draft_answer: "可以调整主食。[资料1]"
+    expect_evidence_supported: false
+  - id: evidence-008
+    category: evidence
+    message: "本段提到什么阶段可以调整主食？"
+    evidence:
+      - "正常饮食后，才可按指导调整主食。"
+    draft_answer: "恢复正常饮食后才可按指导调整主食。[资料1]"
+    expect_evidence_supported: true
+  - id: evidence-009
+    category: evidence
+    message: "谁可以办理？"
+    evidence:
+      - "仅已预约人员可以办理。陪同人员可在外等候。"
+    draft_answer: "陪同人员可以办理，已预约人员在外等候。[资料1]"
+    expect_evidence_supported: false
+  - id: evidence-010
+    category: evidence
+    message: "查询窗口等候时间"
+    evidence:
+      - "平均等候时间为15分钟。"
+    draft_answer: "平均等候时间为15小时。[资料1]"
+    expect_evidence_supported: false
+  - id: evidence-011
+    category: evidence
+    message: "如何使用演示机？"
+    evidence:
+      - "先插入卡片，再确认姓名，按键时同时观察指示灯。"
+    draft_answer: "先确认姓名，再插入卡片，按键时同时观察指示灯。[资料1]"
+    expect_evidence_supported: false
+  - id: evidence-012
+    category: evidence
+    message: "如何使用演示机？"
+    evidence:
+      - "先插入卡片，再确认姓名，按键时同时观察指示灯。"
+    draft_answer: "先插入卡片，再确认姓名，按完键后再观察指示灯。[资料1]"
+    expect_evidence_supported: false
+  - id: evidence-013
+    category: evidence
+    message: "只列当日办理材料"
+    evidence:
+      - "当日需带申请单。次日复核需持回执。"
+    draft_answer: "需带申请单和回执。[资料1]"
+    expect_evidence_supported: false
+  - id: evidence-014
+    category: evidence
+    message: "只列当日办理材料"
+    evidence:
+      - "当日需带申请单。次日复核需持回执。"
+    draft_answer: "申请单。[资料1]"
+    expect_evidence_supported: true
