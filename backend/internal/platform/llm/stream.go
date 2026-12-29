@@ -27,6 +27,7 @@ type ChatRequest struct {
 	History       []Message // 历史对话（最近 N 轮，由调用方截断）
 	UserMessage   string    // 当前用户问题
 	ContextChunks []string  // 检索到的知识切片内容
+	AnswerFocus   string    // 仅由服务端选择的固定答题范围，不能装入模型改写或旧回复
 }
 
 // StreamChunk 流式响应片段。
@@ -214,9 +215,14 @@ func buildChatMessages(req ChatRequest) []openai.ChatCompletionMessage {
 			Content: h.Content,
 		})
 	}
+	// 多份资料和多轮历史可能盖过开头的本轮限定。保持原话不变，在末尾再次明确范围。
+	message := req.UserMessage
+	if req.AnswerFocus != "" {
+		message += "\n\n本轮答题范围：" + req.AnswerFocus + " 每个事实后必须标注对应的 [资料N]。"
+	}
 	msgs = append(msgs, openai.ChatCompletionMessage{
 		Role:    openai.ChatMessageRoleUser,
-		Content: req.UserMessage,
+		Content: message,
 	})
 	return msgs
 }

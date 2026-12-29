@@ -56,10 +56,12 @@ func (s *ChatSendService) stageRAG(
 		systemPrompt += "\n本轮任务：" + focus
 	}
 	assessment.StandaloneQuery = retrievalForFocus(assessment.StandaloneQuery, in.Message, focus)
+	slog.InfoContext(ctx, "chat: turn focus", "prior_clarification", st.previousClarification,
+		"carried_stage", focus == postOpFocus, "short_preparation", strings.HasSuffix(focus, preparationFocus))
 
 	s.writeStage(ctx, out, StageRetrieving)
 	originalQuery, history, chunks, err := s.prepareRAGContext(
-		ctx, in, sess, out, st, assessment, snapshot, systemPrompt)
+		ctx, in, sess, out, st, assessment, snapshot, systemPrompt+focus)
 
 	if err != nil || st.finalized {
 		return err
@@ -69,7 +71,7 @@ func (s *ChatSendService) stageRAG(
 	defer cancel()
 	for attempt := 1; ; attempt++ {
 		s.writeStage(ctx, out, StageComposing)
-		draft, err := s.generate(work, systemPrompt, originalQuery, history, chunks)
+		draft, err := s.generate(work, systemPrompt, originalQuery, focus, history, chunks)
 		if err != nil {
 			slog.WarnContext(ctx, "chat: generation interrupted", "attempt", attempt)
 			if attempt == 1 {
@@ -132,11 +134,11 @@ func evidenceFailure(reason string) string {
 }
 
 // 仅明确正常结束的完整草稿可进入审核。断流、取消或长度截断时丢弃全部内容。
-func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query string,
+func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query, focus string,
 	history []*entity.Message, chunks []rag.Chunk) (string, error) {
 	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
-		ContextChunks: chunkContentsForLLM(chunks),
+		ContextChunks: chunkContentsForLLM(draftingSources(query, focus, chunks)), AnswerFocus: focus,
 	})
 	if err != nil {
 		return "", err
@@ -161,10 +163,10 @@ func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query stri
 func (s *ChatSendService) checkDraft(ctx context.Context, dept, question, focus string, history []*entity.Message,
 	chunks []rag.Chunk, draft string) (final string, refs []entity.Reference, failure string, err error) {
 	checked := s.safetyOut.Validate(ctx, draft)
-	if checked.Blocked {
+	if checked.Blocked || incompatiblePreparation(focus, checked.Final) {
 		return "", nil, "safety_filter", nil
 	}
-	final, refs = normalizeCitations(checked.Final, chunks)
+	final, refs = normalizeCitations(checked.Final, draftingSources(question, focus, chunks))
 	if len(refs) == 0 {
 		return "", nil, "citation", nil
 	}

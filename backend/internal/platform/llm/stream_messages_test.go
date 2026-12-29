@@ -184,3 +184,13 @@ func TestGroundedTemperatureHonorsProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestCurrentTaskAfterHistoryKeepsUserTextOutOfSystem(t *testing.T) {
+	req := ChatRequest{SystemPrompt: "安全要求", ContextChunks: []string{"可查资料正文"},
+		History: []Message{{Role: "user", Content: "原来的主题"}}, UserMessage: "现在的追问", AnswerFocus: "延续前一轮主题"}
+	got := buildChatMessages(req)
+	if len(got) != 4 || got[2].Content != "原来的主题" || !strings.HasPrefix(got[3].Content, req.UserMessage) ||
+		!strings.Contains(got[3].Content, req.AnswerFocus) || strings.Contains(got[0].Content, req.UserMessage) {
+		t.Fatalf("问题或范围丢失 %v", got)
+	}
+}

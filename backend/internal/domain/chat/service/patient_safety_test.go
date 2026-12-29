@@ -601,7 +601,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
-				!strings.Contains(model.lastReq.SystemPrompt, postOpFocus) || !strings.Contains(reviewer.question, postOpFocus) ||
+				model.lastReq.AnswerFocus != postOpFocus || !strings.Contains(reviewer.question, postOpFocus) ||
 				strings.Contains(fmt.Sprint(model.lastReq, reviewer.question), "旧追问勿带入") ||
 				strings.Contains(model.lastReq.SystemPrompt, question) {
 				t.Fatal("多轮限定未传递或患者内容进入系统提示")
@@ -643,5 +643,50 @@ func TestEvidenceCorrectionIsBounded(t *testing.T) {
 		if got := evidenceFailure(label); got != want {
 			t.Errorf("got %s want %s", got, want)
 		}
+	}
+}
+
+func TestShortPreparationExcludesLongPlansAndSchedules(t *testing.T) {
+	focus := resolveFocus("明天做手术，要准备些什么？", nil, false)
+	if focus != preparationFocus || !strings.Contains(retrievalForFocus("术前准备", "明天做手术", focus), "前一日") {
+		t.Fatal("检索丢失问题中的时间限定")
+	}
+	for _, draft := range []string{"请提前四周开始准备。", "术晨六点服药。", "22:00禁食。", "术前晚停药。", "２２：００禁食。"} {
+		if !incompatiblePreparation(focus, draft) || incompatiblePreparation(continuationFocus, draft) {
+			t.Errorf("术前准备限定处理错误 %s", draft)
+		}
+	}
+	for _, text := range []string{"请核对个人物品。", "用药问题请向医护团队核对。", "按要求携带药品清单。"} {
+		if incompatiblePreparation(focus, text) {
+			t.Fatalf("不应拦截一般准备信息 %s", text)
+		}
+	}
+	if questionFocus("手术前一天如何准备禁食") == preparationFocus {
+		t.Fatal("不能把具体用药或禁食问题改写为物品准备")
+	}
+}
+
+func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
+	const query = "肺部手术要注意什么"
+	chunks := []rag.Chunk{
+		{ArticleID: "1", ArticleVersion: 1, ArticleTitle: "【肺部手术术后出院宣教】", Content: "出院后请保留出院记录。"},
+		{ArticleID: "2", ArticleVersion: 1, ArticleTitle: "手术早期护理", Content: "早期注意事项。"},
+	}
+	if len(draftingSources(query, postOpFocus, chunks)) != 1 ||
+		len(draftingSources("胃部手术", postOpFocus, chunks)) != 2 ||
+		len(draftingSources(query, continuationFocus, chunks)) != 2 {
+		t.Fatal("不应将其他主题的资料当成本轮唯一来源")
+	}
+	checker := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, Reason: "CONFLICT|同一阶段冲突"}}
+	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true},
+		&mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	_, _, failure, err := svc.checkDraft(t.Context(), "外科", query, postOpFocus, nil, chunks, "出院后保留出院记录。[资料1]")
+	if err != nil || failure != "conflict" || len(checker.evidence) != 2 {
+		t.Fatalf("完整候选须参与独立冲突复核: %s %v", failure, err)
+	}
+	checker.called = false
+	_, _, failure, err = svc.checkDraft(t.Context(), "外科", query, postOpFocus, nil, chunks, "术后请保留记录。[资料2]")
+	if err != nil || failure != "citation" || checker.called {
+		t.Fatal("不得引用生成阶段未提供的资料编号")
 	}
 }
