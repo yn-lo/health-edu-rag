@@ -568,6 +568,23 @@ func allowReview() rag.OutputReview {
 	return rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}
 }
 
+func TestUnknownRecoveryCannotSelectProcedureForNewTopic(t *testing.T) {
+	for _, relation := range []string{"new", "switch"} {
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
+			Relation: relation, Task: "postop_stage_unknown", ResolvedQuestion: "术后有哪些注意事项", StandaloneQuery: "术后恢复"}}
+		out := &mockSSEWriter{}
+		k := &mockKnowledgeSearcher{}
+		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		svc.clarificationEnabled = true
+		if err := svc.Stream(t.Context(), newStreamInput("术后恢复有什么要留意的？"), out); err != nil {
+			t.Fatal(err)
+		}
+		if k.lastQuery != "" || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
+			t.Errorf("ambiguous %s reached retrieval: %s", relation, k.lastQuery)
+		}
+	}
+}
+
 func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 	const question = "肺部手术"
 	for _, tc := range []struct {

@@ -284,6 +284,12 @@ func (s *ChatSendService) proceedAfterAssessment(
 	assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
 ) error {
 	action := assessment.Action()
+	// 新主题缺少恢复阶段时，不能靠相关性最高的专病文章替患者确定术式。
+	if s.clarificationEnabled && action == rag.ActionRetrieve && assessment.Task == "postop_stage_unknown" &&
+		(assessment.Relation == "new" || assessment.Relation == "switch") {
+		action = rag.ActionClarify
+		assessment.ClarificationQuestion = "recovery"
+	}
 	// 安全分流优先。缺少个人细节时，仅对有独立检索问题的宣教和院内流程咨询查资料。
 	// 已补充主题但恢复阶段仍未知时，只检索带明确条件的通用宣教。不能再追问，也不能推断阶段。
 	conditional := st.previousClarification && assessment.Relation == "supplement" &&
@@ -411,6 +417,8 @@ func (s *ChatSendService) acquireStreamLock(
 func clarificationFor(slot string) string {
 	var question string
 	switch slot {
+	case "recovery":
+		question = "请问做的是什么手术，现在是否已经出院？"
 	case "procedure":
 		question = "请问做的是什么手术？"
 	case "stage":
