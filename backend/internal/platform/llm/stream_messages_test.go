@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -152,5 +153,34 @@ func TestStreamChat_FinishReasonLength_Truncated(t *testing.T) {
 	}
 	if !sawDoneTruncated {
 		t.Fatal("finish_reason=length 应报告完成且标记 Truncated")
+	}
+}
+
+func TestGroundedTemperatureHonorsProvider(t *testing.T) {
+	for _, tc := range []struct {
+		docs   []string
+		params map[string]any
+		want   float32
+	}{
+		{nil, nil, 0},
+		{[]string{"资料"}, nil, judgeTemperature},
+		{[]string{"资料"}, map[string]any{"temperature": 0.45}, 0.45},
+	} {
+		c := newStreamTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Temperature float32 }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Temperature != tc.want {
+				t.Errorf("temperature=%v want=%v err=%v", body.Temperature, tc.want, err)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		})
+		c.params = tc.params
+		ch, err := c.StreamChat(t.Context(), ChatRequest{ContextChunks: tc.docs, UserMessage: "question"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := drainStream(t, ch); !ok {
+			t.Fatal("stream did not finish")
+		}
 	}
 }

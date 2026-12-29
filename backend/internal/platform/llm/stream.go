@@ -60,8 +60,12 @@ func (c *Client) streamChatOne(ctx context.Context, req ChatRequest) (<-chan Str
 	if utf8.RuneCountInString(strings.Join(req.ContextChunks, "\n---\n")) > maxContextRunes {
 		return nil, errors.New("retrieved evidence exceeds context limit")
 	}
-	stream, err := c.chat.CreateChatCompletionStream(ctx,
-		c.chatRequest(c.cfg.ChatModel, buildChatMessages(sanitizeChatRequest(req))))
+	request := c.chatRequest(c.cfg.ChatModel, buildChatMessages(sanitizeChatRequest(req)))
+	// 带依据的问答默认降低采样随机性。保留管理员显式指定的采样参数。
+	if _, configured := c.params["temperature"]; len(req.ContextChunks) != 0 && !configured {
+		request.Temperature = judgeTemperature
+	}
+	stream, err := c.chat.CreateChatCompletionStream(ctx, request)
 	if err != nil {
 		return nil, err
 	}

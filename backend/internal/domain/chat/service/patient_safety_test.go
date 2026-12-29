@@ -522,6 +522,8 @@ func TestRedraftOnceBeforePublication(t *testing.T) {
 		wantAnswer          bool
 	}{
 		{"unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true}, allowReview(), 2, true},
+		{"scope", cited, corrected, rag.OutputReview{BoundaryOK: true, Reason: "SCOPE|不要复用审核原话"}, allowReview(), 2, true},
+		{"conflict", cited, corrected, rag.OutputReview{BoundaryOK: true, Reason: "CONFLICT|相同条件下有矛盾"}, allowReview(), 1, false},
 		{"invalid reference", "旧稿[资料9]", corrected, allowReview(), allowReview(), 2, true},
 		{"still unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true}, rag.OutputReview{BoundaryOK: true}, 2, false},
 		{"unsafe retry", cited, "建议立即停药。[资料1]", rag.OutputReview{BoundaryOK: true}, allowReview(), 2, false},
@@ -555,6 +557,10 @@ func TestRedraftOnceBeforePublication(t *testing.T) {
 			if tc.wantAnswer && (checker.answer != corrected || out.answerText() != corrected || !strings.Contains(model.lastReq.SystemPrompt, retryInstruction)) {
 				t.Fatalf("missing fresh review or correction: %v", out.answerText())
 			}
+			if tc.name == "scope" && (!strings.Contains(model.lastReq.SystemPrompt, corrections["scope"]) ||
+				strings.Contains(model.lastReq.SystemPrompt, "不要复用审核原话")) {
+				t.Fatal("审核原话被复用或未选用对应的纠错要求")
+			}
 			if strings.Contains(fmt.Sprint(out.events, lastAssistant(t, m), model.lastReq), tc.first) {
 				t.Fatal("rejected draft was reused or exposed")
 			}
@@ -564,4 +570,78 @@ func TestRedraftOnceBeforePublication(t *testing.T) {
 
 func allowReview() rag.OutputReview {
 	return rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}
+}
+
+func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
+	const question = "食管癌要注意什么"
+	for _, tc := range []struct {
+		name, source, answer string
+		accepted             bool
+	}{
+		{"scope retained", "术后出院材料请妥善保管。", "术后出院材料请妥善保管。[资料1]", true},
+		{"off topic", "术后出院材料请妥善保管。", "一般资料请妥善保管。[资料1]", false},
+		{"evidence lacks stage", "一般资料请妥善保管。", "术后出院材料请妥善保管。[资料1]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dept, id := int64(1), uuid.New()
+			conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
+			msg := &mockMessagePort{messages: []*entity.Message{
+				{Role: constants.MessageRoleUser, Content: "术后要注意什么"},
+				{Role: constants.MessageRoleAssistant, Content: "旧追问勿带入", ResultCode: constants.ResultClarify, SafetyChecked: true},
+			}}
+			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: tc.source}}}
+			model := &mockStreamer{ready: true, tokens: []string{tc.answer}}
+			reviewer := &mockOutputReviewer{review: allowReview()}
+			svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, conv, msg, &mockCrisisPort{})
+			svc.clarificationEnabled = true
+			in := newStreamInput(question)
+			in.ConversationID = &id
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), in, out); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
+				!strings.Contains(model.lastReq.SystemPrompt, postOpFocus) || !strings.Contains(reviewer.question, postOpFocus) ||
+				strings.Contains(fmt.Sprint(model.lastReq, reviewer.question), "旧追问勿带入") ||
+				strings.Contains(model.lastReq.SystemPrompt, question) {
+				t.Fatal("多轮限定未传递或患者内容进入系统提示")
+			}
+			answered := out.resultPayload(t).ResultCode == constants.ResultAnswered
+			if answered != tc.accepted || !answered && strings.Contains(out.answerText(), tc.answer) {
+				t.Fatalf("wrong answer status or draft leaked: %s", out.answerText())
+			}
+		})
+	}
+}
+
+func TestTurnFocusDoesNotCarryStaleConditions(t *testing.T) {
+	history := []*entity.Message{{Role: constants.MessageRoleUser, Content: "术后要注意什么"}}
+	for _, q := range []string{"我还没做手术", "换个话题问肺癌", "术前注意什么", "不是肺癌", "关于《手术》（第1版），怎么收藏？"} {
+		if resolveFocus(q, history, true) == postOpFocus {
+			t.Errorf("错误继承术后主题 %s", q)
+		}
+	}
+	if q := "术后怎么护理"; retrievalForFocus(q, "手术", postOpFocus) != q ||
+		retrievalForFocus(q, "手术", continuationFocus) != q {
+		t.Fatal("已有明确阶段的检索问题不可被覆盖")
+	}
+	if resolveFocus("肺部手术", history, true) != postOpFocus || resolveFocus("肺部手术", history, false) == postOpFocus {
+		t.Fatal("未区分上一轮是否澄清")
+	}
+	if resolveFocus("哪三样", nil, false) != namesFocus || resolveFocus("有什么用", history, false) != continuationFocus+termFocus ||
+		resolveFocus("明天手术怎么准备", nil, false) != preparationFocus {
+		t.Fatal("本轮任务分类不正确")
+	}
+}
+
+func TestEvidenceCorrectionIsBounded(t *testing.T) {
+	for label, want := range map[string]string{
+		"CITE|不匹配": "citation", "TOPIC|未承接": "off_topic", "SCOPE|条件不符": "scope",
+		"FACT|数值错误": "evidence", "BOUNDARY|受限": "boundary", "CONFLICT|冲突": "conflict",
+		"任意审核说明": "evidence",
+	} {
+		if got := evidenceFailure(label); got != want {
+			t.Errorf("got %s want %s", got, want)
+		}
+	}
 }

@@ -51,6 +51,11 @@ func (s *ChatSendService) stageRAG(
 	// 系统提示词先于检索确定：生成侧 token 预算需要扣除提示词占用（prompt 体积不可控）。
 	systemPrompt, promptSel := s.buildSystemPrompt(ctx)
 	s.recordPromptSource(ctx, sess, st, promptSel)
+	focus := resolveFocus(in.Message, snapshot, st.previousClarification)
+	if focus != "" {
+		systemPrompt += "\n本轮任务：" + focus
+	}
+	assessment.StandaloneQuery = retrievalForFocus(assessment.StandaloneQuery, in.Message, focus)
 
 	s.writeStage(ctx, out, StageRetrieving)
 	originalQuery, history, chunks, err := s.prepareRAGContext(
@@ -78,7 +83,7 @@ func (s *ChatSendService) stageRAG(
 				constants.RejectReasonEmptyStream)
 		}
 		s.writeStage(ctx, out, StageReviewing)
-		final, refs, failure, err := s.checkDraft(work, sess.DeptName, originalQuery, history, chunks, draft)
+		final, refs, failure, err := s.checkDraft(work, sess.DeptName, originalQuery, focus, history, chunks, draft)
 		if err != nil {
 			slog.WarnContext(ctx, "chat: output review unavailable", "attempt", attempt, "step", failure)
 			return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
@@ -88,16 +93,43 @@ func (s *ChatSendService) stageRAG(
 			return s.verifyVersionsAndSend(ctx, sess, st, out, final, refs)
 		}
 		slog.InfoContext(ctx, "chat: draft rejected", "step", failure, "attempt", attempt)
-		if attempt != 1 || (failure != "citation" && failure != "evidence") || work.Err() != nil {
+		correction, retryable := corrections[failure]
+		if attempt != 1 || !retryable || work.Err() != nil {
 			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
 				constants.RejectReasonReviewRejected)
 		}
 		// 只补充固定纠错要求。旧草稿、审核理由都不是可信的提示词或证据。
-		systemPrompt += retryInstruction
+		systemPrompt += retryInstruction + correction
 	}
 }
 
-const retryInstruction = "\n请重新写一份更短的回答。仅选能直接回答当前问题且有原文支持的一到两条事实，逐条紧跟 [资料N]。保留必要条件、例外和风险提示。证据不足或冲突时不要猜测。"
+const retryInstruction = "\n重新作答。优先从最相关的一份资料中摘取直接回答本问的一两句短原文，逐条紧跟 [资料N]。" +
+	"保留人群、术式、阶段、例外和安全限制。不要补充理由、推断或结语，不能安全回答时明确说明。"
+
+// 只允许修正依据或引用问题。诊疗越界、规则拦截、资料冲突和审核异常均不重试。
+var corrections = map[string]string{
+	"citation":  "核对编号，不得使用未提供的来源。",
+	"evidence":  "删除无法逐字核实的细节，尤其是数字、频次、因果关系。",
+	"scope":     "先点明资料的适用条件，只回答条件明确的部分，不把某一阶段的要求推广给所有人。",
+	"off_topic": "回到本轮任务，保留前一问中仍适用的主题和恢复阶段。",
+}
+
+func evidenceFailure(reason string) string {
+	label, _, _ := strings.Cut(reason, "|")
+	switch strings.TrimSpace(label) {
+	case "SCOPE":
+		return "scope"
+	case "TOPIC":
+		return "off_topic"
+	case "CITE":
+		return "citation"
+	case "BOUNDARY":
+		return "boundary"
+	case "CONFLICT":
+		return "conflict"
+	}
+	return "evidence"
+}
 
 // 仅明确正常结束的完整草稿可进入审核。断流、取消或长度截断时丢弃全部内容。
 func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query string,
@@ -126,7 +158,7 @@ func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query stri
 }
 
 // 审核看到完整候选集（含可能冲突的未引用资料），通过后才保存并下发。
-func (s *ChatSendService) checkDraft(ctx context.Context, dept, question string, history []*entity.Message,
+func (s *ChatSendService) checkDraft(ctx context.Context, dept, question, focus string, history []*entity.Message,
 	chunks []rag.Chunk, draft string) (final string, refs []entity.Reference, failure string, err error) {
 	checked := s.safetyOut.Validate(ctx, draft)
 	if checked.Blocked {
@@ -143,7 +175,8 @@ func (s *ChatSendService) checkDraft(ctx context.Context, dept, question string,
 		Dept     string
 		History  []rag.AssessTurn
 		Question string
-	}{dept, toAssessTurns(history), question})
+		Focus    string
+	}{dept, toAssessTurns(history), question, focus})
 	if err != nil {
 		return "", nil, "review_context", err
 	}
@@ -152,12 +185,16 @@ func (s *ChatSendService) checkDraft(ctx context.Context, dept, question string,
 		return "", nil, "reviewer", err
 	}
 	if review.Pass() {
+		if focus == postOpFocus && !coversPostOp(final, refs) {
+			return "", nil, "off_topic", nil
+		}
 		return final, refs, "", nil
 	}
 	if !review.BoundaryOK {
 		return "", nil, "boundary", nil
 	}
-	return "", nil, "evidence", nil
+	// 自由文本不可回灌给生成模型，只读取约定的分类前缀。
+	return "", nil, evidenceFailure(review.Reason), nil
 }
 
 func (s *ChatSendService) verifyVersionsAndSend(ctx context.Context, sess *Session, st *ragStreamState, out SSEWriter,
@@ -230,6 +267,11 @@ func (s *ChatSendService) prepareRAGContext(
 	// 由 LLM 服务端报 context_length_exceeded 错误兜底（已在 streamErr 路径处理为 CHAT_LLM_UNAVAILABLE）。
 	beforeTrim := len(history)
 	budget := generationBudget(systemPrompt+retryInstruction, in.Message)
+	extra := 0
+	for _, correction := range corrections {
+		extra = max(extra, estimateTokens(correction))
+	}
+	budget = max(minGenerationBudget, budget-extra)
 	history = trimHistoryForTokens(history, in.Message, budget)
 	if beforeTrim != len(history) {
 		slog.InfoContext(ctx, "chat: history trimmed for generation",
