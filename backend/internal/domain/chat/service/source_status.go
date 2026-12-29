@@ -74,3 +74,12 @@ func (s *ChatSendService) AnonSourceStatus(ctx context.Context, deviceID, sid st
 	}
 	return sourceStatus(verifyConversationSources(ctx, s.knowledge, dept, refs, err)), nil
 }
+
+func (s *ChatSendService) verifyHistory(ctx context.Context, sess *Session, st *ragStreamState) error {
+	refs, err := sess.store.Sources(ctx)
+	if err := verifyConversationSources(ctx, s.knowledge, sess.DeptID, refs, err); err != nil {
+		return err
+	}
+	st.historySources = refs
+	return nil
+}

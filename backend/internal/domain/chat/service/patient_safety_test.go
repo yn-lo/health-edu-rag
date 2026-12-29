@@ -180,13 +180,13 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	if err := json.Unmarshal([]byte(reviewer.question), &request); err != nil {
 		t.Fatal(err)
 	}
-	if request.Dept != "内科" || request.Question != in.Message || len(request.History) != 1 || len(streamer.lastReq.History) != 1 ||
+	if request.Dept != "内科" || request.Question != in.Message || len(request.History) != 2 || len(streamer.lastReq.History) != 2 ||
 		request.History[0].Content != "前一个问题" || !slices.Equal(request.History, assessor.lastHistory) {
 		t.Fatalf("审核上下文缺失或不一致: %+v", request)
 	}
 	inputs := fmt.Sprint(assessor.lastHistory, streamer.lastReq, reviewer.question, reviewer.evidence)
-	if strings.Contains(inputs, "旧答案") || strings.Contains(inputs, "历史切片") || old.Content != "旧答案[资料1]" {
-		t.Fatal("历史回答进入模型上下文或原记录被改写")
+	if !strings.Contains(inputs, "旧答案") || request.History[1].Role != "assistant" || strings.Contains(fmt.Sprint(reviewer.evidence), "旧答案") || strings.Contains(inputs, "历史切片") || old.Content != "旧答案[资料1]" {
+		t.Fatal("未区分历史指代与本轮证据，或原记录被改写")
 	}
 	if len(reviewer.evidence) != 7 || len(streamer.lastReq.ContextChunks) != 7 {
 		t.Fatalf("资料数量不同: review=%d generation=%d", len(reviewer.evidence), len(streamer.lastReq.ContextChunks))
@@ -368,18 +368,14 @@ func TestClarificationDisabledKeepsSafetyPriority(t *testing.T) {
 }
 
 func TestTargetedClarifications(t *testing.T) {
-	for _, tc := range []struct{ question, action, want string }{
-		{"术后康复要注意什么", rag.ActionRetrieve, "手术"},
-		{"关于《肺部手术》（第1版），术后康复要注意什么？", rag.ActionRetrieve, "手术"},
-		{"复诊要带什么？", rag.ActionClarify, "科室"},
-		{"那我回家以后，伤口怎么护理？", rag.ActionClarify, "伤口"},
-		{"明天去做胸外科手术，今天要准备些什么？", rag.ActionClarify, "术前检查"},
-		{"关于《如何在知识库中收藏文章，稍后继续阅读？》（第1版），怎么收藏这篇文章？", rag.ActionClarify, "收藏"},
-		{"关于《术后康复》（第1版），怎么收藏这篇文章？", rag.ActionClarify, "我的收藏"},
-		{"如何在知识库中收藏文章，稍后继续阅读？", rag.ActionReject, "我的收藏"},
-		{"术后康复要注意什么", rag.ActionRestricted, "主治医生"},
+	for _, tc := range []struct{ question, slot, want string }{
+		{"术后康复要注意什么", "procedure", "手术"},
+		{"那我回家以后呢", "stage", "出院"},
+		{"第二项呢", "subject", "哪一项"},
+		{"复诊要带什么", "department", "科室"},
+		{"需要多久", "time", "时间段"},
 	} {
-		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: tc.action, OutOfDomain: tc.action == rag.ActionReject}}
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, RecommendedAction: rag.ActionClarify, ClarificationQuestion: tc.slot}}
 		out := &mockSSEWriter{}
 		k := &mockKnowledgeSearcher{}
 		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
@@ -420,7 +416,7 @@ func TestContinuationChecksAllSourcesBeforeAssessment(t *testing.T) {
 	emergency := newStreamInput("我胸痛得厉害，是心梗吗")
 	emergency.ConversationID = &id
 	out := &mockSSEWriter{}
-	if err := svc.Stream(t.Context(), emergency, out); err != nil || !out.hasEvent(EventNotice) || assessor.called {
+	if err := svc.Stream(t.Context(), emergency, out); err == nil || !out.hasEvent(EventNotice) || assessor.called || len(msg.messages) != before {
 		t.Fatalf("本地急症提示应优先: %v", err)
 	}
 	knowledge.versionErr = nil
@@ -587,12 +583,13 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
 			msg := &mockMessagePort{messages: []*entity.Message{
 				{Role: constants.MessageRoleUser, Content: "术后要注意什么"},
-				{Role: constants.MessageRoleAssistant, Content: "旧追问勿带入", ResultCode: constants.ResultClarify, SafetyChecked: true},
+				{Role: constants.MessageRoleAssistant, Content: "请问做的是什么手术？", ResultCode: constants.ResultClarify, SafetyChecked: true},
 			}}
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: tc.source}}}
 			model := &mockStreamer{ready: true, tokens: []string{tc.answer}}
 			reviewer := &mockOutputReviewer{review: allowReview()}
-			svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, conv, msg, &mockCrisisPort{})
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RelatedTurns: []int{1}, Task: "aftercare", ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
+			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
 			svc.clarificationEnabled = true
 			in := newStreamInput(question)
 			in.ConversationID = &id
@@ -602,7 +599,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			}
 			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
 				model.lastReq.AnswerFocus != postOpFocus || !strings.Contains(reviewer.question, postOpFocus) ||
-				strings.Contains(fmt.Sprint(model.lastReq, reviewer.question), "旧追问勿带入") ||
+				!strings.Contains(fmt.Sprint(model.lastReq.History), "请问做的是什么手术？") || model.lastReq.ResolvedQuestion != a.assessment.ResolvedQuestion ||
 				strings.Contains(model.lastReq.SystemPrompt, question) {
 				t.Fatal("多轮限定未传递或患者内容进入系统提示")
 			}
@@ -611,26 +608,6 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatalf("wrong answer status or draft leaked: %s", out.answerText())
 			}
 		})
-	}
-}
-
-func TestTurnFocusDoesNotCarryStaleConditions(t *testing.T) {
-	history := []*entity.Message{{Role: constants.MessageRoleUser, Content: "术后要注意什么"}}
-	for _, q := range []string{"我还没做手术", "换个话题问肺癌", "术前注意什么", "不是肺癌", "关于《手术》（第1版），怎么收藏？"} {
-		if resolveFocus(q, history, true) == postOpFocus {
-			t.Errorf("错误继承术后主题 %s", q)
-		}
-	}
-	if q := "术后怎么护理"; retrievalForFocus(q, "手术", postOpFocus) != q ||
-		retrievalForFocus(q, "手术", continuationFocus) != q {
-		t.Fatal("已有明确阶段的检索问题不可被覆盖")
-	}
-	if resolveFocus("肺部手术", history, true) != postOpFocus || resolveFocus("肺部手术", history, false) == postOpFocus {
-		t.Fatal("未区分上一轮是否澄清")
-	}
-	if resolveFocus("哪三样", nil, false) != namesFocus || resolveFocus("有什么用", history, false) != continuationFocus+termFocus ||
-		resolveFocus("明天手术怎么准备", nil, false) != preparationFocus {
-		t.Fatal("本轮任务分类不正确")
 	}
 }
 
@@ -647,10 +624,7 @@ func TestEvidenceCorrectionIsBounded(t *testing.T) {
 }
 
 func TestShortPreparationExcludesLongPlansAndSchedules(t *testing.T) {
-	focus := resolveFocus("明天做手术，要准备些什么？", nil, false)
-	if focus != preparationFocus || !strings.Contains(retrievalForFocus("术前准备", "明天做手术", focus), "前一日") {
-		t.Fatal("检索丢失问题中的时间限定")
-	}
+	focus := taskFocus["preparation"]
 	for _, draft := range []string{"请提前四周开始准备。", "术晨六点服药。", "22:00禁食。", "术前晚停药。", "２２：００禁食。"} {
 		if !incompatiblePreparation(focus, draft) || incompatiblePreparation(continuationFocus, draft) {
 			t.Errorf("术前准备限定处理错误 %s", draft)
@@ -661,9 +635,6 @@ func TestShortPreparationExcludesLongPlansAndSchedules(t *testing.T) {
 			t.Fatalf("不应拦截一般准备信息 %s", text)
 		}
 	}
-	if questionFocus("手术前一天如何准备禁食") == preparationFocus {
-		t.Fatal("不能把具体用药或禁食问题改写为物品准备")
-	}
 }
 
 func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
@@ -672,20 +643,15 @@ func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
 		{ArticleID: "1", ArticleVersion: 1, ArticleTitle: "【肺部手术术后出院宣教】", Content: "出院后请保留出院记录。"},
 		{ArticleID: "2", ArticleVersion: 1, ArticleTitle: "手术早期护理", Content: "早期注意事项。"},
 	}
-	if len(draftingSources(query, postOpFocus, chunks)) != 1 ||
-		len(draftingSources("胃部手术", postOpFocus, chunks)) != 2 ||
-		len(draftingSources(query, continuationFocus, chunks)) != 2 {
-		t.Fatal("不应将其他主题的资料当成本轮唯一来源")
-	}
 	checker := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, Reason: "CONFLICT|同一阶段冲突"}}
 	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true},
 		&mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-	_, _, failure, err := svc.checkDraft(t.Context(), "外科", query, postOpFocus, nil, chunks, "出院后保留出院记录。[资料1]")
+	_, _, failure, err := svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "aftercare"}, nil, chunks, "出院后保留出院记录。[资料1]")
 	if err != nil || failure != "conflict" || len(checker.evidence) != 2 {
 		t.Fatalf("完整候选须参与独立冲突复核: %s %v", failure, err)
 	}
 	checker.called = false
-	_, _, failure, err = svc.checkDraft(t.Context(), "外科", query, postOpFocus, nil, chunks, "术后请保留记录。[资料2]")
+	_, _, failure, err = svc.checkDraft(t.Context(), "外科", query, rag.Assessment{Task: "aftercare"}, nil, chunks, "术后请保留记录。[资料3]")
 	if err != nil || failure != "citation" || checker.called {
 		t.Fatal("不得引用生成阶段未提供的资料编号")
 	}
@@ -702,7 +668,7 @@ func TestProcedureOrderDespitePositiveReview(t *testing.T) {
 	for _, tc := range []struct{ draft, issue string }{
 		{reversed, "step_order"}, {source + "[资料1]", ""},
 	} {
-		final, _, issue, err := svc.checkDraft(t.Context(), "外科", question, resolveFocus(question, nil, false), nil, chunks, tc.draft)
+		final, _, issue, err := svc.checkDraft(t.Context(), "外科", question, rag.Assessment{Task: "procedure"}, nil, chunks, tc.draft)
 		if err != nil || issue != tc.issue || (final == "") != (issue != "") || !checker.called {
 			t.Fatalf("步骤顺序判断有误 %q %v", issue, err)
 		}
@@ -726,5 +692,88 @@ func TestProcedureOrderRequiresUnambiguousPhrases(t *testing.T) {
 		if reversedProcedure(tc.focus, swapped, []entity.Reference{{Content: tc.source}}) != tc.reversed {
 			t.Errorf("操作顺序判断不符合预期 %s", tc.source)
 		}
+	}
+}
+
+func TestAnswerCoverageAndRetryBudget(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		calls  int
+		reason string
+	}{
+		{`{"coverage":"missing_context","answer":""}`, 2, constants.RejectReasonNoKnowledge},
+		{`{"coverage":"none","answer":""}`, 1, constants.RejectReasonNoKnowledge},
+		{`{"coverage":"conflict","answer":""}`, 1, constants.RejectReasonReviewRejected},
+		{`{"coverage":"full","answer":"未审核","answer":"矛盾"}`, 1, constants.RejectReasonReviewUnavailable},
+		{`{"coverage":"none","answer":"未审核"}`, 1, constants.RejectReasonReviewUnavailable},
+		{`{"answer":"未审核"}`, 1, constants.RejectReasonReviewUnavailable},
+		{`{"coverage":"partial","answer":"周一开放[资料1]。未说明具体时间。"}`, 1, ""},
+	} {
+		calls := 0
+		model := &mockStreamer{ready: true, rawDraft: tc.raw, onStream: func() { calls++ }}
+		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", Content: "周一开放。", ArticleVersion: 1}}}
+		reviewer := &mockOutputReviewer{review: allowReview()}
+		svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		out := &mockSSEWriter{}
+		if err := svc.Stream(t.Context(), newStreamInput("哪天开放，几点？"), out); err != nil {
+			t.Fatal(err)
+		}
+		if calls != tc.calls || out.resultPayload(t).RejectReason != tc.reason || reviewer.called != (tc.reason == "") || strings.Contains(out.answerText(), "未审核") {
+			t.Fatalf("bad coverage %s %d %+v", tc.raw, calls, out.resultPayload(t))
+		}
+	}
+}
+
+func TestConversationSelectionAndOrder(t *testing.T) {
+	h := []*entity.Message{
+		{Role: "user", Content: "上一问"}, {Role: "assistant", Content: "未核验", ResultCode: constants.ResultAnswered},
+		{Role: "user", Content: "训练器"}, {Role: "assistant", Content: "失败草稿", SafetyChecked: true, ResultCode: constants.ResultRejected},
+	}
+	got := visibleHistory(h)
+	if len(got) != 3 || got[1].Content != "训练器" || got[2].Content != "该轮未作答" {
+		t.Fatalf("bad history %+v", got)
+	}
+	chunks := groupChunksByArticle([]rag.Chunk{
+		{ArticleID: "1", Index: 4, Content: "第四段", SourceIDs: []int64{4}},
+		{ArticleID: "2", Index: 1, Content: "其他文章"},
+		{ArticleID: "1", Index: 1, Content: "第一段", SourceIDs: []int64{1}},
+		{ArticleID: "1", Index: 2, Content: "第二段", SourceIDs: []int64{2}},
+	})
+	if len(chunks) != 2 || chunks[0].Content != "第一段\n第二段\n【原文不连续】\n第四段" || !slices.Equal(chunks[0].SourceIDs, []int64{1, 2, 4}) {
+		t.Fatalf("bad order %+v", chunks)
+	}
+}
+
+func TestExpiredCrisisNoticeWithoutChat(t *testing.T) {
+	dept, id := int64(1), uuid.New()
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
+	msg := &mockMessagePort{messages: []*entity.Message{{Role: "assistant", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{{ArticleID: "1", ArticleVersion: 1}}}}}
+	crisis := &mockCrisisPort{}
+	svc := newTestChatSendService(t, &mockStreamer{}, &mockKnowledgeSearcher{current: map[string]int{}}, conv, msg, crisis)
+	in := newStreamInput("我想自杀")
+	in.ConversationID = &id
+	out := &mockSSEWriter{}
+	assertAppError(t, svc.Stream(t.Context(), in, out), 409, "CHAT_SOURCES_EXPIRED")
+	if !out.hasEvent(EventCrisis) || len(msg.messages) != 1 || len(crisis.created) != 1 || crisis.created[0].MessageID != nil {
+		t.Fatal("失效会话必须提供危机指引并独立记录事件，不能写入聊天")
+	}
+}
+
+func TestTopicSwitchDropsHistoryAfterAssessment(t *testing.T) {
+	dept, id := int64(1), uuid.New()
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
+	msg := &mockMessagePort{messages: []*entity.Message{{Role: "user", Content: "父亲做了手术"}}}
+	a := &mockAssessor{assessment: rag.Assessment{Relation: "switch", Intent: rag.IntentPatientEducation, ContextSufficient: true, ResolvedQuestion: "本人查询开放时间", StandaloneQuery: "服务窗口何时开放"}}
+	model := &mockStreamer{ready: true, tokens: []string{"周一开放[资料1]"}}
+	reviewer := &mockOutputReviewer{review: allowReview()}
+	k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
+	svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
+	in := newStreamInput("换个话题，我想了解服务窗口开放时间")
+	in.ConversationID = &id
+	if err := svc.Stream(t.Context(), in, &mockSSEWriter{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.lastHistory) != 1 || len(model.lastReq.History) != 0 || strings.Contains(reviewer.question, "父亲") || !strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || k.lastQuery != a.assessment.StandaloneQuery {
+		t.Fatal("跨主题污染或理解不一致")
 	}
 }

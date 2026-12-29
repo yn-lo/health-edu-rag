@@ -17,6 +17,7 @@ import (
 // 一般问题走向量检索，指定文章摘要单独按已发布标题读取。
 type ChunkSearcher interface {
 	rag.SourceChecker
+	Adjacent(context.Context, int64, []int64) ([]repository.ChunkSearchHit, error)
 	SummaryByTitle(ctx context.Context, deptID int64, title string) ([]repository.ChunkSearchHit, error)
 	SearchByVector(
 		ctx context.Context, embedding []float32, topK int, deptIDs []int64,
@@ -98,6 +99,9 @@ func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQue
 		}
 		return toRAGChunks(hits), nil
 	}
+	if len(q.NeighborsOf) > 0 {
+		return s.adjacent(ctx, *q.DeptID, q.NeighborsOf)
+	}
 	cfg, topK, candidateK, err := s.resolveSearchParams(ctx, q)
 	if err != nil {
 		return nil, err
@@ -130,9 +134,6 @@ func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQue
 	hits, err = s.applyFiltersAndRerank(ctx, q.Query, hits, cfg, topK)
 	if err != nil {
 		return nil, err
-	}
-	if len(hits) == 0 {
-		return []rag.Chunk{}, nil
 	}
 	return toRAGChunks(hits), nil
 }
@@ -283,7 +284,7 @@ func toRAGChunks(hits []repository.ChunkSearchHit) []rag.Chunk {
 	out := make([]rag.Chunk, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, rag.Chunk{
-			ChunkID:      fmt.Sprintf("%d", h.ID),
+			ChunkID: fmt.Sprintf("%d", h.ID), Index: h.ChunkIndex, SourceIDs: []int64{h.ID},
 			ArticleID:    fmt.Sprintf("%d", h.ArticleID),
 			ArticleTitle: h.ArticleTitle, ArticleVersion: h.Version, ApplicablePopulation: h.ApplicablePopulation,
 			Content:     h.Content,
@@ -432,3 +433,39 @@ func truncateHits(hits []repository.ChunkSearchHit, topK int) []repository.Chunk
 
 // 编译期断言：SearchService 实现 shared 层 rag.KnowledgeSearcher 接口。
 var _ rag.KnowledgeSearcher = (*SearchService)(nil)
+
+// 按原文章相关性返回。锚点失效时不能仅凭剩余段落重答。
+func (s *SearchService) adjacent(ctx context.Context, deptID int64, seeds []rag.Chunk) ([]rag.Chunk, error) {
+	var ids []int64
+	for _, c := range seeds {
+		ids = append(ids, c.SourceIDs...)
+	}
+	hits, err := s.chunks.Adjacent(ctx, deptID, ids)
+	if err != nil {
+		return nil, err
+	}
+	byArticle := make(map[string][]rag.Chunk)
+	found := make(map[int64]bool)
+	for _, hit := range hits {
+		found[hit.ID] = true
+	}
+	for _, id := range ids {
+		if !found[id] {
+			return nil, fmt.Errorf("source changed during context expansion")
+		}
+	}
+	if len(hits) == len(ids) {
+		return nil, nil
+	}
+	for _, ch := range toRAGChunks(hits) {
+		byArticle[ch.ArticleID] = append(byArticle[ch.ArticleID], ch)
+	}
+	var out []rag.Chunk
+	for _, seed := range seeds {
+		for _, ch := range byArticle[seed.ArticleID] {
+			ch.Score = seed.Score
+			out = append(out, ch)
+		}
+	}
+	return out, nil
+}

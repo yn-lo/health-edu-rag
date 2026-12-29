@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/sashabaranov/go-openai"
@@ -72,6 +73,7 @@ func (c *Client) completeJSONOne(
 	if resp.Choices[0].FinishReason != openai.FinishReasonStop {
 		return "", fmt.Errorf("json completion: incomplete response (%s)", resp.Choices[0].FinishReason)
 	}
+	slog.InfoContext(ctx, "chat: decision model", "model", resp.Model)
 	return resp.Choices[0].Message.Content, nil
 }
 

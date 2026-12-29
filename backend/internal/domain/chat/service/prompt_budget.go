@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -53,6 +54,9 @@ func estimateHistoryTokens(history []*entity.Message, currentQuery string) int {
 func trimHistoryForTokens(history []*entity.Message, currentQuery string, budget int) []*entity.Message {
 	for len(history) > 0 && estimateHistoryTokens(history, currentQuery) > budget {
 		history = history[1:]
+		if len(history) > 0 && history[0].Role == constants.MessageRoleAssistant {
+			history = history[1:]
+		}
 	}
 	return history
 }
@@ -71,10 +75,7 @@ func generationBudget(systemPrompt, currentQuery string) int {
 // 至少保留 1 条：切片是答案的唯一依据，全部丢掉会让模型无资料可依。
 // 单条切片超预算时仍保留该条，超过模型输入硬上限时整轮拒答。
 func trimChunksForTokens(chunks []rag.Chunk, budget int) []rag.Chunk {
-	total := 0
-	for _, c := range chunks {
-		total += estimateTokens(c.Content)
-	}
+	total := estimateChunks(chunks)
 	for len(chunks) > 1 && total > budget {
 		total -= estimateTokens(chunks[len(chunks)-1].Content)
 		chunks = chunks[:len(chunks)-1]
@@ -119,45 +120,55 @@ func chunkContents(chunks []rag.Chunk) []string {
 	return out
 }
 
-// 旧索引可能从承接上文的指代句开始。召回顺序不等于原文顺序，不能用相邻命中替它补条件。
-// 宁可舍弃整片，也不让模型猜测适用范围或把同一切片后半段误当成前提。
 var missingCondition = regexp.MustCompile(
 	`^(?:【章节：[^】\n]+】\s*)?(?:若|如|如果)?(?:出现|遇到|发生|针对|对于|有)?(?:这种|此种|上述|以上|这些|此类)(?:情况|情形|现象|症状|表现|并发症)`)
 
-// groupChunksByArticle 按 article_id 归并命中切片，使引用编号以"文章"为单位。
-// 目的：与前端"参考来源"列表（按 article_id 去重）语义一致——同一篇文章的多个命中切片
-// 合并为一条，编号 = 文章首次出现顺序，避免"列表 1 条、正文却引用 [资料3]"的错位。
-// 归并规则：内容按命中顺序拼接（纯空白内容跳过）；Score/VecScore 取最大；
-// ContentRisk 任一为 high 则整体为 high（高风险判定不得被归并稀释）。
-// 无 article_id 的切片无法确定同源，各自独立保留，保证内容不丢。
+// 保留文章首次命中的相关性顺序。每篇文章内只按发布时的原文序号阅读。
 func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
-	out := make([]rag.Chunk, 0, len(chunks))
-	index := make(map[string]int, len(chunks))
+	var groups [][]rag.Chunk
+	index := make(map[string]int)
 	for _, c := range chunks {
-		if text := strings.TrimSpace(c.Content); text == "" || missingCondition.MatchString(text) {
+		if strings.TrimSpace(c.Content) == "" {
 			continue
 		}
 		key := strings.TrimSpace(c.ArticleID)
-		if key == "" {
-			out = append(out, c)
-			continue
-		}
 		i, ok := index[key]
-		if !ok {
-			index[key] = len(out)
-			out = append(out, c)
-			continue
+		if !ok || key == "" {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, nil)
 		}
-		merged := &out[i]
-		merged.Content = merged.Content + "\n" + c.Content
-		if c.Score > merged.Score {
-			merged.Score = c.Score
+		groups[i] = append(groups[i], c)
+	}
+	var out []rag.Chunk
+	for _, parts := range groups {
+		sort.SliceStable(parts, func(i, j int) bool { return parts[i].Index < parts[j].Index })
+		var merged rag.Chunk
+		last := -1
+		for _, c := range parts {
+			contiguous := merged.Content != "" && c.Index == last+1
+			if !contiguous && missingCondition.MatchString(strings.TrimSpace(c.Content)) {
+				continue
+			}
+			if merged.Content == "" {
+				merged = c
+			} else {
+				sep := "\n"
+				if c.Index > last+1 {
+					sep = "\n【原文不连续】\n"
+				}
+				merged.Content += sep + c.Content
+				merged.SourceIDs = append(merged.SourceIDs, c.SourceIDs...)
+				merged.Score = max(merged.Score, c.Score)
+				merged.VecScore = max(merged.VecScore, c.VecScore)
+				if c.ContentRisk == contentRiskHigh {
+					merged.ContentRisk = contentRiskHigh
+				}
+			}
+			last = c.Index
 		}
-		if c.VecScore > merged.VecScore {
-			merged.VecScore = c.VecScore
-		}
-		if c.ContentRisk == contentRiskHigh {
-			merged.ContentRisk = contentRiskHigh
+		if merged.Content != "" {
+			out = append(out, merged)
 		}
 	}
 	return out
@@ -228,4 +239,12 @@ func deptIDPtr(selectedDeptID *int64, conv *entity.Conversation) *int64 {
 		return conv.LockedDeptID
 	}
 	return nil
+}
+
+func estimateChunks(chunks []rag.Chunk) int {
+	total := 0
+	for _, c := range chunks {
+		total += estimateTokens(c.Content)
+	}
+	return total
 }

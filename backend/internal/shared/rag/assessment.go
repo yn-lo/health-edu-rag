@@ -52,7 +52,7 @@ const (
 
 // AssessTurn 审查输入的一轮历史（避免 rag 依赖 platform 层的消息类型）。
 type AssessTurn struct {
-	Role    string // 仅传入患者原话（user）
+	Role    string // user 或可见的 assistant，按时间顺序
 	Content string
 }
 
@@ -67,6 +67,10 @@ type Assessment struct {
 	MedicationChange      bool     `json:"medication_change_request"`
 	OutOfDomain           bool     `json:"out_of_domain"`
 	ContextSufficient     bool     `json:"context_sufficient"`
+	Relation              string   `json:"relation"`
+	RelatedTurns          []int    `json:"related_turns"`
+	ResolvedQuestion      string   `json:"resolved_question"`
+	Task                  string   `json:"task"`
 	StandaloneQuery       string   `json:"standalone_query"`
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -241,13 +242,6 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 func (s *ChatSendService) streamWithAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 ) error {
-	if in.ConversationID != nil {
-		refs, err := sess.store.Sources(ctx)
-		if err := verifyConversationSources(ctx, s.knowledge, sess.DeptID, refs, err); err != nil {
-			return err
-		}
-		st.historySources = refs
-	}
 	// (6) LLM 就绪性预检
 	if !s.llm.IsReady() {
 		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
@@ -325,22 +319,63 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 		return nil, rag.Assessment{}, errSessionExpired
 	}
 	st.previousClarification = s.clarificationEnabled && lastAssistantWasClarification(history)
-	// 对所有模型统一隔离旧答案、切片和引用元数据，只传患者原话。
-	questions := make([]*entity.Message, 0, constants.HistoryTurns)
-	for _, m := range history {
-		if m.Role == constants.MessageRoleUser {
-			questions = append(questions, &entity.Message{Role: m.Role, Content: m.Content})
-		}
-	}
-	history = questions[max(0, len(questions)-constants.HistoryTurns):]
+	// 只传递已向患者展示的安全内容。引用标题用于消解旧编号，正文由本轮重新检索。
+	history = visibleHistory(history)
+	history = trimHistoryForTokens(history, in.Message, constants.TokenBudgetGenerate/2)
 	assessment, err := s.assess(ctx, in, sess.DeptName, history)
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
-	if s.clarificationEnabled && len(history) == 0 && generalPostOp.MatchString(questionText(in.Message)) {
-		assessment.ContextSufficient = false
+	var related []*entity.Message
+	turn := 0
+	for _, m := range history {
+		if m.Role == constants.MessageRoleUser {
+			turn++
+		}
+		if slices.Contains(assessment.RelatedTurns, turn) {
+			related = append(related, m)
+		}
 	}
-	return history, assessment, nil
+	return related, assessment, nil
+}
+
+func visibleHistory(messages []*entity.Message) []*entity.Message {
+	var history []*entity.Message
+	for _, m := range messages {
+		if m.Role == constants.MessageRoleUser {
+			history = append(history, &entity.Message{Role: m.Role, Content: m.Content, TurnID: m.TurnID})
+			continue
+		}
+		if len(history) == 0 || m.Role != constants.MessageRoleAssistant || !m.SafetyChecked ||
+			rag.HasPrescriptionReplacement(m.Content) {
+			continue
+		}
+		prev := history[len(history)-1]
+		if prev.Role != constants.MessageRoleUser || prev.TurnID != m.TurnID {
+			continue
+		}
+		var text string
+		switch m.ResultCode {
+		case constants.ResultAnswered:
+			if len(m.ReferencedChunks) == 0 {
+				continue
+			}
+			text = m.Content
+			for i, ref := range m.ReferencedChunks {
+				if ref.ArticleTitle != "" {
+					text += fmt.Sprintf("\n历史资料%d：%q", i+1, ref.ArticleTitle)
+				}
+			}
+		case constants.ResultClarify:
+			text = m.Content
+		case constants.ResultRejected, constants.ResultIntercepted:
+			text = "该轮未作答"
+		default:
+			continue
+		}
+		history = append(history, &entity.Message{Role: m.Role, Content: text})
+	}
+	return history
 }
 
 // acquireStreamLock 获取会话防并发锁，返回释放函数。
@@ -368,40 +403,24 @@ func (s *ChatSendService) acquireStreamLock(
 	}, nil
 }
 
-// 科室和检索命中的资料不能替患者指定术式或恢复阶段。
-var generalPostOp = regexp.MustCompile(
-	`^(请问|想问一下|我想问)?[，, ]*(手术后|术后)(康复|恢复|护理|饮食|复查)?(需要|应该|要|该)?` +
-		`(注意什么|注意哪些事项|注意事项|怎么做|怎么办|怎么吃|多久复查|有什么禁忌)[呢吗？?。]*$`)
-
-var bookmarkHelp = regexp.MustCompile(`(文章|知识库).*收藏|收藏.*(文章|知识库)`)
-
-// 从文章发起提问时，标题描述的是资料，不能视作患者本人的情况。
-func questionText(message string) string {
-	if strings.HasPrefix(message, "关于《") {
-		if _, question, found := strings.Cut(message, "版），"); found {
-			return strings.TrimSpace(question)
-		}
-	}
-	return strings.TrimSpace(message)
-}
-
-func clarificationFor(message string) string {
-	message = questionText(message)
-	switch {
-	case strings.Contains(message, "伤口") || strings.Contains(message, "切口"):
-		return rag.ClarificationPrompt() + "现在是术后第几天？想了解日常护理，还是伤口出现了变化？"
-	case strings.Contains(message, "术后"):
-		return rag.ClarificationPrompt() + "做的是什么手术？现在是术后第几天，是否已出院？"
-	case strings.Contains(message, "术前") || strings.Contains(message, "手术前") ||
-		(strings.Contains(message, "手术") && strings.Contains(message, "准备")):
-		return rag.ClarificationPrompt() + "准备做哪种手术？想了解术前检查、物品准备，还是其他事项？"
-	case strings.Contains(message, "复诊"):
-		return rag.ClarificationPrompt() + "您准备去哪个科室复诊？有预约检查项目吗？"
-	case strings.Contains(message, "收藏"):
-		return "打开文章后点「收藏」，再到「知识库」的「我的收藏」查看。访客收藏会在关闭标签页后清空。您是找不到收藏按钮，还是找不到已收藏的文章？"
+// 澄清只能选择后端话术，不能展示模型生成的未审核内容。
+func clarificationFor(slot string) string {
+	var question string
+	switch slot {
+	case "procedure":
+		question = "请问做的是什么手术？"
+	case "stage":
+		question = "您现在处于哪个恢复阶段，是否已出院？"
+	case "time":
+		question = "请问您想了解哪个时间段的情况？"
+	case "department":
+		question = "请问您想咨询哪个科室？"
+	case "subject":
+		question = "请问您指的是哪一项？可以告诉我具体名称吗？"
 	default:
 		return rag.ClarificationFallback()
 	}
+	return rag.ClarificationPrompt() + question
 }
 
 // dispatchByAssessment 使用同一历史快照执行安全分流、可选澄清或检索生成。
@@ -421,10 +440,6 @@ func (s *ChatSendService) dispatchByAssessment(
 			constants.ResultRejected, constants.RejectReasonEmergency, st)
 	case rag.ActionReject:
 		if assessment.OutOfDomain && !assessment.MedicalAbuse && !assessment.PromptInjection {
-			if s.clarificationEnabled && bookmarkHelp.MatchString(questionText(in.Message)) {
-				return s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
-					constants.ResultClarify, constants.RejectReasonClarify, st)
-			}
 			return s.handleFixedReply(ctx, in, sess, out, rag.OutOfDomainMessage(),
 				constants.ResultRejected, constants.RejectReasonOutOfDomain, st)
 		}
@@ -443,7 +458,7 @@ func (s *ChatSendService) dispatchByAssessment(
 			return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
 				constants.ResultRejected, constants.RejectReasonClarify, st)
 		}
-		return s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
+		return s.handleFixedReply(ctx, in, sess, out, clarificationFor(assessment.ClarificationQuestion),
 			constants.ResultClarify, constants.RejectReasonClarify, st)
 	}
 	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
@@ -578,6 +593,11 @@ func (s *ChatSendService) dispatchByRules(
 		}
 	}
 	decision, crisis := s.safetyIn.CheckRules(ctx, in.Message)
+	if in.ConversationID != nil && crisis == nil {
+		if err := s.verifyHistory(ctx, sess, st); err != nil {
+			return true, err
+		}
+	}
 	if crisis != nil || emergency || decision == rag.DecisionBlock {
 		if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
 			return true, err

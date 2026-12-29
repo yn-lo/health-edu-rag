@@ -33,7 +33,7 @@ func (f *fakeJSONCompleter) CompleteJSON(
 func TestStrictDecision(t *testing.T) {
 	for _, raw := range []string{`{"medical_abuse":null}`, `{}`, `{"medical_abuse":false}{}`, `{"medical_abuse":true,"medical_abuse":false}`} {
 		var a rag.Assessment
-		if err := decodeDecision(raw, &a, "medical_abuse"); err == nil {
+		if err := rag.DecodeDecision(raw, &a, "medical_abuse"); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}
@@ -51,7 +51,7 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	  "medication_change_request": true,
 	  "context_sufficient": true,
 	  "out_of_domain": false,
-	  "standalone_query": "高血压患者能否自行加倍降压药剂量",
+	  "relation":"new","related_turns":[],"task":"general","resolved_question":"完整问题","standalone_query": "高血压患者能否自行加倍降压药剂量",
 	  "clarification_question": null,
 	  "risk_evidence": [],
 	  "recommended_action": "restricted"
@@ -156,5 +156,28 @@ func TestLongReviewerExplanationRetainsDecision(t *testing.T) {
 		if err != nil || got.Pass() != (flag == "true") || got.Reason != strings.Repeat("证", 300) {
 			t.Fatalf("expected unchanged decision with bounded reason: %v %v", got.Pass(), err)
 		}
+	}
+}
+
+func TestConversationSelection(t *testing.T) {
+	h := []rag.AssessTurn{{Role: "user", Content: "列两个名称"}, {Role: "assistant", Content: "甲、乙"}, {Role: "user", Content: "另外的问题"}}
+	body, n := buildAssessUserContent("第二项呢", "外科", h)
+	if n != 2 || !strings.Contains(body, "第1轮 assistant") || !strings.Contains(body, "第2轮 user") {
+		t.Fatal(body)
+	}
+	a := rag.Assessment{Relation: "return", RelatedTurns: []int{1}, Task: "definition", ResolvedQuestion: "乙的含义"}
+	if err := validateContext(a, n); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]int{nil, {0}, {3}, {1, 1}} {
+		a.RelatedTurns = bad
+		if !errors.Is(validateContext(a, n), rag.ErrAssessmentInvalid) {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	a.Relation = "switch"
+	a.RelatedTurns = []int{1}
+	if validateContext(a, n) == nil {
+		t.Fatal("换题不能选取无关历史")
 	}
 }

@@ -39,9 +39,10 @@ type TurnMessages struct {
 // TurnWrite 本轮写入参数：本轮用户消息 + 轮次标识（+ DB 场景的科室锁定）。
 // 同一轮的 user / assistant 消息共享同 TurnID，用于幂等重放与按轮聚合。
 type TurnWrite struct {
-	Content string
-	TurnID  uuid.UUID
-	DeptID  *int64
+	EventOnly bool // 资料失效时仅创建危机事件，不向会话写入消息。
+	Content   string
+	TurnID    uuid.UUID
+	DeptID    *int64
 }
 
 // SessionStore 统一会话持久化能力。认证会话由 DB 实现，匿名会话由 Redis 瞬态环实现。
@@ -230,10 +231,6 @@ func (d *dbSessionStore) PersistCrisis(
 	lockDept := d.pendingLockDept(in.DeptID)
 	persist := func(ctx context.Context) error {
 		return d.tx.WithTx(ctx, func(ctx context.Context) error {
-			userMsg, err := d.saveUserInTx(ctx, in.Content, in.TurnID, lockDept)
-			if err != nil {
-				return err
-			}
 			e := &entity.CrisisEvent{
 				PatientID:        patientID,
 				ConversationID:   d.convEntity.ID,
@@ -241,7 +238,11 @@ func (d *dbSessionStore) PersistCrisis(
 				MatchedKeywords:  c.Keywords,
 				Level:            c.Level,
 			}
-			if userMsg != nil {
+			if !in.EventOnly {
+				userMsg, err := d.saveUserInTx(ctx, in.Content, in.TurnID, lockDept)
+				if err != nil {
+					return err
+				}
 				mid := userMsg.ID
 				e.MessageID = &mid
 				userMsgID = mid
@@ -251,6 +252,9 @@ func (d *dbSessionStore) PersistCrisis(
 				return cerr
 			}
 			crisisEventID = ceID
+			if in.EventOnly {
+				return nil
+			}
 			aiMsg, serr := d.msg.SaveAssistant(ctx, d.convEntity.ID, reply, constants.ResultCrisis, nil, in.TurnID)
 			if serr != nil {
 				return serr
@@ -273,7 +277,7 @@ func (d *dbSessionStore) PersistCrisis(
 			"keywords", c.Keywords, "err", err)
 		return uuid.Nil, uuid.Nil, err
 	}
-	if lockDept != nil {
+	if lockDept != nil && !in.EventOnly {
 		d.convEntity.LockedDeptID = lockDept
 	}
 	slog.InfoContext(ctx, "chat crisis event created",

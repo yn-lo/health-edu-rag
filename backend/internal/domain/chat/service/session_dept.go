@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -267,6 +268,10 @@ func (s *ChatSendService) handleCrisis(
 	writeErr := out.Write(EventCrisis, map[string]any{"answer": hotline})
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ragCleanupTimeout)
 	defer cancel()
+	var sourceErr error
+	if in.ConversationID != nil && !in.Identity.Anon() {
+		sourceErr = s.verifyHistory(ctx, sess, st)
+	}
 	if in.Identity.Anon() {
 		if err := s.PurgeAnonSession(ctx, in.Identity.DeviceID, sess.ID()); err != nil {
 			slog.ErrorContext(ctx, "end anonymous crisis session", "err", err)
@@ -277,7 +282,7 @@ func (s *ChatSendService) handleCrisis(
 	// 使危机事件通知能投递到 DEPT_ADMIN 而不是只有超管可见（P1）。
 	userID, aiID, err := sess.store.PersistCrisis(
 		ctx, in.Identity.UserID,
-		TurnWrite{Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID}, c, hotline,
+		TurnWrite{Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID, EventOnly: sourceErr != nil}, c, hotline,
 	)
 	if err != nil {
 		slog.ErrorContext(ctx, "chat crisis persist failed, still pushing hotline", "err", err)
@@ -292,8 +297,11 @@ func (s *ChatSendService) handleCrisis(
 		st.finalized = true
 	}
 
-	if writeErr != nil {
-		return writeErr
+	if sourceErr != nil && writeErr == nil && err == nil {
+		return sourceErr
+	}
+	if writeErr != nil || sourceErr != nil {
+		return errors.Join(writeErr, sourceErr, err)
 	}
 	if err := writeTurnResult(out, st, constants.ResultCrisis, "", nil); err != nil {
 		return err

@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -125,6 +126,9 @@ func (m *mockAssessor) AssessAndRewrite(
 			RecommendedAction: rag.ActionRetrieve,
 		}
 	}
+	if a.RelatedTurns == nil && len(history) > 0 && a.Relation == "" {
+		a.RelatedTurns = []int{1}
+	}
 	if a.StandaloneQuery == "" {
 		a.StandaloneQuery = message
 	}
@@ -156,6 +160,7 @@ func (m *mockOutputReviewer) ReviewAnswer(
 // --- mockStreamer ---
 
 type mockStreamer struct {
+	rawDraft  string
 	ready     bool
 	tokens    []string // 按顺序投递的 token
 	streamErr error    // 非 nil 时 StreamChat 返回此错误
@@ -182,9 +187,15 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 		if m.onStream != nil {
 			m.onStream()
 		}
-		for _, tok := range m.tokens {
-			ch <- llm.StreamChunk{Token: tok}
+		raw := m.rawDraft
+		if raw == "" && len(m.tokens) > 0 && strings.TrimSpace(strings.Join(m.tokens, "")) != "" {
+			data, err := json.Marshal(answerDraft{Coverage: "full", Answer: strings.Join(m.tokens, "")})
+			if err != nil {
+				panic(err)
+			}
+			raw = string(data)
 		}
+		ch <- llm.StreamChunk{Token: raw}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}
 			return
@@ -1362,7 +1373,7 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := out.resultPayload(t)
-			if len(assessor.lastHistory) != 1 || assessor.lastHistory[0].Content != "术后要注意什么" ||
+			if len(assessor.lastHistory) != 2 || assessor.lastHistory[1].Role != "assistant" || assessor.lastHistory[0].Content != "术后要注意什么" ||
 				searches != 2 || k.lastQuery != followUp || streamer.lastReq.UserMessage != in.Message ||
 				!reviewer.called || len(reviewer.evidence) != 1 || reviewer.evidence[0] != "肺部手术资料" ||
 				result.ResultCode != constants.ResultAnswered || len(result.References) != 1 || result.References[0].ArticleID != "2" {
