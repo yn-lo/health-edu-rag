@@ -30,6 +30,10 @@ type mockChunkSearcher struct {
 	lastVecModel     string
 }
 
+func (m *mockChunkSearcher) SummaryByTitle(context.Context, int64, string) ([]repository.ChunkSearchHit, error) {
+	return nil, nil
+}
+
 func (m *mockChunkSearcher) CurrentVersions(context.Context, []string, int64) (map[string]int, error) {
 	panic("unexpected source check")
 }
@@ -849,5 +853,17 @@ func TestSingleCandidateRequiresRerank(t *testing.T) {
 	}
 	if len(dedupHits([]repository.ChunkSearchHit{hit, makeHit(2, 0.9, "测试", "其他人群")})) != 2 {
 		t.Fatal("lost different article with identical content")
+	}
+}
+
+func TestSummaryMustNotFallBackToSimilarArticles(t *testing.T) {
+	chunks := &mockChunkSearcher{vecErr: errors.New("unexpected vector search")}
+	svc := NewSearchService(chunks, &mockEmbedder{}, nil, &mockConfigProvider{})
+	dept := int64(1)
+	hits, err := svc.SearchSimilarChunks(t.Context(), rag.SearchQuery{
+		Query: "相似问题", DeptID: &dept, SummaryTitle: "不存在的文章",
+	})
+	if err != nil || len(hits) != 0 || chunks.lastVecTopK != 0 {
+		t.Fatalf("unexpected summary fallback: %v, %v", hits, err)
 	}
 }

@@ -590,3 +590,16 @@ func TestBuildSystemPrompt(t *testing.T) {
 		}
 	})
 }
+
+func TestSummaryTitle(t *testing.T) {
+	for q, want := range map[string]string{
+		"《住院准备》讲了哪几点？":         "住院准备",
+		"关于《住院准备》（第1版），想问检查时间": "",
+		"《住院准备》讲了哪几点？能给个剂量吗":   "",
+		"《文章甲》《文章乙》讲了哪几点？":     "",
+	} {
+		if got := summaryTitle(q); got != want {
+			t.Errorf("summaryTitle(%q)=%q, want %q", q, got, want)
+		}
+	}
+}

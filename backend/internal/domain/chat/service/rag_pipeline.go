@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"health-edu-rag/internal/domain/chat/entity"
@@ -14,6 +15,16 @@ import (
 	apperrors "health-edu-rag/internal/shared/errors"
 	"health-edu-rag/internal/shared/rag"
 )
+
+// 首页题目由已发布标题生成。必须在改写前匹配原话，不能让改写结果指定其他来源。
+var summaryQuestion = regexp.MustCompile("^《([^《》[:cntrl:]]{1,20})》讲了哪几点？$")
+
+func summaryTitle(message string) string {
+	if m := summaryQuestion.FindStringSubmatch(strings.TrimSpace(message)); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
 
 // stageRAG 阶段 1（持久化用户消息 + assistant 占位）+ 阶段 2（检索 + 流式生成）+ 阶段 3（持久化 AI 消息）。
 // 认证/匿名统一走此链：持久化全部委托 sess.store（认证=DB 会话，匿名=Redis 瞬态环），链条不感知身份。
@@ -231,6 +242,7 @@ func (s *ChatSendService) prepareRAGContext(
 	// TopK=0 让 RAGConfig.TopK 接管——修死 硬编码 DefaultTopK 使管理员配置 top_k 对 chat 失效。
 	chunks, err = s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
 		Query: retrievalQuery, DeptID: sess.DeptID, TopK: 0,
+		SummaryTitle: summaryTitle(in.Message),
 	})
 	if err != nil {
 		// 检索失败降级为拒答：阶段 1 用户消息已持久化，

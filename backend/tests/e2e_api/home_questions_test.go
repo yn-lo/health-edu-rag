@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"health-edu-rag/internal/domain/wiki/repository"
 )
 
 func TestHomeQuestions(t *testing.T) {
@@ -61,10 +63,22 @@ func TestHomeQuestions(t *testing.T) {
 		VALUES ($1,0,'正文','example',array_fill(1.0::real, ARRAY[1024])::vector,'demo',1)`, articleID); err != nil {
 		t.Fatal(err)
 	}
+	chunks := repository.NewChunkRepo(e2ePool)
+	checkSource := func(id int64, title string, n int) {
+		t.Helper()
+		hits, err := chunks.SummaryByTitle(t.Context(), id, title)
+		if err != nil || len(hits) != n || n == 1 && (hits[0].ArticleID != articleID || hits[0].Version != 2) {
+			t.Fatalf("unexpected summary source: %d hits, %v", len(hits), err)
+		}
+	}
+	checkSource(1, "示例", 0)
 	check(own)
 	if _, err = e2ePool.Exec(t.Context(), `UPDATE article_chunks SET version=2 WHERE article_id=$1`, articleID); err != nil {
 		t.Fatal(err)
 	}
+	checkSource(1, "示例", 1)
+	checkSource(2, "示例", 0)
+	checkSource(1, "未审稿", 0)
 	check(own, "《示例》讲了哪几点？")
 	check(other)
 	if _, err = e2ePool.Exec(t.Context(), `DELETE FROM articles WHERE id=$1`, articleID); err != nil {

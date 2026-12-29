@@ -275,3 +275,30 @@ func (r *ChunkRepo) CurrentVersions(ctx context.Context, ids []string, deptID in
 	}
 	return versions, rows.Err()
 }
+
+// SummaryByTitle 只允许摘要公开科室的普通风险文章。拒绝同名歧义和过长资料，避免截取片段冒充全文。
+// 保留审核快照与切片次序。此路径不依赖向量相似度，分数置零。
+func (r *ChunkRepo) SummaryByTitle(ctx context.Context, deptID int64, title string) ([]ChunkSearchHit, error) {
+	const maxParts = 50
+	q := "SELECT " + chunkSearchColumns + `, 0::float8 AS score
+		FROM articles a JOIN article_chunks c ON c.article_id=a.id
+		WHERE a.id=(
+			SELECT min(a.id) FROM articles a
+			JOIN departments d ON d.id=a.department_id AND d.is_public AND d.is_active
+			WHERE a.department_id=$1 AND trim(a.published_title)=$2 AND NOT a.is_deleted
+			AND a.status='published' AND a.published_content_risk='normal' AND ` + readableSnapshotSQL + `
+			HAVING count(*)=1
+		)
+		AND c.version=a.published_version AND c.is_active AND c.embedding IS NOT NULL AND c.content != ''
+		ORDER BY c.chunk_index LIMIT $3`
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, q, deptID, title, maxParts+1)
+	if err != nil {
+		return nil, fmt.Errorf("read article for summary: %w", err)
+	}
+	defer rows.Close()
+	hits, err := scanChunkSearchHits(rows)
+	if err != nil || len(hits) > maxParts {
+		return nil, err
+	}
+	return hits, nil
+}

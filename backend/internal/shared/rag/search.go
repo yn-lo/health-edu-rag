@@ -57,9 +57,10 @@ type Chunk struct {
 
 // SearchQuery 检索请求。
 type SearchQuery struct {
-	Query  string // 改写后的 Standalone Question
-	DeptID *int64 // 限定科室范围；nil 表示不限定
-	TopK   int    // 检索数量
+	SummaryTitle string // 仅从患者原话中的完整首页摘要问句提取，不接受模型填充
+	Query        string // 改写后的 Standalone Question
+	DeptID       *int64 // 限定科室范围；nil 表示不限定
+	TopK         int    // 检索数量
 }
 
 // KnowledgeSearcher 跨域：wiki 域实现。

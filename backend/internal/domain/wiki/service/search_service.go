@@ -14,9 +14,10 @@ import (
 )
 
 // ChunkSearcher 切片检索能力（消费者定义，ISP）。由 repository.ChunkRepo 实现。
-// 纯向量检索：仅依赖向量路（pgvector ANN）。
+// 一般问题走向量检索，指定文章摘要单独按已发布标题读取。
 type ChunkSearcher interface {
 	rag.SourceChecker
+	SummaryByTitle(ctx context.Context, deptID int64, title string) ([]repository.ChunkSearchHit, error)
 	SearchByVector(
 		ctx context.Context, embedding []float32, topK int, deptIDs []int64,
 		similarityThreshold float64, embeddingModel string,
@@ -86,6 +87,17 @@ func (s *SearchService) SearchSimilarChunks(ctx context.Context, q rag.SearchQue
 		return []rag.Chunk{}, nil
 	}
 
+	// 指定文章摘要只能使用同科室唯一命中的当前公开版本。无命中时禁止退回到其他相似文章。
+	if q.SummaryTitle != "" {
+		if q.DeptID == nil || *q.DeptID <= 0 {
+			return nil, nil
+		}
+		hits, err := s.chunks.SummaryByTitle(ctx, *q.DeptID, q.SummaryTitle)
+		if err != nil {
+			return nil, fmt.Errorf("load named article: %w", err)
+		}
+		return toRAGChunks(hits), nil
+	}
 	cfg, topK, candidateK, err := s.resolveSearchParams(ctx, q)
 	if err != nil {
 		return nil, err

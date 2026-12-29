@@ -774,7 +774,7 @@ func (r *ArticleRepo) HomeTopics(ctx context.Context, dept *int64, limit int) ([
 		AND a.published_title !~ '[[:cntrl:]《》]'
 		AND EXISTS (SELECT 1 FROM article_chunks c WHERE c.article_id=a.id
 			AND c.is_active AND c.version=a.published_version AND c.embedding IS NOT NULL)
-		GROUP BY a.published_title
+		GROUP BY a.published_title HAVING count(*)=1
 		ORDER BY min(NULLIF(a.featured_rank,0)) NULLS LAST, char_length(a.published_title), a.published_title
 		LIMIT $2`
 	rows, err := postgres.Q(ctx, r.pool).Query(ctx, q, dept, limit)
