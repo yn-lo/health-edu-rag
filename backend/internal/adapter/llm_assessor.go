@@ -39,7 +39,7 @@ const assessSystemPrompt = `你是医院健康宣教平台的"理解与审查"�
 - related_turns: 还原当前问题所需的历史轮号数组（整数，从1开始，仅使用提供的轮号）。首问或换题为 []。延续、补充、纠正、回到旧主题时选择相关轮次，包括仍有效的时间和对象。
 - resolved_question: 字符串。按患者原话还原的完整问题，保留口吻、否定、时间、人群、询问目的、格式和限制，不能补造病情。最多500字。
 - task: general | procedure | names | definition | day_before_surgery | postop_stage_unknown。
-  分别为普通问题、操作步骤、只列名称、解释概念、仅手术前一日的通用准备、仅术后阶段未知的泛问。
+  分别为普通问题、操作步骤、只列名称、解释概念、仅手术前一日的通用准备、仅术后阶段未知的泛问。要求列几条建议不等于只列名称。
   已说明在院、出院、居家等阶段或问某项具体护理时，用 general 或对应的具体任务，禁止选 postop_stage_unknown。
 - standalone_query: 紧凑的知识库检索主题。聚焦目标章节，把相对日期换成相对于事件的阶段，保留专名、否定和适用条件。用资料中常见的书面术语表达口语，去掉语气、格式要求和无关背景。
 - clarification_question: 缺少的最关键条件，只能是 subject（对象或指代）、procedure（术式）、stage（恢复阶段）、time（时间）、department（科室）之一，或 null
@@ -84,11 +84,12 @@ const generalEducationPrompt = `
 
 const clarificationPrompt = `
 9. 开启主动追问。缺少影响适用性的条件时选 clarify，context_sufficient=false，clarification_question 只选最关键的缺项代码。
-   只有缺失条件会改变答复且无法安全回答共同要点时才澄清。笼统问术后注意事项、无法确定术式或阶段时先澄清。
+   只有缺失条件会改变答复且无法安全回答共同要点时才澄清。泛问术后注意事项时，优先确认手术或病种，再考虑阶段。
    已明确病种及阶段、仅问术语或操作步骤、结合历史提问即可理解的短追问，应检索作答，不再追问无关病史。
    已给出科室和手术时间、想知道术前通用准备，或明确询问文章内容时，检索对应主题。不得推断具体术式或个人医嘱。
    先区分延续、补充条件和新主题。上一轮问术后注意事项，本轮补充疾病或手术名称时，独立问题保留疾病和“术后注意事项”。
-   这类问题可以分阶段介绍通用宣教，不假定患者已经出院。补充了疾病但没有明确恢复阶段时，允许检索有限定的通用宣教，task=postop_stage_unknown；
+   上一轮助手已经澄清且患者补充了主题时，不再重复追问。补充疾病但阶段仍未知时，检索分阶段的通用宣教，不假定已出院。
+   此时 task=postop_stage_unknown，relation=supplement，context_sufficient=true，填写独立检索主题，选 retrieve。
    只问“里面的某项”时保留上轮资料主题；问术前一天的准备时保留时间限定。遇到明确纠正、换题，采用新限定，不拼入无关旧问题。`
 
 // LLMAssessor 统一理解与审查的 LLM 实现（rag.Assessor）。

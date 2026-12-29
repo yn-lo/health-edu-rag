@@ -569,7 +569,7 @@ func allowReview() rag.OutputReview {
 }
 
 func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
-	const question = "食管癌要注意什么"
+	const question = "肺部手术"
 	for _, tc := range []struct {
 		name, source, answer string
 		accepted             bool
@@ -588,7 +588,9 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: tc.source}}}
 			model := &mockStreamer{ready: true, tokens: []string{tc.answer}}
 			reviewer := &mockOutputReviewer{review: allowReview()}
-			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RelatedTurns: []int{1}, Task: "postop_stage_unknown", ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, RelatedTurns: []int{1},
+				Relation: "supplement", Task: "postop_stage_unknown", ClarificationQuestion: "stage", RecommendedAction: rag.ActionClarify,
+				ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
 			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
 			svc.clarificationEnabled = true
 			in := newStreamInput(question)

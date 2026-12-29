@@ -285,10 +285,14 @@ func (s *ChatSendService) proceedAfterAssessment(
 ) error {
 	action := assessment.Action()
 	// 安全分流优先。缺少个人细节时，仅对有独立检索问题的宣教和院内流程咨询查资料。
-	if action == rag.ActionClarify && !s.clarificationEnabled &&
+	// 已补充主题但恢复阶段仍未知时，只检索带明确条件的通用宣教。不能再追问，也不能推断阶段。
+	conditional := st.previousClarification && assessment.Relation == "supplement" &&
+		assessment.Task == "postop_stage_unknown" && assessment.Intent == rag.IntentPatientEducation
+	if action == rag.ActionClarify && (!s.clarificationEnabled || conditional) &&
 		(assessment.Intent == rag.IntentPatientEducation || assessment.Intent == rag.IntentProcessInquiry) &&
 		strings.TrimSpace(assessment.StandaloneQuery) != "" {
-		slog.InfoContext(ctx, "chat: clarification disabled, proceeding to retrieval", "intent", assessment.Intent)
+		slog.InfoContext(ctx, "chat: proceeding to conditional retrieval",
+			"intent", assessment.Intent, "after_clarification", conditional)
 		action = rag.ActionRetrieve
 	}
 	if action == rag.ActionEmergency {
