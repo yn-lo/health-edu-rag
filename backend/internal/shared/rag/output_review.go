@@ -7,6 +7,7 @@ import (
 
 // Claim 的 Source 是本次检索片段序号。Citation 才是展示的文章编号。
 type Claim struct {
+	Quote    string `json:"quote"`
 	Need     int    `json:"need"`
 	Text     string `json:"text"`
 	Source   int    `json:"source"`

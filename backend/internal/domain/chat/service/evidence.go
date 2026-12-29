@@ -13,27 +13,32 @@ import (
 )
 
 const draftInstructions = `
-本轮以以下内部结构交给后端审核。仅输出单个 JSON 对象。正文引用由后端生成，不要输出引用标记、前言或代码围栏。
-按 needs 顺序每项输出一个对象，need 从1起。格式如下
-{"items":[{"need":1,"state":"supported","claims":[{"text":"直接回答本项的短句","source":1}]}]}。
-历史和还原问题只帮助理解，不能作为事实依据。依据仅限本轮带编号的资料片段。逐项寻找最直接的原文，核对人群、对象、时间、否定和阶段。通用问题可明确限定资料适用范围后回答，不把未知情况当作个人事实。
-supported：有直接依据。每条陈述独立放入 claims，source 是其原文片段号整数。保留原文中不可省略的前提、数量单位、例外、禁忌和顺序，同时发生的动作不要拆开。
-直接摘录完整原句，不将同一原句的中后半截与前提分开；多个要点分为多条 claims，每条只含同一原句的意思。
-保留必要限定，不要自行解释。只列名称时只给名称；只复述时逐字使用 target。严格遵守数量与时间范围。说明通用准备时不要生成个人治疗或用药时间表。
-gap：没有直接资料或不适用，claims 必须为 []。禁止把背景或缺口当答句。
-context：需前后段才能判断。conflict：同等条件下原文冲突。这两种状态用 claims 标记原文，分别填一个和两个不同来源，text 为空字符串。
-每项只能有 need、state、claims 三个字段。不能把未匹配的阶段、未知的人群或术式视为适用；原文仅限特定条件时，答句必须明确写出该条件。没有答案时示意
-{"items":[{"need":1,"state":"gap","claims":[]}]}。有答案时示意
-{"items":[{"need":1,"state":"supported","claims":[{"text":"来自原文的答句","source":2}]}]}。`
+你在为独立审核员提取答句。仅输出以下 JSON，引用标记由服务生成。历史仅帮助理解，新的编号只看本轮原文。
+items 与 needs 一一对应。need 是固定诉求序号。同一需求中无论几个要点、几份资料，都放进同一项的 claims 数组，严禁增加诉求。
+state 按以下定义判断
+supported 有直接证据。每条 claim 的 source 填片段编号整数，quote 必须从该片段逐字连续复制能直接支持答句的原文，text 写简短答句。尽量逐字摘录完整原句，先写明原文的适用人群、时间和前提，再写结论。
+不能擅自假设患者的诊断、阶段。不能删改原文的前提、对象、禁忌、数字单位、次序及同步关系。只复述时使用 target，名称列表不扩写，遵守数量和排除范围。
+gap 资料没有直接回答或不适用。claims 必须为 []，如 {"need":1,"state":"gap","claims":[]}。不能用背景知识充数。
+context 缺相邻段。conflict 同条件实质冲突。分别在 claims 里列一个或两个不同来源，text 为空字符串，quote 填入冲突或缺失上下文的原文。
+严格使用下面格式。逐项核对，不要照抄示例值，不能漏掉或增加 need。`
+
+func matchShape(needs []string) string {
+	items := make([]string, len(needs))
+	for i := range needs {
+		items[i] = fmt.Sprintf(`{"need":%d,"state":"…","claims":[{"source":1,"quote":"原文连续摘录","text":"本项答句"}]}`, i+1)
+	}
+	return `{"items":[` + strings.Join(items, ",") + `]}`
+}
 
 type statement struct {
+	Quote  string `json:"quote"`
 	Text   string `json:"text"`
 	Source int    `json:"source"`
 }
 
 func (c *statement) UnmarshalJSON(raw []byte) error {
 	type wire statement
-	return rag.DecodeDecision(string(raw), (*wire)(c), "text", "source")
+	return rag.DecodeDecision(string(raw), (*wire)(c), "text", "source", "quote")
 }
 
 type match struct {
@@ -77,9 +82,12 @@ func evidencePlan(a rag.Assessment) (string, error) {
 	return string(data), nil
 }
 
-func (m match) valid(numSources int) bool {
+func (m match) valid(chunks []rag.Chunk) bool {
 	for _, c := range m.Claims {
-		if c.Source < 1 || c.Source > numSources || m.State != "supported" && c.Text != "" {
+		if c.Source < 1 || c.Source > len(chunks) || m.State != "supported" && c.Text != "" {
+			return false
+		}
+		if !hasUniqueQuote(chunks[c.Source-1].Content, c.Quote) {
 			return false
 		}
 	}
@@ -96,6 +104,14 @@ func (m match) valid(numSources int) bool {
 	return false
 }
 
+// 对照本轮原文定位直接依据。仅消除排版空白，不推断缺失文本。
+func hasUniqueQuote(original, quote string) bool {
+	text := strings.Join(strings.Fields(original), "")
+	match := strings.Join(strings.Fields(quote), "")
+	pos := strings.Index(text, match)
+	return match != "" && pos >= 0 && pos == strings.LastIndex(text, match)
+}
+
 // 片段编号只在当前尝试有效。按正文实际引用次序归并文章，审核和发布共用同一映射。
 func assembleCandidate(raw string, a rag.Assessment, chunks []rag.Chunk) (candidate, error) {
 	var draft answerDraft
@@ -107,7 +123,7 @@ func assembleCandidate(raw string, a rag.Assessment, chunks []rag.Chunk) (candid
 	var used []rag.Chunk
 	var body []string
 	for i, m := range draft.Items {
-		if m.Need != i+1 || !m.valid(len(chunks)) {
+		if m.Need != i+1 || !m.valid(chunks) {
 			return candidate{}, errMatch
 		}
 		if m.State != "supported" {
@@ -131,7 +147,8 @@ func assembleCandidate(raw string, a rag.Assessment, chunks []rag.Chunk) (candid
 			}) {
 				used = append(used, source)
 			}
-			c.claims = append(c.claims, rag.Claim{Need: m.Need, Source: part.Source, Citation: n, Text: text})
+			c.claims = append(c.claims, rag.Claim{Need: m.Need, Source: part.Source, Citation: n,
+				Quote: part.Quote, Text: text})
 			body = append(body, fmt.Sprintf("%s[资料%d]", text, n))
 		}
 	}

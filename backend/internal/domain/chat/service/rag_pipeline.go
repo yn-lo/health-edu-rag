@@ -56,7 +56,7 @@ func (s *ChatSendService) stageRAG(
 	if err != nil {
 		return err
 	}
-	systemPrompt += draftInstructions + fmt.Sprintf("\n本次 items 数组必须包含 %d 项，按 needs 顺序逐项填写。", len(assessment.Needs))
+	systemPrompt += draftInstructions + matchShape(assessment.Needs)
 	s.writeStage(ctx, out, StageRetrieving)
 	started := time.Now()
 	history, chunks, err := s.prepareRAGContext(

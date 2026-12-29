@@ -11,7 +11,7 @@ import (
 )
 
 const noMatch = `{"items":[{"need":1,"state":"gap","claims":[]}]}`
-const matched = `{"items":[{"need":1,"state":"supported","claims":[{"text":"周一开放","source":1}]}]}`
+const matched = `{"items":[{"need":1,"state":"supported","claims":[{"text":"周一开放","quote":"周一开放","source":1}]}]}`
 
 type sequenceReview struct {
 	calls   []rag.ReviewInput
@@ -73,7 +73,7 @@ func TestExpandOnlyAnchoredEdition(t *testing.T) {
 func TestPartialAnswerAndClaimMapping(t *testing.T) {
 	a := rag.Assessment{Needs: []string{"时间", "地址"}}
 	chunks := []rag.Chunk{{ArticleID: "1", Content: "其他事项"}, {ArticleID: "2", Content: "周一开放"}}
-	raw := `{"items":[{"need":1,"state":"supported","claims":[{"text":"周一开放","source":2}]},{"need":2,"state":"gap","claims":[]}]}`
+	raw := `{"items":[{"need":1,"state":"supported","claims":[{"text":"周一开放","quote":"周一开放","source":2}]},{"need":2,"state":"gap","claims":[]}]}`
 	c, err := assembleCandidate(raw, a, chunks)
 	if err != nil || len(c.claims) != 1 || c.claims[0].Source != 2 || c.claims[0].Citation != 1 || len(c.cited) != 1 ||
 		c.cited[0].ArticleID != "2" || c.body != "周一开放[资料1]\n本次资料未说明：地址。" {
@@ -81,6 +81,8 @@ func TestPartialAnswerAndClaimMapping(t *testing.T) {
 	}
 	for _, bad := range []string{
 		strings.Replace(raw, `"source":2`, `"source":3`, 1),
+		strings.Replace(raw, `"source":2`, `"source":1`, 1),
+		strings.Replace(raw, `"quote":"周一开放"`, `"quote":"周三开放"`, 1),
 		strings.Replace(raw, `"need":2`, `"need":1`, 1),
 		strings.Replace(raw, "周一开放", "周一开放[资料9]", 1),
 		strings.Replace(raw, "gap", "context", 1),
@@ -101,7 +103,7 @@ func TestHistoryReferenceAndLiteralRepeat(t *testing.T) {
 		t.Fatal("历史编号未唯一定位")
 	}
 	a := rag.Assessment{Needs: []string{"只复述第二项"}, Task: "repeat", Target: "周二休息"}
-	c, err := assembleCandidate(matched, a, []rag.Chunk{{ArticleID: "1", Content: "周二休息"}})
+	c, err := assembleCandidate(strings.Replace(matched, `"quote":"周一开放"`, `"quote":"周二休息"`, 1), a, []rag.Chunk{{ArticleID: "1", Content: "周二休息"}})
 	if err != nil || c.body != "周二休息[资料1]" {
 		t.Fatalf("复述被扩写 %+v %v", c, err)
 	}
@@ -134,5 +136,20 @@ func TestExcerptKeepsSentenceContext(t *testing.T) {
 		if detachedExcerpt(tc.source, tc.text) != tc.want {
 			t.Error(tc.text)
 		}
+	}
+}
+
+func TestUniqueQuotedPassage(t *testing.T) {
+	source := "上午九点开放，下午三点开放。"
+	for _, q := range []string{"开放", "九点到三点", "", "上午九点，三点开放"} {
+		if hasUniqueQuote(source, q) {
+			t.Fatal(q)
+		}
+	}
+	if hasUniqueQuote("甲甲甲", "甲甲") {
+		t.Fatal("重叠引文不唯一")
+	}
+	if !hasUniqueQuote(source, "上午 九点开放") {
+		t.Fatal("空白不能影响定位")
 	}
 }

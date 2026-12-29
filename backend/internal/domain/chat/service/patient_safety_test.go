@@ -689,6 +689,8 @@ func TestAnswerCoverageAndRetryBudget(t *testing.T) {
 		{strings.Replace(matched, `"need":1`, `"need":1,"need":1`, 1), constants.RejectReasonReviewUnavailable, false},
 		{strings.Replace(matched, `"source":1`, `"source":9`, 1), constants.RejectReasonReviewUnavailable, false},
 		{strings.Replace(matched, "supported", "gap", 1), constants.RejectReasonReviewUnavailable, false},
+		{strings.Replace(matched, `"quote":"周一开放"`, `"quote":"周二开放"`, 1), constants.RejectReasonReviewUnavailable, false},
+		{strings.Replace(matched, `"quote":"周一开放",`, "", 1), constants.RejectReasonReviewUnavailable, false},
 		{matched, "", true},
 	} {
 		calls := 0

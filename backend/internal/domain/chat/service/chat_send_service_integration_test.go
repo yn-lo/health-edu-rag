@@ -209,7 +209,12 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 				source = n
 				text = strings.Replace(text, markers[0][0], "", 1)
 			}
-			data, err := json.Marshal(answerDraft{Items: []match{{Need: 1, State: "supported", Claims: []statement{{Text: text, Source: source}}}}})
+			var quote string
+			if source > 0 && source <= len(req.ContextChunks) {
+				parts := strings.Split(req.ContextChunks[source-1], "\n")
+				quote = parts[len(parts)-1]
+			}
+			data, err := json.Marshal(answerDraft{Items: []match{{Need: 1, State: "supported", Claims: []statement{{Text: text, Source: source, Quote: quote}}}}})
 			if err != nil {
 				panic(err)
 			}
