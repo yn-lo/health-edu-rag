@@ -71,7 +71,10 @@ var specs = []tableSpec{
 	{table: "rag_configs", entityType: configentity.RAGConfig{}},
 	{table: "prompt_templates", entityType: configentity.PromptTemplate{}},
 	{table: "safety_messages", entityType: configentity.SafetyMessage{}},
-	{table: "home_question_configs", entityType: configentity.HomeQuestionConfig{}},
+	{table: "home_question_configs", entityType: configentity.HomeQuestionConfig{},
+		// OriginalDefaults 由配置内容及审计记录计算。
+		viewFields: map[string]bool{"OriginalDefaults": true},
+	},
 	{table: "config_audit_logs", entityType: configentity.ConfigAuditLog{}},
 }
 

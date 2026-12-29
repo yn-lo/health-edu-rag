@@ -222,7 +222,7 @@ func NewConfigService(infra *Infrastructure, aesKey []byte, llmCfg config.LLMCon
 		aiProviderRepo, sensitiveWordRepo, safetyRuleRepo,
 		ragConfigRepo, promptTemplateRepo, safetyMessageRepo,
 		brandConfigRepo, configrepo.NewHomeQuestionRepo(infra.Pool), configAuditLogRepo, infra.TxMgr,
-		aesKey, configCache, llmCfg,
+		aesKey, configCache, llmCfg, wikirepo.NewArticleRepo(infra.Pool),
 	)
 }
 

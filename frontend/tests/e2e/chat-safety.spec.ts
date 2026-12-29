@@ -163,7 +163,7 @@ test('匿名追问时资料换版，立即撤下旧答案并引导新建咨询',
   await verified(page)
   await page.route(stream, route => route.fulfill({
     contentType: 'text/event-stream',
-    body: frame('conversation', { conversation_id: 'testconversation' }) +
+    body: frame('conversation', { conversation_id: route.request().postDataJSON().conversation_id }) +
       frame('error', { code: 'CHAT_SOURCES_EXPIRED', message: '参考资料已更新' }) +
       'event: done\ndata: [DONE]\n\n',
   }))
@@ -235,4 +235,30 @@ test('真实匿名会话刷新后核验引用状态，只有原设备可以续�
   await expect(page.getByText('本次咨询已结束')).toBeVisible()
   await expect(page.getByText('参考资料已更新或失效')).toHaveCount(0)
   await expect(page.locator('textarea')).toHaveCount(0)
+})
+
+test('旧入口能提问，未核实回答仅提供同科室阅读入口', async ({ page }) => {
+  await page.route('**/api/wiki/articles?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.has('search')).toBe(false)
+    const dept = Number(params.get('department_id'))
+    const item = { id: 18, title: '呼吸训练器用法', version: 3, department_id: dept }
+    return route.fulfill({ json: { items: [item, { ...item, id: 19, title: '呼吸训练器旧资料', department_id: dept + 1 }] } })
+  })
+  await page.route(stream, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: frame('conversation', { conversation_id: 'reading' }) +
+      frame('answer_replaced', { mode: 'replace', text: '本次没有可核验的答案。' }) +
+      frame('result', { turn_id: 't', user_message_id: 'u', assistant_message_id: 'a',
+        result_code: 'REJECTED', reject_reason: 'review_rejected', references: [] }) +
+      'event: done\ndata: [DONE]\n\n',
+  }))
+  await page.goto('/chat.html')
+  const input = page.getByLabel('输入健康问题', { exact: true })
+  await expect(input).toBeEnabled()
+  await input.fill('呼吸训练器怎么用？')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(page.getByRole('link', { name: '呼吸训练器用法' })).toHaveAttribute('href', /18\?version=3/)
+  await expect(page.getByText('呼吸训练器旧资料')).toHaveCount(0)
+  await expect(page.getByText('查看 1 篇参考资料')).toHaveCount(0)
 })

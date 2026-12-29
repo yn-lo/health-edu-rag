@@ -38,6 +38,7 @@ type ConfigService struct {
 	safetyMessageRepo  SafetyMessagePort
 	brandConfigRepo    BrandConfigPort
 	homeQuestionRepo   HomeQuestionPort
+	topics             HomeTopicReader
 	auditLogRepo       AuditLogPort
 	tx                 TxRunner
 	aesKey             []byte
@@ -101,11 +102,13 @@ func NewConfigServiceWithLLM(
 	aesKey []byte,
 	cache CacheClient,
 	llmCfg config.LLMConfig,
+	topics HomeTopicReader,
 ) *ConfigService {
 	svc := NewConfigService(aiProviderRepo, sensitiveWordRepo, safetyRuleRepo,
 		ragConfigRepo, promptTemplateRepo, safetyMessageRepo, brandConfigRepo,
 		homeQuestionRepo, auditLogRepo, tx, aesKey, cache)
 	svc.llmCfg = llmCfg
+	svc.topics = topics
 	return svc
 }
 

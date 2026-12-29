@@ -295,6 +295,11 @@ var reHTMLTags = regexp.MustCompile(`<[^>]*>`)
 // reHTMLHeading 匹配 h1-h6 并捕获其内容：标题语义用于分节切片，不能当普通块级标签丢弃。
 var reHTMLHeading = regexp.MustCompile(`(?is)<h[1-6][^>]*>(.*?)</h[1-6]>`)
 
+// 富文本编辑器也会将小标题保存为独占一段的加粗文字。只识别短标题，保留普通强调句。
+var boldParagraph = regexp.MustCompile(
+	`(?i)<p(?:\s[^>]*)?>\s*<(?:strong|b)(?:\s[^>]*)?>([^<>]{1,80})</(?:strong|b)>\s*</p>`)
+var sectionLabel = regexp.MustCompile(`^(?:【.+】|[一二三四五六七八九十0-9]+(?:、.+|[.．][^0-9].*)|.+[？?])$`)
+
 // htmlToPlainText 将富文本 HTML 正文转为纯文本，供切片向量化使用。
 // 步骤：标题→"## 标题" 独立行 → 块级标签→空格 → 其余标签（含 img）丢弃 → 解码 HTML 实体 → 逐行空白归一。
 // 保留标题行的换行结构，供 chunkContent 分节；&nbsp; 解码出的 NBSP 也会被归一掉。
@@ -303,6 +308,13 @@ func htmlToPlainText(s string) string {
 		// 已是纯文本：原样保留（含 "## " 标题行），避免无谓的复制开销。
 		return strings.TrimSpace(s)
 	}
+	s = boldParagraph.ReplaceAllStringFunc(s, func(m string) string {
+		title := strings.TrimSpace(boldParagraph.FindStringSubmatch(m)[1])
+		if !sectionLabel.MatchString(title) || strings.ContainsAny(title, "。；！") {
+			return m
+		}
+		return "<h3>" + title + "</h3>"
+	})
 	s = reHTMLHeading.ReplaceAllStringFunc(s, func(m string) string {
 		sub := reHTMLHeading.FindStringSubmatch(m)
 		title := collapseSpaces(reHTMLTags.ReplaceAllString(reHTMLBlockTags.ReplaceAllString(sub[1], " "), ""))
@@ -362,7 +374,11 @@ func splitSections(content string) []contentSection {
 	var lines []string
 	flush := func() {
 		body := joinParagraphs(lines)
-		if cur.title != "" || body != "" {
+		// 连续的小标题和文末独立的加粗段落也可能包含有效信息。
+		if cur.title != "" && body == "" {
+			body, cur.title = cur.title, ""
+		}
+		if body != "" {
 			sections = append(sections, contentSection{title: cur.title, body: body})
 		}
 		lines = nil

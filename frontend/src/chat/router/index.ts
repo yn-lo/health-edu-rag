@@ -4,6 +4,7 @@ import { patientRouteGuard } from '@/shared/utils/route-guard'
 
 /** 患者端路由配置 */
 const routes = [
+  { path: '/chat.html', redirect: '/chat' },
   {
     path: '/',
     redirect: '/chat',

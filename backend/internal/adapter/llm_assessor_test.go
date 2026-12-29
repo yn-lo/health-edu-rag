@@ -147,3 +147,14 @@ func TestReviewerDoesNotTruncateSeventhSource(t *testing.T) {
 		t.Fatal("missing cited evidence")
 	}
 }
+
+func TestLongReviewerExplanationRetainsDecision(t *testing.T) {
+	for _, flag := range []string{"false", "true"} {
+		raw := `{"boundary_ok":true,"evidence_supported":` + flag + `,"reason":"` + strings.Repeat("证", 350) + `"}`
+		r := NewLLMOutputReviewer(&fakeJSONCompleter{raw: raw})
+		got, err := r.ReviewAnswer(t.Context(), "问题", "回答", []string{"片段"})
+		if err != nil || got.Pass() != (flag == "true") || got.Reason != strings.Repeat("证", 300) {
+			t.Fatalf("expected unchanged decision with bounded reason: %v %v", got.Pass(), err)
+		}
+	}
+}

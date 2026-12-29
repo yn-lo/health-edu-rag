@@ -89,6 +89,8 @@ jobs:
           (cd backend && go build -o "$RUNNER_TEMP/server" ./cmd/server)
           cat > "$RUNNER_TEMP/config.yaml" <<EOF
           env: development
+          # 仅用于本作业的临时数据库，对应浏览器测试的管理员账号。
+          seed: {admin_password: "Pass1234"}
           rate_limit: {auth_login: 60}
           postgres:
             dsn: "$SCHEMA_TEST_DSN"

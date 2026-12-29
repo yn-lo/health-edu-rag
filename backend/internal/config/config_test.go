@@ -7,7 +7,7 @@ func TestChatClarificationConfig(t *testing.T) {
 	for _, tc := range []struct {
 		value   string
 		enabled bool
-	}{{"", false}, {"true", true}, {"false", false}} {
+	}{{"", true}, {"true", true}, {"false", false}} {
 		t.Setenv("HEALTH_EDU_RAG_CHAT_CLARIFICATION_ENABLED", tc.value)
 		cfg, err := Load()
 		if err != nil {

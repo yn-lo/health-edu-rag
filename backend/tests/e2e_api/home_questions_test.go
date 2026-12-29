@@ -46,7 +46,30 @@ func TestHomeQuestions(t *testing.T) {
 		}
 	}
 
-	check(own, "怎么查预约记录？", "复诊要带什么？", "在哪里看检验报告？")
+	// 初始推荐不能展示未配置的办事示例。仅命中当前可用的已发布快照。
+	var articleID int64
+	err := e2ePool.QueryRow(t.Context(), `INSERT INTO articles
+		(title, content, author_id, department_id, status, published_at, published_version,
+		 published_title,published_content,published_content_risk,published_applicable_population)
+		SELECT '未审稿', '正文', id, 1, 'published', now(), 2, '示例', '正文', 'normal', ''
+		FROM users WHERE username='doctor1' RETURNING id`).Scan(&articleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e2ePool.Exec(t.Context(), `INSERT INTO article_chunks
+		(article_id,chunk_index,content,content_hash,embedding,embedding_model,version)
+		VALUES ($1,0,'正文','example',array_fill(1.0::real, ARRAY[1024])::vector,'demo',1)`, articleID); err != nil {
+		t.Fatal(err)
+	}
+	check(own)
+	if _, err = e2ePool.Exec(t.Context(), `UPDATE article_chunks SET version=2 WHERE article_id=$1`, articleID); err != nil {
+		t.Fatal(err)
+	}
+	check(own, "《示例》讲了哪几点？")
+	check(other)
+	if _, err = e2ePool.Exec(t.Context(), `DELETE FROM articles WHERE id=$1`, articleID); err != nil {
+		t.Fatal(err)
+	}
 	for _, scope := range []string{"", other} {
 		request("GET", staff+scope, dept, "", 403)
 		request("PUT", staff+scope, dept, `{"items":[]}`, 403)

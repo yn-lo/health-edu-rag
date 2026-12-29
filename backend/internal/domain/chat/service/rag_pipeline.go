@@ -48,26 +48,50 @@ func (s *ChatSendService) stageRAG(
 	if err != nil || st.finalized {
 		return err
 	}
-	s.writeStage(ctx, out, StageComposing)
-	draft, err := s.generate(ctx, systemPrompt, originalQuery, history, chunks)
-	if err != nil {
-		slog.ErrorContext(ctx, "chat: generation interrupted", "err", err)
-		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
+	// 两次尝试共享一次生成的时间预算。保存结果仍使用原请求上下文。
+	work, cancel := context.WithTimeout(ctx, llmStreamTimeout)
+	defer cancel()
+	for attempt := 1; ; attempt++ {
+		s.writeStage(ctx, out, StageComposing)
+		draft, err := s.generate(work, systemPrompt, originalQuery, history, chunks)
+		if err != nil {
+			slog.WarnContext(ctx, "chat: generation interrupted", "attempt", attempt)
+			if attempt == 1 {
+				return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
+			}
+			return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
+				constants.RejectReasonReviewUnavailable)
+		}
+		if strings.TrimSpace(draft) == "" {
+			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
+				constants.RejectReasonEmptyStream)
+		}
+		s.writeStage(ctx, out, StageReviewing)
+		final, refs, failure, err := s.checkDraft(work, sess.DeptName, originalQuery, history, chunks, draft)
+		if err != nil {
+			slog.WarnContext(ctx, "chat: output review unavailable", "attempt", attempt, "step", failure)
+			return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
+				constants.RejectReasonReviewUnavailable)
+		}
+		if failure == "" {
+			return s.verifyVersionsAndSend(ctx, sess, st, out, final, refs)
+		}
+		slog.InfoContext(ctx, "chat: draft rejected", "step", failure, "attempt", attempt)
+		if attempt != 1 || (failure != "citation" && failure != "evidence") || work.Err() != nil {
+			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+				constants.RejectReasonReviewRejected)
+		}
+		// 只补充固定纠错要求。旧草稿、审核理由都不是可信的提示词或证据。
+		systemPrompt += retryInstruction
 	}
-	if strings.TrimSpace(draft) == "" {
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
-			constants.RejectReasonEmptyStream)
-	}
-	s.writeStage(ctx, out, StageReviewing)
-	return s.verifyAndSend(ctx, sess, st, out, originalQuery, history, chunks, draft)
 }
+
+const retryInstruction = "\n请重新写一份更短的回答。仅选能直接回答当前问题且有原文支持的一到两条事实，逐条紧跟 [资料N]。保留必要条件、例外和风险提示。证据不足或冲突时不要猜测。"
 
 // 仅明确正常结束的完整草稿可进入审核。断流、取消或长度截断时丢弃全部内容。
 func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query string,
 	history []*entity.Message, chunks []rag.Chunk) (string, error) {
-	streamCtx, cancel := context.WithTimeout(ctx, llmStreamTimeout)
-	defer cancel()
-	stream, err := s.llm.StreamChat(streamCtx, llm.ChatRequest{
+	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
 		ContextChunks: chunkContentsForLLM(chunks),
 	})
@@ -84,48 +108,49 @@ func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query stri
 		}
 		draft.WriteString(chunk.Token)
 		if chunk.Done {
-			return draft.String(), streamCtx.Err()
+			return draft.String(), ctx.Err()
 		}
 	}
 	return "", errors.New("stream closed without completion")
 }
 
 // 审核看到完整候选集（含可能冲突的未引用资料），通过后才保存并下发。
-func (s *ChatSendService) verifyAndSend(ctx context.Context, sess *Session, st *ragStreamState, out SSEWriter,
-	question string, history []*entity.Message, chunks []rag.Chunk, draft string) error {
-	reject := func() error {
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
-			constants.RejectReasonReviewRejected)
-	}
+func (s *ChatSendService) checkDraft(ctx context.Context, dept, question string, history []*entity.Message,
+	chunks []rag.Chunk, draft string) (final string, refs []entity.Reference, failure string, err error) {
 	checked := s.safetyOut.Validate(ctx, draft)
 	if checked.Blocked {
-		return reject()
+		return "", nil, "safety_filter", nil
 	}
-	final, refs := normalizeCitations(checked.Final, chunks)
+	final, refs = normalizeCitations(checked.Final, chunks)
 	if len(refs) == 0 {
-		return reject()
+		return "", nil, "citation", nil
 	}
 	if s.outputReviewer == nil {
-		return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
-			constants.RejectReasonReviewUnavailable)
+		return "", nil, "reviewer_missing", rag.ErrOutputReviewUnavailable
 	}
 	contextJSON, err := json.Marshal(struct {
 		Dept     string
 		History  []rag.AssessTurn
 		Question string
-	}{sess.DeptName, toAssessTurns(history), question})
+	}{dept, toAssessTurns(history), question})
 	if err != nil {
-		return fmt.Errorf("encode review context: %w", err)
+		return "", nil, "review_context", err
 	}
 	review, err := s.outputReviewer.ReviewAnswer(ctx, string(contextJSON), checked.Final, chunkContents(chunks))
 	if err != nil {
-		slog.ErrorContext(ctx, "chat: answer review failed", "err", err)
-		return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
-			constants.RejectReasonReviewUnavailable)
+		return "", nil, "reviewer", err
 	}
-	if !review.Pass() {
-		return reject()
+	if review.Pass() {
+		return final, refs, "", nil
 	}
+	if !review.BoundaryOK {
+		return "", nil, "boundary", nil
+	}
+	return "", nil, "evidence", nil
+}
+
+func (s *ChatSendService) verifyVersionsAndSend(ctx context.Context, sess *Session, st *ragStreamState, out SSEWriter,
+	final string, refs []entity.Reference) error {
 	// 生成期间历史依据也可能换版，与本轮引用一并复核。
 	ids := make([]string, 0, len(refs)+len(st.historySources))
 	for _, ref := range st.historySources {
@@ -147,7 +172,9 @@ func (s *ChatSendService) verifyAndSend(ctx context.Context, sess *Session, st *
 		return errSourcesExpired
 	}
 	if !validSources(refs, current) {
-		return reject()
+		slog.InfoContext(ctx, "chat: draft rejected", "step", "source_version")
+		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+			constants.RejectReasonReviewRejected)
 	}
 	return sendVerifiedAnswer(ctx, sess, st, out, final, refs)
 }
@@ -191,7 +218,8 @@ func (s *ChatSendService) prepareRAGContext(
 	// ponytail: 近似 token 估算见 estimateTokens；上限——中文重场景估算偏低，极端情况下突破实际 LLM 上下文窗口，
 	// 由 LLM 服务端报 context_length_exceeded 错误兜底（已在 streamErr 路径处理为 CHAT_LLM_UNAVAILABLE）。
 	beforeTrim := len(history)
-	history = trimHistoryForTokens(history, in.Message, generationBudget(systemPrompt, in.Message))
+	budget := generationBudget(systemPrompt+retryInstruction, in.Message)
+	history = trimHistoryForTokens(history, in.Message, budget)
 	if beforeTrim != len(history) {
 		slog.InfoContext(ctx, "chat: history trimmed for generation",
 			"turns_before", beforeTrim, "turns_after", len(history))
@@ -210,7 +238,8 @@ func (s *ChatSendService) prepareRAGContext(
 		// 用系统异常话术而非"知识库没有答案"——检索故障不等于没有资料（避免误导患者与医护）。
 		slog.ErrorContext(ctx, "knowledge search failed, degrading to rejection", "err", err)
 		return "", nil, nil, s.finalizeRejection(ctx, sess, st, out,
-			s.safetyIn.SystemErrorMessage(), constants.RejectReasonRetrievalError)
+			s.safetyIn.SystemErrorMessage(),
+			constants.RejectReasonRetrievalError)
 	}
 
 	// 引用编号以"文章"为单位：归并同篇文章的命中切片。
@@ -222,7 +251,7 @@ func (s *ChatSendService) prepareRAGContext(
 	// 之前切片不受预算约束：TopK×chunk_size 调大后，5 条 2000 字切片的 prompt 必然超窗，
 	// 只能靠上游 context_length_exceeded 报错兜底（患者侧表现为"AI 服务暂不可用"）。
 	// 切片按相似度降序，超预算时丢弃尾部（相关度最低）——只损失补充信息，不丢主线答案。
-	chunkBudget := generationBudget(systemPrompt, in.Message) - estimateHistoryTokens(history, in.Message)
+	chunkBudget := budget - estimateHistoryTokens(history, in.Message)
 	before := len(chunks)
 	chunks = trimChunksForTokens(chunks, chunkBudget)
 	if len(chunks) != before {

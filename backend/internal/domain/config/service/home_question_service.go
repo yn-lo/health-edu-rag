@@ -21,6 +21,10 @@ const (
 	maxQuestionLength = 30
 )
 
+type HomeTopicReader interface {
+	HomeTopics(ctx context.Context, dept *int64, limit int) ([]string, error)
+}
+
 type HomeQuestionInput struct {
 	Text    string `json:"text"`
 	Icon    string `json:"icon"`
@@ -57,6 +61,19 @@ func (s *ConfigService) readHomeQuestions(
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get home questions: %w", err)
+	}
+	// 初始办事示例没有可靠来源。按当前科室生成问题，不改写管理员配置或显式空列表。
+	if c.OriginalDefaults {
+		titles, err := s.topics.HomeTopics(ctx, departmentID, maxHomeQuestions)
+		if err != nil {
+			return nil, fmt.Errorf("list recommended topics: %w", err)
+		}
+		c.Items = make([]entity.HomeQuestion, 0, len(titles))
+		for _, title := range titles {
+			c.Items = append(c.Items, entity.HomeQuestion{
+				Text: "《" + strings.TrimSpace(title) + "》讲了哪几点？", Icon: "clipboard", Enabled: true,
+			})
+		}
 	}
 	inherited := departmentID != nil && c.DepartmentID == nil
 	items := make([]entity.HomeQuestion, 0, len(c.Items))

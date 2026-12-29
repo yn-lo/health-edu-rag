@@ -82,7 +82,7 @@ func newTestService(
 
 // newTestServiceWithLLM creates a ConfigService with LLMConfig for GetConfigStatus tests.
 func newTestServiceWithLLM(aiRepo AIProviderPort, llmCfg config.LLMConfig) *ConfigService {
-	return NewConfigServiceWithLLM(aiRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, testAESKey, nil, llmCfg)
+	return NewConfigServiceWithLLM(aiRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, testAESKey, nil, llmCfg, nil)
 }
 
 // ============================================================================

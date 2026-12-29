@@ -26,11 +26,20 @@ const availableScope = `($1::bigint IS NULL OR EXISTS (
 ))`
 
 func (r *HomeQuestionRepo) Get(ctx context.Context, departmentID *int64) (*entity.HomeQuestionConfig, error) {
-	const q = `SELECT department_id, items, updated_at FROM home_question_configs
+	const q = `SELECT department_id, items, updated_at,
+		department_id IS NULL AND items = '[
+			{"text":"怎么查预约记录？","icon":"calendar","enabled":true},
+			{"text":"复诊要带什么？","icon":"clipboard","enabled":true},
+			{"text":"在哪里看检验报告？","icon":"report","enabled":true}
+		]'::jsonb AND NOT EXISTS (
+			SELECT 1 FROM config_audit_logs WHERE entity_type='home_questions' AND entity_id IS NULL
+		)
+		FROM home_question_configs
 		WHERE (department_id = $1 OR department_id IS NULL) AND ` + availableScope + `
 		ORDER BY department_id NULLS LAST LIMIT 1`
 	var c entity.HomeQuestionConfig
-	err := postgres.Q(ctx, r.pool).QueryRow(ctx, q, departmentID).Scan(&c.DepartmentID, &c.Items, &c.UpdatedAt)
+	err := postgres.Q(ctx, r.pool).QueryRow(ctx, q, departmentID).Scan(
+		&c.DepartmentID, &c.Items, &c.UpdatedAt, &c.OriginalDefaults)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

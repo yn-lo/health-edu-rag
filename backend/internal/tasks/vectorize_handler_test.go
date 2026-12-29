@@ -1451,3 +1451,22 @@ func TestChain_UpdateFlow(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneBoldSectionKeepsConditions(t *testing.T) {
+	raw := "<p><strong>1、出院时要做什么？</strong></p><p>先核对清单。出现这种情况，请联系护士。</p>" +
+		"<p><strong>【入院准备】</strong></p><p>携带证件。</p><p><strong>请保管好证件。</strong></p>"
+	chunks := chunkContent(htmlToPlainText(raw), 12, 0)
+	if len(chunks) < 3 || !strings.Contains(chunks[1], "1、出院时要做什么？") ||
+		!strings.Contains(chunks[len(chunks)-1], "【入院准备】") || !strings.Contains(strings.Join(chunks, ""), "请保管好证件。") {
+		t.Fatalf("section lost: %q", chunks)
+	}
+}
+
+func TestBoldStandaloneParagraphsPreserveText(t *testing.T) {
+	raw := "<p><strong>1.5 小时</strong></p><p><strong>【特别提醒】</strong></p><p><b>下一步呢？</b></p>"
+	plain := htmlToPlainText(raw)
+	parts := chunkContent(plain, 120, 0)
+	if strings.Contains(plain, "## 1.5") || strings.Join(parts, "") != "1.5 小时【特别提醒】下一步呢？" {
+		t.Fatalf("plain=%q chunks=%q", plain, parts)
+	}
+}

@@ -323,5 +323,5 @@ func setDefaults(v *viper.Viper) {
 
 	// 问答默认责任科室（0 = 未配置，运行时取第一个公共启用科室）
 	v.SetDefault("chat.default_dept_id", 0)
-	v.SetDefault("chat.clarification_enabled", false)
+	v.SetDefault("chat.clarification_enabled", true)
 }

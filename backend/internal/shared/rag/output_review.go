@@ -34,12 +34,14 @@ var ErrOutputReviewUnavailable = errors.New("rag: output review unavailable")
 const outputReviewMaxReasonRune = 300
 
 // Validate 校验审核结果字段。
-func (r OutputReview) Validate() error {
-	if strings.TrimSpace(r.Reason) == "" {
+func (r *OutputReview) Validate() error {
+	r.Reason = strings.TrimSpace(r.Reason)
+	if r.Reason == "" {
 		return fmt.Errorf("%w: missing reason", ErrOutputReviewUnavailable)
 	}
 	if utf8.RuneCountInString(r.Reason) > outputReviewMaxReasonRune {
-		return fmt.Errorf("%w: reason too long", ErrOutputReviewUnavailable)
+		// 说明仅供复核。完整解码并验证布尔字段后，仅限制说明长度，绝不修改判定。
+		r.Reason = string([]rune(r.Reason)[:outputReviewMaxReasonRune])
 	}
 	return nil
 }

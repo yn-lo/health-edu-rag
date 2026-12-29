@@ -7,6 +7,7 @@ const hideTabBar = { hideTabBar: true }
 
 /** 医护端路由配置 */
 const routes = [
+  { path: '/staff.html', redirect: '/staff' },
   {
     path: '/staff',
     component: StaffLayout,

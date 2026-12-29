@@ -11,7 +11,8 @@ type HomeQuestion struct {
 
 // HomeQuestionConfig 的 DepartmentID 为 nil 表示全院配置。
 type HomeQuestionConfig struct {
-	DepartmentID *int64
-	Items        []HomeQuestion
-	UpdatedAt    time.Time
+	OriginalDefaults bool
+	DepartmentID     *int64
+	Items            []HomeQuestion
+	UpdatedAt        time.Time
 }

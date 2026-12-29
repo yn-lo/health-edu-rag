@@ -26,6 +26,7 @@ import ChatMessage from '@/chat/components/ChatMessage.vue'
 import ChatStreamingMessage from '@/chat/components/ChatStreamingMessage.vue'
 import DeptPickerPopup from '@/chat/components/DeptPickerPopup.vue'
 import KnowledgeBrowser from '@/chat/components/KnowledgeBrowser.vue'
+import ReadingSuggestions from '@/chat/components/ReadingSuggestions.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -44,6 +45,7 @@ const { activeMode, setMode } = useChatMode()
 const initialDepartmentId = Number(route.query.department ?? 0)
 let questionTopic = chatStore.pendingQuestion ? chatStore.topic : null
 const topicAnswerId = ref('')
+const readingFor = ref('')
 const topicMatched = ref(false)
 // 问答必须聚焦具体责任科室：不提供"全部科室"。未指定时由科室列表的 is_default（公共科室）预选。
 const { departments, selectedDepartmentId, activeDepartment, selectDepartment } = useDepartments({ initialDepartmentId, includeAll: false })
@@ -387,7 +389,11 @@ watch(isStreaming, (streaming, prev) => {
     references: res.references,
     created_at: new Date().toISOString(),
   })
-  if (questionTopic && !topicAnswerId.value && chatStore.messages.length === 2) {
+  if (res.result_code === 'REJECTED' &&
+      ['no_knowledge', 'review_rejected', 'review_unavailable'].includes(res.reject_reason ?? '')) {
+    readingFor.value = res.assistant_message_id
+  }
+  if (res.result_code === 'ANSWERED' && questionTopic && !topicAnswerId.value && chatStore.messages.length === 2) {
     topicAnswerId.value = res.assistant_message_id
     const { id, version } = questionTopic
     topicMatched.value = citedRefs(currentContent.value, res.references).some(source =>
@@ -462,6 +468,12 @@ onUnmounted(() => {
           @feedback="onFeedback(msg, $event)"
           @copy="copyMessage"
           @open-article="goToArticle"
+        />
+
+        <ReadingSuggestions
+          v-if="readingFor && !isStreaming && sourceState === 'valid' && chatStore.messages[chatStore.messages.length - 1]?.id === readingFor && selectedDepartmentId"
+          :department="selectedDepartmentId" :question="chatStore.messages[chatStore.messages.length - 2]?.content ?? ''"
+          @browse="setMode('knowledge')"
         />
 
         <p v-if="isAnon && !conversationId && !isStreaming && !crisis && (error || aborted)" class="care-muted" role="status">

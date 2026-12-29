@@ -97,8 +97,8 @@ chat:
   # 0 = 未配置，运行时自动取第一个 is_public 且启用的科室（生产即"公共科室"）；
   # 生产如需显式指定，可用环境变量 HEALTH_EDU_RAG_CHAT_DEFAULT_DEPT_ID 覆盖。
   default_dept_id: 0
-  # 主动澄清默认关闭。患者仍可追问，每轮照常执行安全审查。
-  clarification_enabled: false
+  # 仅在缺少关键适用条件时澄清一次，安全分流优先。
+  clarification_enabled: true
 
 # 初始超管账号（seed.sql 写入 admin 时使用）。
 # admin_password 为明文，启动时由后端用 argon2id 现算哈希，明文/哈希均不落仓库。

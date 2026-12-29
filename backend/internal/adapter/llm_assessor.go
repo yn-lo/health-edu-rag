@@ -74,7 +74,9 @@ const generalEducationPrompt = `
 
 const clarificationPrompt = `
 9. 开启主动追问。缺少影响适用性的条件时选 clarify，context_sufficient=false，clarification_question 只问缺少的关键条件。
-   笼统询问术后康复、饮食或复查时，缺术式或恢复阶段应选 clarify。`
+   只有缺失条件会改变答复且无法安全回答共同要点时才澄清。笼统问术后注意事项、无法确定术式或阶段时先澄清。
+   已明确病种及阶段、仅问术语或操作步骤、结合历史提问即可理解的短追问，应检索作答，不再追问无关病史。
+   上一轮已问术后，本轮补充疾病时保留术后主题。追问只改写缺失的指代，不要重复检索全部旧问题。`
 
 // LLMAssessor 统一理解与审查的 LLM 实现（rag.Assessor）。
 // client 为动态解析函数：每次调用取当前 swappable Chat 快照，管理员切换模型后自动跟随。

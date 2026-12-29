@@ -762,3 +762,24 @@ func contentRiskOrDefault(v string) string {
 	}
 	return v
 }
+
+// HomeTopics 只推荐本科室可阅读、已建立当前版本向量的普通风险文章。
+// 仅取已审核标题，不将待审修改或其他科室的内容用作问题。
+func (r *ArticleRepo) HomeTopics(ctx context.Context, dept *int64, limit int) ([]string, error) {
+	q := `SELECT a.published_title FROM articles a
+		JOIN departments d ON d.id=a.department_id AND d.is_public AND d.is_active
+		WHERE a.status='published' AND NOT a.is_deleted AND a.published_content_risk='normal'
+		AND ($1::bigint IS NULL OR a.department_id=$1) AND ` + readableSnapshotSQL + `
+		AND char_length(trim(a.published_title)) BETWEEN 1 AND 20
+		AND a.published_title !~ '[[:cntrl:]《》]'
+		AND EXISTS (SELECT 1 FROM article_chunks c WHERE c.article_id=a.id
+			AND c.is_active AND c.version=a.published_version AND c.embedding IS NOT NULL)
+		GROUP BY a.published_title
+		ORDER BY min(NULLIF(a.featured_rank,0)) NULLS LAST, char_length(a.published_title), a.published_title
+		LIMIT $2`
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, q, dept, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read home topics: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

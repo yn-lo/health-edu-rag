@@ -509,3 +509,57 @@ func TestHistorySourceChangesDuringGeneration(t *testing.T) {
 		})
 	}
 }
+
+func TestRedraftOnceBeforePublication(t *testing.T) {
+	const cited = "原稿不应展示。[资料1]"
+	const corrected = "周一开放。[资料1]"
+	for _, tc := range []struct {
+		name, first, second string
+		initial, revised    rag.OutputReview
+		attempts            int
+		wantAnswer          bool
+	}{
+		{"unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true}, allowReview(), 2, true},
+		{"invalid reference", "旧稿[资料9]", corrected, allowReview(), allowReview(), 2, true},
+		{"still unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true}, rag.OutputReview{BoundaryOK: true}, 2, false},
+		{"unsafe retry", cited, "建议立即停药。[资料1]", rag.OutputReview{BoundaryOK: true}, allowReview(), 2, false},
+		{"boundary", cited, corrected, rag.OutputReview{EvidenceSupported: true}, allowReview(), 1, false},
+		{"blocked", "建议立即停药。[资料1]", corrected, allowReview(), allowReview(), 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &mockMessagePort{}
+			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleVersion: 1, ArticleID: "11", Content: "周一开放。"}}}
+			model := &mockStreamer{ready: true}
+			checker := &mockOutputReviewer{}
+			n := 0
+			model.onStream = func() {
+				n++
+				if n == 1 {
+					model.tokens = []string{tc.first}
+					checker.review = tc.initial
+				} else {
+					model.tokens = []string{tc.second}
+					checker.review = tc.revised
+				}
+			}
+			svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, model, k, &mockConversationPort{}, m, &mockCrisisPort{})
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), newStreamInput("几点开放"), out); err != nil {
+				t.Fatal(err)
+			}
+			if n != tc.attempts || (out.resultPayload(t).ResultCode == constants.ResultAnswered) != tc.wantAnswer {
+				t.Fatalf("attempts=%d result=%+v", n, out.resultPayload(t))
+			}
+			if tc.wantAnswer && (checker.answer != corrected || out.answerText() != corrected || !strings.Contains(model.lastReq.SystemPrompt, retryInstruction)) {
+				t.Fatalf("missing fresh review or correction: %v", out.answerText())
+			}
+			if strings.Contains(fmt.Sprint(out.events, lastAssistant(t, m), model.lastReq), tc.first) {
+				t.Fatal("rejected draft was reused or exposed")
+			}
+		})
+	}
+}
+
+func allowReview() rag.OutputReview {
+	return rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}
+}
