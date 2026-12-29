@@ -100,94 +100,27 @@ func TestEstimateHistoryTokens(t *testing.T) {
 // trimHistoryForTokens：FIFO 丢弃最早轮次
 // ============================================================================
 
-// makeHistory 构造 n 轮（2n 条）历史消息，每条 content 由 tokenPerMsg 决定。
-// content 用 '\x00' 字符（走 default 分支 0.5 token/字符），故 tokenPerMsg token = tokenPerMsg*2 rune。
-func makeHistory(turns, tokenPerMsg int) []*entity.Message {
-	out := make([]*entity.Message, 0, turns*2)
-	content := string(make([]rune, tokenPerMsg*2))
-	for i := 0; i < turns; i++ {
-		out = append(out,
-			&entity.Message{Role: constants.MessageRoleUser, Content: content},
-			&entity.Message{Role: constants.MessageRoleAssistant, Content: content},
-		)
-	}
-	return out
-}
-
 func TestTrimHistoryForTokens(t *testing.T) {
-	t.Run("空历史_返回空", func(t *testing.T) {
-		got := trimHistoryForTokens(nil, "query", 100)
-		if len(got) != 0 {
-			t.Errorf("期望空切片，实际长度 %d", len(got))
-		}
-	})
-
-	t.Run("budget充足_不裁剪", func(t *testing.T) {
-		// 2 轮历史，每条 1 token = 总 4 token + query "test" 1 token = 5 token
-		// budget 100 远大于 5，不裁剪
-		history := makeHistory(2, 1)
-		got := trimHistoryForTokens(history, "test", 100)
-		if len(got) != 4 {
-			t.Errorf("期望 4 条，实际 %d", len(got))
-		}
-	})
-
-	t.Run("超预算_FIFO丢弃最早轮次", func(t *testing.T) {
-		// 3 轮历史，每条 10 token = 总 60 token + query "test" 1 token = 61 token
-		// budget 41 → 丢一轮（20 token）后剩 41，41 > 41 false，停止
-		history := makeHistory(3, 10)
-		got := trimHistoryForTokens(history, "test", 41)
-		if len(got) != 4 {
-			t.Errorf("期望 4 条（丢 1 轮），实际 %d", len(got))
-		}
-	})
-
-	t.Run("超预算_丢弃多轮直到满足", func(t *testing.T) {
-		// 3 轮历史，每条 10 token = 总 60 + query 1 = 61
-		// budget 21 → 丢到只剩 1 轮（20 + query 1 = 21），正好不超
-		history := makeHistory(3, 10)
-		got := trimHistoryForTokens(history, "test", 21)
-		if len(got) != 2 {
-			t.Errorf("期望 2 条（丢 2 轮），实际 %d", len(got))
-		}
-	})
-
-	t.Run("单条消息已超budget_清空到小于2", func(t *testing.T) {
-		// 1 轮历史，每条 100 token = 总 200 + query 1 = 201
-		// budget 50 → 丢一轮后 len=0，停止
-		history := makeHistory(1, 100)
-		got := trimHistoryForTokens(history, "test", 50)
-		if len(got) != 0 {
-			t.Errorf("期望 0 条（清空），实际 %d", len(got))
-		}
-	})
-
-	t.Run("history长度小于2_不裁剪", func(t *testing.T) {
-		// 仅 1 条历史，无论 token 多大都不进入循环
-		history := []*entity.Message{{Content: string(make([]rune, 1000))}}
-		got := trimHistoryForTokens(history, "test", 1)
-		if len(got) != 1 {
-			t.Errorf("期望 1 条（不裁剪），实际 %d", len(got))
-		}
-	})
-
-	t.Run("history刚好2条且不超budget_不裁剪", func(t *testing.T) {
-		history := makeHistory(1, 1) // 2 条，每条 1 token
-		// 总 2 + query 1 = 3，budget 3 → 3 > 3 false，不裁剪
-		got := trimHistoryForTokens(history, "test", 3)
-		if len(got) != 2 {
-			t.Errorf("期望 2 条（边界不裁剪），实际 %d", len(got))
-		}
-	})
-
-	t.Run("history刚好2条且超budget_清空", func(t *testing.T) {
-		history := makeHistory(1, 1) // 2 条，每条 1 token
-		// 总 2 + query 1 = 3，budget 2 → 3 > 2 true，丢一轮后 len=0
-		got := trimHistoryForTokens(history, "test", 2)
-		if len(got) != 0 {
-			t.Errorf("期望 0 条（边界裁剪），实际 %d", len(got))
-		}
-	})
+	history := []*entity.Message{
+		{Role: constants.MessageRoleUser, Content: "test"},
+		{Role: constants.MessageRoleUser, Content: "last"},
+	}
+	for _, tc := range []struct {
+		name         string
+		budget, want int
+	}{
+		{"预算充足", 100, 2},
+		{"刚好够两轮", 3, 2},
+		{"仅保留最近一轮", 2, 1},
+		{"仅保留本轮问题", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := trimHistoryForTokens(history, "test", tc.budget)
+			if len(got) != tc.want || (len(got) > 0 && got[len(got)-1] != history[1]) {
+				t.Fatalf("期望保留最近 %d 个问题，实际 %v", tc.want, got)
+			}
+		})
+	}
 }
 
 // ============================================================================

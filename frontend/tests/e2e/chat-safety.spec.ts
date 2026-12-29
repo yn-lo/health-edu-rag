@@ -158,3 +158,81 @@ test('匿名首轮主动停止后保留正在输入的新问题，允许直接�
   expect((await response).request().postDataJSON()).toMatchObject({ conversation_id: '', message: next })
   await expect(page.getByText(/胸外按压/)).toBeVisible()
 })
+
+test('匿名追问时资料换版，立即撤下旧答案并引导新建咨询', async ({ page }) => {
+  await verified(page)
+  await page.route(stream, route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: frame('conversation', { conversation_id: 'testconversation' }) +
+      frame('error', { code: 'CHAT_SOURCES_EXPIRED', message: '参考资料已更新' }) +
+      'event: done\ndata: [DONE]\n\n',
+  }))
+  await page.getByLabel('输入健康问题', { exact: true }).fill('那周二呢')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(page.getByText('参考资料已更新或失效')).toBeVisible()
+  await expect(page.getByText('模拟窗口何时开放？')).toBeVisible()
+  await expect(page.locator('main')).not.toContainText('模拟窗口周一开放')
+  await expect(page.locator('main')).not.toContainText('那周二呢')
+  await expect(page.locator('textarea')).toHaveCount(0)
+  await page.getByRole('button', { name: '新建咨询' }).click()
+  await expect(page).toHaveURL(/\/chat(\?|$)/)
+})
+
+test('匿名核验暂时失败可重试，保留草稿且不自动发送', async ({ page }) => {
+  await verified(page)
+  const endpoint = '**/api/public/chat/conversations/*/source-status'
+  let checks = 0
+  await page.route(endpoint, route => {
+    expect(route.request().headers()['x-device-id']).toBeTruthy()
+    checks++
+    return route.fulfill({ json: { source_status: checks === 1 ? 'unavailable' : 'valid' } })
+  })
+  await page.reload()
+  await expect(page.getByText('暂时无法核验参考资料')).toBeVisible()
+  await expect(page.locator('textarea')).toHaveCount(0)
+  await page.getByRole('button', { name: '重新核验' }).click()
+  const input = page.getByLabel('输入健康问题', { exact: true })
+  await expect(input).toBeEnabled()
+  let sends = 0
+  await page.route(stream, route => {
+    sends++
+    return route.fulfill({ status: 503, json: { code: 'CHAT_SOURCES_UNAVAILABLE', message: '暂时无法核验' } })
+  })
+  await input.fill('那周二呢')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect(page.getByText('暂时无法核验参考资料')).toBeVisible()
+  await page.getByRole('button', { name: '重新核验' }).click()
+  await expect(input).toHaveValue('那周二呢')
+  expect(checks).toBe(3)
+  expect(sends).toBe(1)
+})
+
+test('登录会话打开即发现引用失效，保留问题并停止追问', async ({ authedPagePatient: page }) => {
+  const id = '051f5454-0000-4000-8000-000000000002'
+  await page.route('**/api/chat/conversations/' + id, route => route.fulfill({
+    json: { id, source_status: 'expired', locked_dept_id: 2, title: '窗口时间' },
+  }))
+  await page.route('**/api/chat/conversations/' + id + '/messages*', route => route.fulfill({
+    json: [{ id: 'q1', conversation_id: id, role: 'user', content: '原来的问题', references: [] }],
+  }))
+  await page.goto('/chat/conversation/' + id + '?q=禁止绕过核验')
+  await expect(page.getByText('原来的问题')).toBeVisible()
+  await expect(page.getByText('参考资料已更新或失效')).toBeVisible()
+  await expect(page.getByRole('button', { name: '新建咨询' })).toBeVisible()
+  await expect(page.locator('textarea')).toHaveCount(0)
+})
+
+test('真实匿名会话刷新后核验引用状态，只有原设备可以续聊', async ({ page }) => {
+  await ask(page, '我突然胸痛，呼吸困难')
+  await expect(page).toHaveURL(/\/chat\/conversation\/[\da-f-]+/)
+  const path = '**/api/public/chat/conversations/*/source-status'
+  const response = page.waitForResponse(path)
+  await page.reload()
+  expect(await (await response).json()).toEqual({ source_status: 'valid' })
+  await expect(page.getByLabel('输入健康问题', { exact: true })).toBeEnabled()
+  await page.evaluate(() => localStorage.removeItem('hn_device_id'))
+  await page.reload()
+  await expect(page.getByText('本次咨询已结束')).toBeVisible()
+  await expect(page.getByText('参考资料已更新或失效')).toHaveCount(0)
+  await expect(page.locator('textarea')).toHaveCount(0)
+})

@@ -32,6 +32,7 @@ type ConversationRepoPort interface {
 
 // MessageRepoPort 消息仓储能力（消费者定义，ISP）。*repository.MessageRepo 实现此接口。
 type MessageRepoPort interface {
+	ConversationSources(ctx context.Context, convID uuid.UUID) ([]entity.Reference, error)
 	ListByConversation(ctx context.Context, convID uuid.UUID, before *uuid.UUID, limit int) ([]*entity.Message, error)
 	UpdateFeedback(ctx context.Context, messageID uuid.UUID, patientID int64, feedback string) (int64, error)
 	FeedbackSummary(ctx context.Context, deptID int64) (repository.FeedbackCountRow, error)
@@ -56,6 +57,7 @@ type ConversationService struct {
 
 // ConversationResponse 会话响应 DTO（契约 §3.2~3.5）。
 type ConversationResponse struct {
+	SourceStatus  string  `json:"source_status,omitempty"`
 	ID            string  `json:"id"`
 	Title         string  `json:"title"`
 	LockedDeptID  *int64  `json:"locked_dept_id"`
@@ -154,6 +156,18 @@ func (s *ConversationService) List(
 
 // Get 取会话详情。不存在或不属于该患者返回 AppError(404)。
 func (s *ConversationService) Get(ctx context.Context, id uuid.UUID, patientID int64) (*ConversationResponse, error) {
+	conv, err := s.ownedConversation(ctx, id, patientID)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := s.msg.ConversationSources(ctx, id)
+	resp := toConversationResponse(conv)
+	resp.SourceStatus = sourceStatus(verifyConversationSources(ctx, s.sources, conv.LockedDeptID, refs, err))
+	return &resp, nil
+}
+
+func (s *ConversationService) ownedConversation(ctx context.Context, id uuid.UUID,
+	patientID int64) (*entity.Conversation, error) {
 	conv, err := s.conv.GetByIDForPatient(ctx, id, patientID)
 	if err != nil {
 		return nil, fmt.Errorf("get conversation: %w", err)
@@ -161,8 +175,7 @@ func (s *ConversationService) Get(ctx context.Context, id uuid.UUID, patientID i
 	if conv == nil {
 		return nil, apperrors.NotFound("CHAT_CONVERSATION_NOT_FOUND", "会话不存在或不属于当前用户")
 	}
-	resp := toConversationResponse(conv)
-	return &resp, nil
+	return conv, nil
 }
 
 // PatchInput 修改会话请求。指针字段为 nil 表示不更新；全 nil 返回 422。
@@ -213,7 +226,7 @@ func (s *ConversationService) ListMessages(
 	ctx context.Context, convID uuid.UUID, patientID int64, before *uuid.UUID, limit int,
 ) ([]*MessageResponse, error) {
 	// 先校验会话存在 + 所属
-	conv, err := s.Get(ctx, convID, patientID)
+	conv, err := s.ownedConversation(ctx, convID, patientID)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +326,7 @@ func (s *ConversationService) FeedbackStats(
 	}, nil
 }
 
-// patientMessages 统一用于患者历史、幂等回放与模型上文。隐藏时只替换返回副本。
+// patientMessages 统一用于患者历史与幂等回放。隐藏时只替换返回副本。
 func patientMessages(ctx context.Context, checker rag.SourceChecker, dept *int64,
 	msgs []*entity.Message) ([]*entity.Message, error) {
 	ids := historySourceIDs(msgs)
@@ -322,7 +335,7 @@ func patientMessages(ctx context.Context, checker rag.SourceChecker, dept *int64
 		var err error
 		current, err = checker.CurrentVersions(ctx, ids, *dept)
 		if err != nil {
-			return nil, fmt.Errorf("verify history sources: %w", err)
+			return nil, sourcesUnavailable(ctx, err)
 		}
 	}
 	out := make([]*entity.Message, len(msgs))
@@ -345,6 +358,9 @@ func patientMessages(ctx context.Context, checker rag.SourceChecker, dept *int64
 		}
 		hidden := *m
 		hidden.Content = "该回答的依据已无法核验，请重新提问或咨询医护人员。"
+		if m.ResultCode == constants.ResultAnswered && !validSources(m.ReferencedChunks, current) {
+			hidden.Content = "该回答引用的资料已更新或失效，已隐藏。"
+		}
 		hidden.ReferencedChunks = nil
 		hidden.ResultCode = constants.ResultRejected
 		hidden.RejectReason = constants.RejectReasonReviewUnavailable

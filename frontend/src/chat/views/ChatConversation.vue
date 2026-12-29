@@ -12,11 +12,12 @@ import { useSSEChat } from '@/chat/composables/useSSEChat'
 import { useChatMode } from '@/chat/composables/useChatMode'
 import { useMessageFeedback } from '@/chat/composables/useMessageFeedback'
 import { useChatStore, loadAnonMessages, saveAnonSessionSnapshot } from '@/stores/chat'
+import { getAnonSourceStatus } from '@/shared/api/chat'
 import { isAuthenticated } from '@/shared/api/client'
 import { DisclaimerFooter } from '@/shared/components'
 import { useDsToast, useDsDialog } from '@/shared/composables'
 import { type MessageFeedback } from '@/shared/constants/feedback'
-import type { Message, Reference } from '@/shared/types/chat'
+import { type Message, type Reference, type SourceStatus } from '@/shared/types/chat'
 import ChatHeader from '@/chat/components/ChatHeader.vue'
 import ChatModeSwitcher from '@/chat/components/ChatModeSwitcher.vue'
 import ChatInputBar from '@/chat/components/ChatInputBar.vue'
@@ -53,7 +54,7 @@ const sseOptions = { conversationId: (route.params.id as string) ?? '', selected
 // 保证新建会话携带的 selected_dept_id 与 UI 展示一致。
 watch(selectedDepartmentId, (id) => { sseOptions.selectedDeptId = id })
 const {
-  isStreaming, currentContent, notices, crisis, error, result, stage, aborted,
+  isStreaming, currentContent, notices, crisis, error, errorCode, result, stage, aborted,
   conversationId: sseConversationId, sendQuestion, abort, dismissNotice,
 } = useSSEChat(sseOptions)
 
@@ -66,6 +67,34 @@ const draft = computed({
 })
 const sessionEnded = ref(false)
 const startedAuthenticated = isAuthenticated.value
+type ConversationState = SourceStatus | 'checking' | 'ended' | 'inactive'
+const sourceState = ref<ConversationState>(conversationId.value ? 'checking' : 'valid')
+const sourceNotice = computed(() => {
+  switch (sourceState.value) {
+    case 'expired':
+      return { title: '参考资料已更新或失效', text: '为避免提供过时的健康信息，本次咨询已停止追问。请新建咨询，重新描述您的问题。' }
+    case 'ended':
+      return { title: '本次咨询已结束', text: '无法恢复原会话，请新建咨询。' }
+    case 'inactive':
+      return { title: '原科室知识库已不可用', text: '请选择其他科室并新建咨询。' }
+    case 'valid':
+    case 'checking':
+      return null
+    default:
+      return { title: '暂时无法核验参考资料', text: '已暂停追问，请稍后重新核验。' }
+  }
+})
+
+function blockedState(code?: string) {
+  switch (code) {
+    case 'CHAT_SOURCES_EXPIRED': return 'expired'
+    case 'CHAT_SOURCES_UNAVAILABLE': return 'unavailable'
+    case 'CHAT_SESSION_EXPIRED':
+    case 'CHAT_CONVERSATION_NOT_FOUND': return 'ended'
+    case 'CHAT_DEPT_NOT_ACCESSIBLE':
+    case 'CHAT_DEPT_INACTIVE': return 'inactive'
+  }
+}
 
 /** 后端 stage 事件 → 思考态状态文案；未知/尚未到达任一阶段时回退为"正在思考"。 */
 const STAGE_LABELS: Record<string, string> = {
@@ -98,7 +127,15 @@ async function loadEarlier() {
   if (!convId || chatStore.loading) return
   const el = messageListRef.value
   const prevHeight = el?.scrollHeight ?? 0
-  await chatStore.loadEarlierMessages(convId)
+  try {
+    await chatStore.loadEarlierMessages(convId)
+  } catch (err) {
+    if (conversationId.value !== convId) return
+    const blocked = blockedState((err as { data?: { code?: string } }).data?.code)
+    if (blocked) stopFollowUp(blocked)
+    else showFailToast('加载更早消息失败，请稍后重试')
+    return
+  }
   nextTick(() => {
     if (el) el.scrollTop += el.scrollHeight - prevHeight
   })
@@ -172,10 +209,20 @@ function isGroupedWithNext(idx: number): boolean {
   return cur.role === next.role
 }
 
+// 在途换版或核验中断时，立即撤下页面上未经重新核验的答案和引用。
+function stopFollowUp(state: ConversationState) {
+  sourceState.value = state
+  chatStore.messages = chatStore.messages.filter(m => m.result_code !== 'ANSWERED')
+}
+
 function sendMessage(text: string) {
   // 会话历史未就位时禁止发送：否则消息会被追加到上一条会话的残列表，且新会话历史返回后被整体丢弃（P1）
-  if (!text || isStreaming.value || chatStore.messagesLoading || sessionEnded.value) return
-  if (isAuthenticated.value !== startedAuthenticated || (isAnon.value && conversationId.value && !loadAnonMessages(conversationId.value).length)) {
+  if (sourceState.value !== 'valid' || !text || isStreaming.value || chatStore.messagesLoading || sessionEnded.value) return
+  if (isAnon.value && conversationId.value && !loadAnonMessages(conversationId.value).length) {
+    stopFollowUp('ended')
+    return
+  }
+  if (isAuthenticated.value !== startedAuthenticated) {
     showFailToast('咨询上下文已失效，请重新登录或新建咨询')
     return
   }
@@ -228,22 +275,34 @@ function onFeedback(msg: Message, value: MessageFeedback) {
  * A 的迟到详情/消息因代次过期被丢弃，不会覆盖 B 的 currentConversation / messages / 科室。 */
 async function openConversation(id: string, jumpToBottom = false) {
   const epoch = chatStore.beginConversationLoad()
+  sourceState.value = 'checking'
   try {
+    if (isAnon.value) {
+      chatStore.messages = loadAnonMessages(id)
+      if (!chatStore.messages.length) {
+        sourceState.value = 'ended'
+        return
+      }
+      scrollToBottom(jumpToBottom)
+      const status = await getAnonSourceStatus(id)
+      if (chatStore.isCurrentLoad(epoch)) sourceState.value = status.source_status
+      return
+    }
     const conv = await chatStore.fetchConversation(id, epoch)
-    // 代次已过期（用户已切到其他会话）→ 放弃后续科室/消息更新，避免污染当前视图。
     if (!chatStore.isCurrentLoad(epoch)) return
-    // 仅当会话已锁定科室时覆盖选中项；未锁定（历史 NULL）保持默认责任科室，
-    // 避免把选中项重置为"全部科室"（问答已取消该选项）。
     if (conv.locked_dept_id != null) selectDepartment(conv.locked_dept_id)
+    sourceState.value = conv.source_status
     await chatStore.fetchMessages(id, epoch)
     if (!chatStore.isCurrentLoad(epoch)) return
     syncFromMessages(chatStore.messages)
     scrollToBottom(jumpToBottom)
-  } catch {
-    if (chatStore.isCurrentLoad(epoch)) {
-      chatStore.endConversationLoad(epoch)
-      showFailToast('加载消息失败')
-    }
+  } catch (err) {
+    if (!chatStore.isCurrentLoad(epoch)) return
+    const blocked = blockedState((err as { data?: { code?: string } }).data?.code)
+    if (sourceState.value !== 'expired') sourceState.value = blocked ?? 'unavailable'
+    if (!blocked) showFailToast('加载会话失败，请稍后重试')
+  } finally {
+    chatStore.endConversationLoad(epoch)
   }
 }
 
@@ -261,11 +320,9 @@ watch(conversationId, (newId) => {
   notices.value = []
   sseConversationId.value = newId
   sseOptions.conversationId = newId
-  if (!newId) return
-  if (isAnon.value) {
-    // 匿名：无公开拉取端点，从 sessionStorage 回显本地缓存（服务端 Redis 上下文此时不展示给用户）
-    chatStore.messages = loadAnonMessages(newId)
-    scrollToBottom()
+  if (!newId) {
+    sourceState.value = 'valid'
+    chatStore.cancelConversationLoad()
     return
   }
   void openConversation(newId)
@@ -307,10 +364,13 @@ watch(isStreaming, (streaming, prev) => {
   if (!prev || streaming || crisis.value) return
   if (error.value || aborted.value) {
     const pending = chatStore.messages[chatStore.messages.length - 1]
-    if (isAnon.value && !conversationId.value && pending?.id === pendingUserLocalId) {
+    if (!pendingUserLocalId || pending?.id !== pendingUserLocalId) return
+    const blocked = blockedState(errorCode.value)
+    if (blocked || (isAnon.value && !conversationId.value)) {
       if (!draft.value) draft.value = pending.content
       chatStore.messages.pop()
       pendingUserLocalId = ''
+      if (blocked) stopFollowUp(blocked)
     } else if (error.value) {
       showFailToast(error.value)
     }
@@ -348,23 +408,15 @@ onMounted(async () => {
   const initialQuestion = chatStore.pendingQuestion || (route.query.q as string | undefined)
   chatStore.pendingQuestion = ''
   if (questionTopic) chatStore.topic = null
+  if (conversationId.value) {
+    await openConversation(conversationId.value, true)
+    return
+  }
   if (initialQuestion) {
-    if (!conversationId.value) {
-      chatStore.messages = []
-    }
-    if (route.query.q) await router.replace({ name: 'chat-conversation', params: { id: conversationId.value || undefined } })
+    chatStore.messages = []
+    if (route.query.q) await router.replace({ name: 'chat-conversation' })
     sendMessage(initialQuestion)
-    return
   }
-
-  if (!conversationId.value) return
-  if (isAnon.value) {
-    // 匿名：无公开拉取端点，从 sessionStorage 回显本地缓存
-    chatStore.messages = loadAnonMessages(conversationId.value)
-    scrollToBottom(true)
-    return
-  }
-  await openConversation(conversationId.value, true)
 })
 
 onUnmounted(() => {
@@ -437,7 +489,15 @@ onUnmounted(() => {
     </div>
 
     <div v-if="activeMode === 'chat'" class="care-bottom">
-      <ChatInputBar :key="draftKey" v-model="draft"
+      <section v-if="sourceNotice" class="care-source-notice" role="status">
+        <strong>{{ sourceNotice.title }}</strong>
+        <p>{{ sourceNotice.text }}</p>
+        <button v-if="sourceState === 'unavailable'" type="button" class="ds-btn ds-btn--primary"
+          @click="openConversation(conversationId, true)">重新核验</button>
+        <button v-else type="button" class="ds-btn ds-btn--primary" @click="startNewChat()">新建咨询</button>
+      </section>
+      <p v-else-if="sourceState === 'checking'" class="care-muted" role="status">正在核验参考资料…</p>
+      <ChatInputBar v-else :key="draftKey" v-model="draft"
         :department-name="activeDepartment?.name"
         :loading="isStreaming"
         :disabled="chatStore.messagesLoading || sessionEnded"

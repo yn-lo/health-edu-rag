@@ -18,25 +18,31 @@ func NewRingStore(cli *goredis.Client) *RingStore {
 	return &RingStore{cli: cli}
 }
 
-// RPush 追加值到环尾部。
-func (r *RingStore) RPush(ctx context.Context, key string, values ...string) error {
-	return r.cli.RPush(ctx, key, values).Err()
+// Append 在同一事务内追加消息、更新全会话引用集合并同步会话过期时间。
+func (r *RingStore) Append(ctx context.Context, key, deptKey, value string, sources []string,
+	limit int64, ttl time.Duration) error {
+	_, err := r.cli.TxPipelined(ctx, func(pipe goredis.Pipeliner) error {
+		pipe.RPush(ctx, key, value)
+		pipe.LTrim(ctx, key, -limit, -1)
+		if len(sources) > 0 {
+			pipe.SAdd(ctx, key+":sources", sources)
+		}
+		pipe.Expire(ctx, key, ttl)
+		pipe.Expire(ctx, key+":sources", ttl)
+		pipe.Expire(ctx, deptKey, ttl)
+		return nil
+	})
+	return err
+}
+
+// Sources 获取全会话引用标识，不读取历史消息。
+func (r *RingStore) Sources(ctx context.Context, key string) ([]string, error) {
+	return r.cli.SMembers(ctx, key+":sources").Result()
 }
 
 // LRange 读取环区间 [start, stop] 的值；负数表示从尾部偏移（如 -1 为最后一个元素）。
 func (r *RingStore) LRange(ctx context.Context, key string, start, stop int64) ([]string, error) {
 	return r.cli.LRange(ctx, key, start, stop).Result()
-}
-
-// LTrim 裁剪环到区间 [start, stop]；负数表示从尾部偏移（如 -N ~ -1 保留尾部 N 条）。
-// 用于把匿名会话环限制为有界长度，避免持续使用无限增长。
-func (r *RingStore) LTrim(ctx context.Context, key string, start, stop int64) error {
-	return r.cli.LTrim(ctx, key, start, stop).Err()
-}
-
-// Expire 刷新环的 TTL。
-func (r *RingStore) Expire(ctx context.Context, key string, ttl time.Duration) error {
-	return r.cli.Expire(ctx, key, ttl).Err()
 }
 
 // Del 删除环（匿名会话删除时清除服务端瞬态上下文）。

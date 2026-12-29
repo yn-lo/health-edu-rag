@@ -46,12 +46,13 @@ func lastAssistant(t *testing.T, msg *mockMessagePort) *entity.Message {
 // result_code / reject_reason 准确无误（这是拒答指标统计的直接依据）。
 func TestStream_RejectReason_FixedReplyPaths(t *testing.T) {
 	cases := []struct {
-		name       string
-		assessor   rag.Assessor
-		input      string
-		wantCode   string
-		wantReason string
-		wantAnswer string
+		name                 string
+		assessor             rag.Assessor
+		clarificationEnabled bool
+		input                string
+		wantCode             string
+		wantReason           string
+		wantAnswer           string
 	}{
 		{
 			name:       "审查不可用",
@@ -98,7 +99,18 @@ func TestStream_RejectReason_FixedReplyPaths(t *testing.T) {
 			wantAnswer: rag.NewDefaultInputSafetyFilter(nil).RejectionMessage(),
 		},
 		{
-			name: "澄清",
+			name: "默认关闭澄清时不能猜测主题",
+			assessor: &mockAssessor{assessment: rag.Assessment{
+				Intent: rag.IntentPatientEducation, EmergencyRisk: rag.RiskNotDetected, SelfHarmRisk: rag.RiskNotDetected,
+				RecommendedAction: rag.ActionClarify, StandaloneQuery: "  ", ClarificationQuestion: "具体是什么检查？",
+			}},
+			input: "那这个呢", wantCode: constants.ResultRejected,
+			wantReason: constants.RejectReasonClarify,
+			wantAnswer: "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
+		},
+		{
+			name:                 "澄清",
+			clarificationEnabled: true,
 			assessor: &mockAssessor{assessment: rag.Assessment{
 				Intent: rag.IntentProcessInquiry, EmergencyRisk: rag.RiskNotDetected,
 				SelfHarmRisk: rag.RiskNotDetected, ContextSufficient: false,
@@ -117,6 +129,7 @@ func TestStream_RejectReason_FixedReplyPaths(t *testing.T) {
 			svc := newTestChatSendServiceWithAssessor(
 				t, tc.assessor, nil, &mockStreamer{ready: true, tokens: []string{"不应到达"}},
 				&mockKnowledgeSearcher{}, &mockConversationPort{}, msg, &mockCrisisPort{})
+			svc.clarificationEnabled = tc.clarificationEnabled
 			out := &mockSSEWriter{}
 
 			if err := svc.Stream(context.Background(), newStreamInput(tc.input), out); err != nil {

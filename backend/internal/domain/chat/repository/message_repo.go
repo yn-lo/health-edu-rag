@@ -324,3 +324,26 @@ func unmarshalRefs(b []byte) []entity.Reference {
 	}
 	return refs
 }
+
+// ConversationSources 只投影整段会话的引用标识，不受消息分页或模型历史窗口限制。
+// 已作答却没有引用的旧记录保留为无效版本，不能被空数组过滤掉。
+func (r *MessageRepo) ConversationSources(ctx context.Context, convID uuid.UUID) ([]entity.Reference, error) {
+	const sql = `SELECT DISTINCT COALESCE(ref->>'article_id',''), COALESCE((ref->>'article_version')::int,0)
+ FROM messages m
+ LEFT JOIN LATERAL jsonb_array_elements(NULLIF(m.referenced_chunks,'null'::jsonb)) ref ON TRUE
+ WHERE m.conversation_id=$1 AND m.role='assistant' AND (m.result_code=$2 OR ref IS NOT NULL)`
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, sql, convID, constants.ResultAnswered)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation sources: %w", err)
+	}
+	defer rows.Close()
+	var refs []entity.Reference
+	for rows.Next() {
+		var ref entity.Reference
+		if err := rows.Scan(&ref.ArticleID, &ref.ArticleVersion); err != nil {
+			return nil, fmt.Errorf("scan conversation source: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}

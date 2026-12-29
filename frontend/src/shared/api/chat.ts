@@ -12,6 +12,7 @@ import type {
   ConversationUpdateRequest,
   Message,
   MessageListParams,
+  SourceStatus,
 } from '../types/chat';
 import type { MessageFeedback } from '../constants/feedback';
 import type { Paginated } from '../types/base';
@@ -72,7 +73,7 @@ export async function openChatStream(body: ChatStreamRequest, signal: AbortSigna
 
 /** 获取会话详情（契约 §3.3） */
 export function getConversation(conversationId: string) {
-  return apiClient<Conversation>(`/chat/conversations/${conversationId}`);
+  return apiClient<Conversation & { source_status: SourceStatus }>(`/chat/conversations/${conversationId}`);
 }
 
 /** 修改会话（标题/归档，至少一个字段，契约 §3.4） */
@@ -93,6 +94,13 @@ export function listMessages(conversationId: string, params?: MessageListParams)
 /** 提交消息反馈（solved/partial/unsolved，成功返回 204 无响应体） */
 export function submitMessageFeedback(messageId: string, feedback: MessageFeedback) {
   return apiClient<void>(`/chat/messages/${messageId}/feedback`, { method: 'POST', body: { feedback } });
+}
+
+/** 只核验当前设备的会话，不下发匿名历史。 */
+export function getAnonSourceStatus(conversationId: string) {
+  return apiClient<{ source_status: SourceStatus }>(`/public/chat/conversations/${conversationId}/source-status`, {
+    headers: { 'X-Device-Id': getDeviceId() },
+  });
 }
 
 /**

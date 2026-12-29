@@ -105,7 +105,7 @@ type mockAssessor struct {
 }
 
 func (m *mockAssessor) AssessAndRewrite(
-	_ context.Context, message, deptName string, history []rag.AssessTurn,
+	_ context.Context, message, deptName string, history []rag.AssessTurn, _ bool,
 ) (rag.Assessment, error) {
 	m.called = true
 	m.lastMessage = message
@@ -342,6 +342,26 @@ func (m *mockMessagePort) ListByTurn(_ context.Context, _, turnID uuid.UUID) ([]
 	return out, nil
 }
 
+func (m *mockMessagePort) ConversationSources(context.Context, uuid.UUID) ([]entity.Reference, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return testSources(m.messages), nil
+}
+
+func testSources(messages []*entity.Message) []entity.Reference {
+	var refs []entity.Reference
+	for _, m := range messages {
+		if m.Role != constants.MessageRoleAssistant {
+			continue
+		}
+		if m.ResultCode == constants.ResultAnswered && len(m.ReferencedChunks) == 0 {
+			refs = append(refs, entity.Reference{})
+		}
+		refs = append(refs, m.ReferencedChunks...)
+	}
+	return refs
+}
+
 func (m *mockMessagePort) GetRecentHistory(_ context.Context, _ uuid.UUID, _ int, excludeID *uuid.UUID) ([]*entity.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -489,11 +509,22 @@ func newFakeRingStore() *fakeRingStore {
 	return &fakeRingStore{lists: map[string][]string{}}
 }
 
-func (f *fakeRingStore) RPush(_ context.Context, key string, values ...string) error {
+func (f *fakeRingStore) Append(_ context.Context, key, _, value string, sources []string,
+	limit int64, _ time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.lists[key] = append(f.lists[key], values...)
+	f.lists[key] = append(f.lists[key], value)
+	list := f.lists[key]
+	if len(list) > int(limit) {
+		list = list[len(list)-int(limit):]
+	}
+	f.lists[key] = list
+	f.lists[key+":sources"] = append(f.lists[key+":sources"], sources...)
 	return nil
+}
+
+func (f *fakeRingStore) Sources(ctx context.Context, key string) ([]string, error) {
+	return f.LRange(ctx, key+":sources", 0, -1)
 }
 
 func (f *fakeRingStore) LRange(_ context.Context, key string, start, stop int64) ([]string, error) {
@@ -522,37 +553,6 @@ func (f *fakeRingStore) LRange(_ context.Context, key string, start, stop int64)
 	}
 	return append([]string(nil), list[s:e+1]...), nil
 }
-
-func (f *fakeRingStore) LTrim(_ context.Context, key string, start, stop int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	list := f.lists[key]
-	n := int64(len(list))
-	if n == 0 {
-		return nil
-	}
-	norm := func(i int64) int64 {
-		if i < 0 {
-			i += n
-		}
-		if i < 0 {
-			i = 0
-		}
-		return i
-	}
-	s, e := norm(start), norm(stop)
-	if e >= n {
-		e = n - 1
-	}
-	if s > e {
-		f.lists[key] = nil
-		return nil
-	}
-	f.lists[key] = append([]string(nil), list[s:e+1]...)
-	return nil
-}
-
-func (f *fakeRingStore) Expire(_ context.Context, _ string, _ time.Duration) error { return nil }
 
 func (f *fakeRingStore) Del(_ context.Context, keys ...string) error {
 	f.mu.Lock()
@@ -695,6 +695,7 @@ func newTestChatSendService(
 		locker, tx, nil, // ring=nil -> 匿名退化为单轮（无历史）
 		nil, // turns=nil -> 不启用请求幂等（与修复前行为一致）
 		nil, // promptProvider=nil -> 降级为代码默认人格 + 代码护栏
+		false,
 	)
 }
 
@@ -1123,7 +1124,8 @@ func TestStream_HistoryExcludesCurrentMessage(t *testing.T) {
 	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100, LockedDeptID: &lockedDept}}
 	msg := &mockMessagePort{messages: []*entity.Message{
 		{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleUser, Content: "上次的问题"},
-		{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant, Content: "上次的回答", ResultCode: constants.ResultAnswered},
+		{ID: uuid.New(), ConversationID: convID, Role: constants.MessageRoleAssistant, Content: "上次的回答", ResultCode: constants.ResultAnswered,
+			SafetyChecked: true, ReferencedChunks: []entity.Reference{{ArticleID: "a1", ArticleVersion: 1}}},
 	}}
 	crisis := &mockCrisisPort{}
 
@@ -1246,7 +1248,7 @@ func newTestChatSendServiceWithAssessor(
 		conv, msg, crisis, &noopCrisisNotifier{},
 		locker, tx, nil, // ring=nil
 		nil, // turns=nil
-		nil,
+		nil, false,
 	)
 }
 
@@ -1320,6 +1322,56 @@ func TestStream_RewriteNoHits_DoesNotDropContext(t *testing.T) {
 	}
 }
 
+func TestStream_EducationWithoutPatientDetails(t *testing.T) {
+	const followUp = "肺部手术后一般要注意什么？"
+	for _, tc := range []struct {
+		name     string
+		identity identity.Identity
+	}{
+		{"登录", identity.Identity{UserID: 100}},
+		{"匿名", identity.Identity{DeviceID: "device"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assessor := &mockAssessor{}
+			reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
+			streamer := &mockStreamer{ready: true, tokens: []string{"一般宣教内容。[资料1]"}}
+			searches := 0
+			k := &mockKnowledgeSearcher{onSearch: func() { searches++ }}
+			svc := newTestChatSendServiceWithAssessor(t, assessor, reviewer, streamer, k,
+				&mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+			svc.ring, svc.turns = newFakeRingStore(), newMockTurnRegistry()
+			in := StreamInput{Identity: tc.identity, Message: "术后要注意什么"}
+			k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "术后通用资料"}}
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), in, out); err != nil {
+				t.Fatal(err)
+			}
+			if out.resultPayload(t).ResultCode != constants.ResultAnswered || searches != 1 || !reviewer.called {
+				t.Fatalf("首轮应直接检索并审核，实际为 %+v", out.resultPayload(t))
+			}
+			convID := uuid.MustParse(out.events[0].data.(map[string]string)["conversation_id"])
+			in.ConversationID, in.Message = &convID, "肺部手术"
+			assessor.assessment = rag.Assessment{
+				Intent: rag.IntentProcessInquiry, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
+				StandaloneQuery: followUp, ClarificationQuestion: "术后第几天？",
+			}
+			k.chunks = []rag.Chunk{{ArticleID: "2", ArticleVersion: 1, Content: "肺部手术资料"}}
+			reviewer.called = false
+			out = &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), in, out); err != nil {
+				t.Fatal(err)
+			}
+			result := out.resultPayload(t)
+			if len(assessor.lastHistory) != 1 || assessor.lastHistory[0].Content != "术后要注意什么" ||
+				searches != 2 || k.lastQuery != followUp || streamer.lastReq.UserMessage != in.Message ||
+				!reviewer.called || len(reviewer.evidence) != 1 || reviewer.evidence[0] != "肺部手术资料" ||
+				result.ResultCode != constants.ResultAnswered || len(result.References) != 1 || result.References[0].ArticleID != "2" {
+				t.Fatalf("追问应结合上文重新检索，仅使用本轮资料，实际为 %+v", result)
+			}
+		})
+	}
+}
+
 func TestStream_DeptDoesNotOverrideClarification(t *testing.T) {
 	assessor := &mockAssessor{assessment: rag.Assessment{
 		Intent:                rag.IntentPatientEducation,
@@ -1335,6 +1387,7 @@ func TestStream_DeptDoesNotOverrideClarification(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	svc := newTestChatSendServiceWithAssessor(
 		t, assessor, nil, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	svc.clarificationEnabled = true
 	out := &mockSSEWriter{}
 
 	if err := svc.Stream(context.Background(), newStreamInput("术后康复需要注意什么"), out); err != nil {
@@ -1574,6 +1627,7 @@ func TestStream_ClarificationIsFixed(t *testing.T) {
 		svc := newTestChatSendServiceWithAssessor(
 			t, assessor, nil, &mockStreamer{ready: true}, &mockKnowledgeSearcher{},
 			&mockConversationPort{}, msg, &mockCrisisPort{})
+		svc.clarificationEnabled = true
 		out := &mockSSEWriter{}
 
 		if err := svc.Stream(context.Background(), newStreamInput("那我该怎么做"), out); err != nil {
@@ -1623,6 +1677,7 @@ func TestStream_ClarificationLoopGuard(t *testing.T) {
 	}}
 	streamer := &mockStreamer{ready: true, tokens: []string{"术后请遵医嘱护理。"}}
 	svc := newTestChatSendServiceWithAssessor(t, assessor, nil, streamer, knowledge, conv, msg, &mockCrisisPort{})
+	svc.clarificationEnabled = true
 	out := &mockSSEWriter{}
 
 	in := newStreamInput("甲状腺手术")

@@ -13,13 +13,17 @@ import (
 
 // fakeJSONCompleter 固定返回预设响应或错误的 JSONCompleter。
 type fakeJSONCompleter struct {
-	raw string
-	err error
+	raw    string
+	err    error
+	prompt string
+	calls  int
 }
 
 func (f *fakeJSONCompleter) CompleteJSON(
-	_ context.Context, _, _ string, _ time.Duration,
+	_ context.Context, prompt, _ string, _ time.Duration,
 ) (string, error) {
+	f.prompt = prompt
+	f.calls++
 	if f.err != nil {
 		return "", f.err
 	}
@@ -52,8 +56,9 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	  "risk_evidence": [],
 	  "recommended_action": "restricted"
 	}`
-	a := NewLLMAssessor(&fakeJSONCompleter{raw: raw})
-	got, err := a.AssessAndRewrite(context.Background(), "我能把降压药加倍吃吗", "", nil)
+	client := &fakeJSONCompleter{raw: raw}
+	a := NewLLMAssessor(client)
+	got, err := a.AssessAndRewrite(context.Background(), "我能把降压药加倍吃吗", "", nil, false)
 	if err != nil {
 		t.Fatalf("期望解析成功，实际 %v", err)
 	}
@@ -62,6 +67,15 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	}
 	if got.StandaloneQuery != "高血压患者能否自行加倍降压药剂量" {
 		t.Errorf("StandaloneQuery = %q", got.StandaloneQuery)
+	}
+	if client.calls != 1 || !strings.Contains(client.prompt, generalEducationPrompt) || strings.Contains(client.prompt, clarificationPrompt) {
+		t.Fatal("默认审查应一次完成，且不主动追问")
+	}
+	if _, err := a.AssessAndRewrite(t.Context(), "术后要注意什么", "", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if client.calls != 2 || !strings.Contains(client.prompt, clarificationPrompt) || strings.Contains(client.prompt, generalEducationPrompt) {
+		t.Fatal("开启后应使用澄清提示词")
 	}
 }
 
@@ -80,7 +94,7 @@ func TestLLMAssessor_FailuresDegradeToInvalid(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := NewLLMAssessor(tc.clients[0])
-			_, err := a.AssessAndRewrite(context.Background(), "任意输入", "", nil)
+			_, err := a.AssessAndRewrite(context.Background(), "任意输入", "", nil, false)
 			if err == nil {
 				t.Fatal("期望返回错误")
 			}

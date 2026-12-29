@@ -126,19 +126,34 @@ func (s *ChatSendService) verifyAndSend(ctx context.Context, sess *Session, st *
 	if !review.Pass() {
 		return reject()
 	}
-	ids := make([]string, 0, len(refs))
+	// 生成期间历史依据也可能换版，与本轮引用一并复核。
+	ids := make([]string, 0, len(refs)+len(st.historySources))
+	for _, ref := range st.historySources {
+		ids = append(ids, ref.ArticleID)
+	}
 	for _, ref := range refs {
 		ids = append(ids, ref.ArticleID)
 	}
 	current, err := s.knowledge.CurrentVersions(ctx, ids, *sess.DeptID)
 	if err != nil {
+		if len(st.historySources) > 0 {
+			return sourcesUnavailable(ctx, err)
+		}
 		slog.ErrorContext(ctx, "chat: check final sources failed", "err", err)
 		return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
 			constants.RejectReasonReviewUnavailable)
 	}
+	if len(st.historySources) > 0 && !validSources(st.historySources, current) {
+		return errSourcesExpired
+	}
 	if !validSources(refs, current) {
 		return reject()
 	}
+	return sendVerifiedAnswer(ctx, sess, st, out, final, refs)
+}
+
+func sendVerifiedAnswer(ctx context.Context, sess *Session, st *ragStreamState,
+	out SSEWriter, final string, refs []entity.Reference) error {
 	if err := sess.store.FinalizeAssistant(ctx, st.aiMsgID, st.turnID, final,
 		constants.ResultAnswered, "", refs); err != nil {
 		return fmt.Errorf("finalize answer: %w", err)
@@ -179,7 +194,7 @@ func (s *ChatSendService) prepareRAGContext(
 	history = trimHistoryForTokens(history, in.Message, generationBudget(systemPrompt, in.Message))
 	if beforeTrim != len(history) {
 		slog.InfoContext(ctx, "chat: history trimmed for generation",
-			"turns_before", beforeTrim/2, "turns_after", len(history)/2)
+			"turns_before", beforeTrim, "turns_after", len(history))
 	}
 
 	// 阶段 2.2：检索问题 = 统一审查产出的独立问题（已保留原始限定，仅用于检索）。

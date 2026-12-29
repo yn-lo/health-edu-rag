@@ -129,6 +129,9 @@ owner: backend-team
 | `CHAT_CONCURRENT_STREAM` | 409 | 会话正在生成中，请稍后重试 |
 | `CHAT_CRISIS_ALREADY_HANDLED` | 409 | 危机事件已处理 |
 | `CHAT_CRISIS_EVENT_EXISTS` | 409 | 会话包含危机事件记录，不可删除 |
+| `CHAT_SESSION_EXPIRED` | 409 | 匿名会话上下文不可恢复，请新建咨询 |
+| `CHAT_SOURCES_EXPIRED` | 409 | 存在已更新或失效的历史引用，整段会话停止追问 |
+| `CHAT_SOURCES_UNAVAILABLE` | 503 | 暂时无法核验参考资料，稍后可重新核验 |
 | `CHAT_DEPT_LOCKED` | 409 | 会话科室已锁定，不可更改 |
 | `CHAT_DEPT_INACTIVE` | 409 | 会话锁定/默认科室的知识库已停用，需重新选择科室 |
 | `CHAT_LLM_UNAVAILABLE` | 503 | AI 服务暂不可用 |

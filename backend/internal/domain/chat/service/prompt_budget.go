@@ -48,13 +48,10 @@ func estimateHistoryTokens(history []*entity.Message, currentQuery string) int {
 	return total
 }
 
-// trimHistoryForTokens FIFO 丢弃最早历史轮次直到 token 数 ≤ budget 或 history 长度 < 2。
-// 每轮 = user + assistant 两条消息，丢弃 history[:2] 即丢一轮（GetRecentHistory 已按旧→新排序）。
-// ponytail: 不裁剪中间——保留时间连续性，避免历史断档误导 LLM；
-// 上限——若单条消息已超 budget，循环会清空 history 至 <2（仅保留当前查询，LLM 上下文为空）。
+// trimHistoryForTokens 按患者提问逐轮丢弃最早历史，始终保留本轮问题。
 func trimHistoryForTokens(history []*entity.Message, currentQuery string, budget int) []*entity.Message {
-	for len(history) >= 2 && estimateHistoryTokens(history, currentQuery) > budget {
-		history = history[2:]
+	for len(history) > 0 && estimateHistoryTokens(history, currentQuery) > budget {
+		history = history[1:]
 	}
 	return history
 }

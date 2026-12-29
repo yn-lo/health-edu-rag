@@ -193,6 +193,16 @@ body:has(.ds-popup-backdrop) { overflow: hidden; }
 .care-topic small { display: block; margin-top: 6px; font-size: var(--body-xs-font-size); }
 .care-empty { padding: 12dvh 12px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; color: var(--text-secondary); }
 .care-empty svg { color: var(--text-tertiary); }
+.care-source-notice {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border-neutral-l2);
+  border-radius: 16px;
+  font-size: var(--body-base-font-size);
+}
+.care-source-notice p { margin: 0; color: var(--text-secondary); font-size: var(--body-sm-font-size); }
+.care-source-notice .ds-btn { min-height: 44px; }
 .care-bottom { padding: 10px 14px env(safe-area-inset-bottom,0px); }
 .care-composer {
   display: flex;

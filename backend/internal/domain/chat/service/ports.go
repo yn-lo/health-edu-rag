@@ -21,6 +21,7 @@ type ConversationPort interface {
 // MessagePort 消息仓储能力（消费者定义，ISP）。
 // turnID 标识"本轮生成"：同一轮的 user / assistant 消息共享，供幂等重放按轮定位结果。
 type MessagePort interface {
+	ConversationSources(ctx context.Context, convID uuid.UUID) ([]entity.Reference, error)
 	SaveUserMessage(ctx context.Context, convID, turnID uuid.UUID, content string) (*entity.Message, error)
 	SaveAssistant(
 		ctx context.Context, convID uuid.UUID, content, resultCode string,

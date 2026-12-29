@@ -114,7 +114,8 @@ type ChatConfig struct {
 	// 始终有科室语境，避免对"术后注意什么"这类常规宣教问题机械追问。
 	// 0 = 未配置：退化为取第一个 is_public 且启用的科室（生产即"公共科室"）。
 	// 环境变量：HEALTH_EDU_RAG_CHAT_DEFAULT_DEPT_ID。
-	DefaultDeptID int64 `mapstructure:"default_dept_id"`
+	DefaultDeptID        int64 `mapstructure:"default_dept_id"`
+	ClarificationEnabled bool  `mapstructure:"clarification_enabled"`
 }
 
 // SeedConfig 初始超管账号配置。
@@ -322,4 +323,5 @@ func setDefaults(v *viper.Viper) {
 
 	// 问答默认责任科室（0 = 未配置，运行时取第一个公共启用科室）
 	v.SetDefault("chat.default_dept_id", 0)
+	v.SetDefault("chat.clarification_enabled", false)
 }

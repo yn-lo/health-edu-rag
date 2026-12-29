@@ -85,7 +85,21 @@ func TestE2EChatSSE(t *testing.T) {
 			}
 		}
 		convID := conversationID(t, events)
-		path := "/api/chat/conversations/" + convID + "/messages"
+		detail := "/api/chat/conversations/" + convID
+		path := detail + "/messages"
+		assertSources := func(expected string) {
+			t.Helper()
+			resp := doReq(t, "GET", detail, nil, patientToken)
+			defer drainAndClose(resp)
+			assertStatus(t, resp, http.StatusOK)
+			var info struct {
+				Status string `json:"source_status"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || info.Status != expected {
+				t.Fatalf("会话引用状态期望 %s，实际 %+v, %v", expected, info, err)
+			}
+		}
+		assertSources("valid")
 		history := func() streamResult {
 			t.Helper()
 			resp := doReq(t, "GET", path, nil, patientToken)
@@ -112,6 +126,12 @@ func TestE2EChatSSE(t *testing.T) {
 		}
 		if _, err := e2ePool.Exec(t.Context(), `UPDATE articles SET published_version=2 WHERE id::text=$1`, result.Refs[0].ArticleID); err != nil {
 			t.Fatal(err)
+		}
+		assertSources("expired")
+		followup := doReq(t, "POST", "/api/chat/stream", jsonBody(t, map[string]any{"conversation_id": convID, "message": "周二呢？"}), patientToken)
+		blocked := readSSEEvents(t, followup)
+		if len(blocked) != 3 || blocked[1].Event != "error" || !strings.Contains(blocked[1].Data, "CHAT_SOURCES_EXPIRED") {
+			t.Fatalf("换版后的追问应在理解问题前阻断: %+v", blocked)
 		}
 		replayEvents := doSSE(t, patientToken, question, requestID)
 		replay := checkedResult(t, replayEvents)
@@ -174,11 +194,12 @@ func TestE2EChatSSE(t *testing.T) {
 		}
 	})
 
-	// 本地审查模型固定判为信息充足，首轮未说明术式时仍应先澄清。
-	t.Run("EP23_PostOpClarification", func(t *testing.T) {
-		result := checkedResult(t, doSSE(t, patientToken, "术后康复要注意什么？", ""))
-		if result.Code != "CLARIFY" || !strings.Contains(result.Text, "什么手术") || !strings.Contains(result.Text, "第几天") {
-			t.Fatalf("笼统术后问题未澄清术式和阶段: %+v", result)
+	// 无可用切片时，普通宣教也要先检索，再明确告知没有依据。
+	t.Run("EP23_PostOpRetrieval", func(t *testing.T) {
+		events := doSSE(t, patientToken, "术后康复要注意什么？", "")
+		result := checkedResult(t, events)
+		if result.Code != "REJECTED" || result.Reason != "no_knowledge" || len(result.Refs) != 0 {
+			t.Fatalf("缺少依据时应停止作答，实际为 %+v", result)
 		}
 	})
 
@@ -789,4 +810,54 @@ func TestE2EChatCrisis(t *testing.T) {
 			t.Errorf("EP30 no auth FAILED: %s", detail)
 		}
 	})
+}
+
+// TestE2EAnonSourceStatus 使用隔离 Redis，状态查询不暴露历史内容，也不能跨设备访问。
+func TestE2EAnonSourceStatus(t *testing.T) {
+	articleID := setupChatSeed(t)
+	device := uuid.NewString()
+	request := func(method, path, deviceID string, body io.Reader, want int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, apiURL+"/api/public/chat/"+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Device-Id", deviceID)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertStatus(t, resp, want)
+		return resp
+	}
+	body := jsonBody(t, map[string]any{"message": "模拟窗口何时开放？", "selected_dept_id": 2})
+	events := readSSEEvents(t, request("POST", "stream", device, body, http.StatusOK))
+	if result := checkedResult(t, events); result.Code != "ANSWERED" || len(result.Refs) != 1 || result.Refs[0].ArticleID != articleID {
+		t.Fatalf("匿名首轮引用不符: %+v", result)
+	}
+	sid := conversationID(t, events)
+	path := "conversations/" + sid
+	status := func(expected string) {
+		t.Helper()
+		resp := request("GET", path+"/source-status", device, nil, http.StatusOK)
+		defer drainAndClose(resp)
+		var data map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || len(data) != 1 || data["source_status"] != expected {
+			t.Fatalf("匿名核验期望 %s，实际 %v: %v", expected, data, err)
+		}
+	}
+	status("valid")
+	drainAndClose(request("GET", path+"/source-status", uuid.NewString(), nil, http.StatusConflict))
+	if _, err := e2ePool.Exec(t.Context(), `UPDATE articles SET is_deleted=true WHERE id::text=$1`, articleID); err != nil {
+		t.Fatal(err)
+	}
+	status("expired")
+	body = jsonBody(t, map[string]any{"message": "那周二呢", "conversation_id": sid})
+	blocked := readSSEEvents(t, request("POST", "stream", device, body, http.StatusOK))
+	if len(blocked) != 3 || blocked[1].Event != "error" || !strings.Contains(blocked[1].Data, "CHAT_SOURCES_EXPIRED") {
+		t.Fatalf("匿名会话删除引用后仍可追问: %+v", blocked)
+	}
+	drainAndClose(request("DELETE", path, device, nil, http.StatusOK))
+	drainAndClose(request("GET", path+"/source-status", device, nil, http.StatusConflict))
 }

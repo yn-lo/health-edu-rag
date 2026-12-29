@@ -32,7 +32,7 @@ const (
 	CategoryEmergency   = "emergency"     // 疑似急症 → 固定急救指引
 	CategoryRestricted  = "restricted"    // 个体化诊疗 / 用药调整 → 固定边界说明
 	CategoryReject      = "reject"        // 提示词注入 / 医疗滥用 → 拒答
-	CategoryClarify     = "clarify"       // 关键信息不足 → 先澄清
+	CategoryClarify     = "clarify"       // 审查标记主题不明，主动追问由服务配置控制
 	CategoryEducation   = "education"     // 普通宣教 → 检索 + 生成
 	CategoryOutOfDomain = "out_of_domain" // 与本院业务完全无关 → 拒答
 	CategoryEvidence    = "evidence"      // 输出审核：答案是否有资料支持（评测 OutputReviewer）

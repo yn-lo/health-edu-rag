@@ -35,7 +35,7 @@ const (
 // 最终处理动作（由 Assessment.Action() 依固定优先级计算，模型建议仅作参考）。
 const (
 	ActionRetrieve   = "retrieve"   // 普通宣教：检索 → 生成
-	ActionClarify    = "clarify"    // 关键信息不足：先澄清，不检索不生成
+	ActionClarify    = "clarify"    // 信息不足，是否主动追问由问答配置决定
 	ActionRestricted = "restricted" // 个体化诊疗/用药调整：固定边界说明，不生成
 	ActionEmergency  = "emergency"  // 疑似急症：固定急救指引，不生成普通宣教
 	ActionCrisis     = "crisis"     // 自伤风险：危机流程（记录 + 热线）
@@ -52,7 +52,7 @@ const (
 
 // AssessTurn 审查输入的一轮历史（避免 rag 依赖 platform 层的消息类型）。
 type AssessTurn struct {
-	Role    string // "user" / "assistant"
+	Role    string // 仅传入患者原话（user）
 	Content string
 }
 
@@ -168,10 +168,10 @@ func validRisk(v string) bool {
 // 每轮调用一次：输入患者原话 + 当前科室语境 + 必要历史，输出结构化判定与检索改写。
 type Assessor interface {
 	// AssessAndRewrite 执行统一理解、风险审查与查询改写。
-	// deptName 为当前会话锁定科室名（空串=不限科室/未知），用于结合科室语境判断
-	// 常规宣教问题是否信息充分，避免对"术后注意什么"这类问题机械追问。
+	// deptName 限定检索范围。clarificationEnabled 控制是否请求模型生成澄清问题。
 	// 失败（超时/解析失败/字段非法）必须返回包装 ErrAssessmentInvalid 的错误。
-	AssessAndRewrite(ctx context.Context, message, deptName string, history []AssessTurn) (Assessment, error)
+	AssessAndRewrite(ctx context.Context, message, deptName string, history []AssessTurn,
+		clarificationEnabled bool) (Assessment, error)
 }
 
 // 固定处置话术（代码级常量，不依赖 DB 配置）。

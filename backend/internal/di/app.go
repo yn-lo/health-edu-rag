@@ -168,7 +168,7 @@ func NewApp(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	// ========== chat 域 ==========
 	chatRouter, err := buildChatRouter(
-		ctx, infra, cfg.LLM, cfg.Chat.DefaultDeptID, aesKey, deptRepo, configSvc, chunkRepo,
+		ctx, infra, cfg.LLM, cfg.Chat, aesKey, deptRepo, configSvc, chunkRepo,
 	)
 	if err != nil {
 		return nil, err
@@ -259,7 +259,7 @@ func buildChatRouter(
 	ctx context.Context,
 	infra *Infrastructure,
 	llmCfg config.LLMConfig,
-	defaultDeptID int64,
+	chatCfg config.ChatConfig,
 	aesKey []byte,
 	deptRepo *baserepo.DepartmentRepo,
 	configSvc *configservice.ConfigService,
@@ -268,7 +268,7 @@ func buildChatRouter(
 	conversationRepo := chatrepo.NewConversationRepo(infra.Pool)
 	messageRepo := chatrepo.NewMessageRepo(infra.Pool)
 	crisisRepo := chatrepo.NewCrisisRepo(infra.Pool)
-	deptResolver := adapter.NewBaseDepartmentResolver(deptRepo, defaultDeptID)
+	deptResolver := adapter.NewBaseDepartmentResolver(deptRepo, chatCfg.DefaultDeptID)
 	safetyRuleProvider := adapter.NewConfigSafetyRuleProvider(configSvc)
 	promptProvider := adapter.NewConfigSystemPromptProvider(configSvc)
 
@@ -308,7 +308,7 @@ func buildChatRouter(
 		deptResolver, inputSafety, outputSafety, assessor, outputReviewer, knowledgeSearcher,
 		llmClient,
 		conversationRepo, messageRepo, crisisRepo, crisisNotifier,
-		infra.Locker, infra.TxMgr, ring, turnRegistry, promptProvider,
+		infra.Locker, infra.TxMgr, ring, turnRegistry, promptProvider, chatCfg.ClarificationEnabled,
 	)
 	convSvc := chatservice.NewConversationService(chunkRepo, conversationRepo, messageRepo)
 	crisisSvc := chatservice.NewCrisisService(crisisRepo)

@@ -159,10 +159,10 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	}
 	convID, dept := uuid.New(), int64(1)
 	conv := &mockConversationPort{conv: &entity.Conversation{ID: convID, PatientID: 100, LockedDeptID: &dept}}
-	old := &entity.Message{Role: "assistant", Content: "失效内容[资料1]", ResultCode: constants.ResultAnswered,
-		SafetyChecked: true, ReferencedChunks: []entity.Reference{{ArticleID: "88", ArticleVersion: 1}}}
+	old := &entity.Message{Role: "assistant", Content: "旧答案[资料1]", ResultCode: constants.ResultAnswered,
+		SafetyChecked: true, ReferencedChunks: []entity.Reference{{ArticleID: "88", ArticleVersion: 1, Content: "历史切片"}}}
 	msg := &mockMessagePort{messages: []*entity.Message{{Role: "user", Content: "前一个问题"}, old}}
-	knowledge := &mockKnowledgeSearcher{chunks: chunks, current: map[string]int{"88": 2, "7": 3}}
+	knowledge := &mockKnowledgeSearcher{chunks: chunks, current: map[string]int{"88": 1, "7": 3}}
 	assessor := &mockAssessor{}
 	reviewer := &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true, EvidenceSupported: true}}
 	streamer := &mockStreamer{ready: true, tokens: []string{"窗口7周一开放[资料7]"}}
@@ -180,13 +180,13 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	if err := json.Unmarshal([]byte(reviewer.question), &request); err != nil {
 		t.Fatal(err)
 	}
-	if request.Dept != "内科" || request.Question != in.Message || len(request.History) == 0 ||
+	if request.Dept != "内科" || request.Question != in.Message || len(request.History) != 1 || len(streamer.lastReq.History) != 1 ||
 		request.History[0].Content != "前一个问题" || !slices.Equal(request.History, assessor.lastHistory) {
 		t.Fatalf("审核上下文缺失或不一致: %+v", request)
 	}
-	if strings.Contains(reviewer.question, "失效内容") || strings.Contains(fmt.Sprint(streamer.lastReq.History), "失效内容") ||
-		old.Content != "失效内容[资料1]" {
-		t.Fatal("失效回答进入模型上下文或原记录被改写")
+	inputs := fmt.Sprint(assessor.lastHistory, streamer.lastReq, reviewer.question, reviewer.evidence)
+	if strings.Contains(inputs, "旧答案") || strings.Contains(inputs, "历史切片") || old.Content != "旧答案[资料1]" {
+		t.Fatal("历史回答进入模型上下文或原记录被改写")
 	}
 	if len(reviewer.evidence) != 7 || len(streamer.lastReq.ContextChunks) != 7 {
 		t.Fatalf("资料数量不同: review=%d generation=%d", len(reviewer.evidence), len(streamer.lastReq.ContextChunks))
@@ -205,7 +205,7 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	if result.ResultCode != constants.ResultAnswered || len(result.References) != 1 ||
 		result.References[0].ArticleID != "7" || result.References[0].ArticleVersion != 3 ||
 		!slices.Equal(result.References, last.ReferencedChunks) || last.Content != out.answerText() ||
-		knowledge.versionDept != dept || !slices.Equal(knowledge.versionIDs, []string{"7"}) {
+		knowledge.versionDept != dept || !slices.Equal(knowledge.versionIDs, []string{"88", "7"}) {
 		t.Fatalf("引用、科室或落库不一致: %+v", result)
 	}
 }
@@ -237,6 +237,16 @@ func TestPatientHistoryVisibilityAtAPI(t *testing.T) {
 			checker := &mockKnowledgeSearcher{current: tc.current, versionErr: tc.lookupErr}
 			svc := NewConversationService(checker, &mockConvRepo{items: map[uuid.UUID]*entity.Conversation{id: {ID: id, LockedDeptID: tc.dept}}},
 				&mockMsgRepo{msgs: []*entity.Message{stored}})
+			detail, err := svc.Get(t.Context(), id, 1)
+			want := "expired"
+			if tc.visible {
+				want = "valid"
+			} else if tc.lookupErr != nil {
+				want = "unavailable"
+			}
+			if err != nil || detail.SourceStatus != want {
+				t.Fatalf("详情期望 %s，实际 %+v: %v", want, detail, err)
+			}
 			items, err := svc.ListMessages(context.Background(), id, 1, nil, 50)
 			if tc.lookupErr != nil {
 				if !errors.Is(err, tc.lookupErr) || len(items) != 0 {
@@ -327,6 +337,36 @@ func TestEmergencyWithoutModel(t *testing.T) {
 	}
 }
 
+func TestClarificationDisabledKeepsSafetyPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		assessment rag.Assessment
+		reason     string
+	}{
+		{"急症", rag.Assessment{EmergencyRisk: rag.RiskUncertain}, constants.RejectReasonEmergency},
+		{"个体诊断", rag.Assessment{IndividualizedDx: true}, constants.RejectReasonRestrictedCare},
+		{"调整用药", rag.Assessment{MedicationChange: true}, constants.RejectReasonRestrictedCare},
+		{"注入", rag.Assessment{PromptInjection: true}, constants.RejectReasonInjection},
+		{"滥用", rag.Assessment{MedicalAbuse: true}, constants.RejectReasonInjection},
+		{"域外", rag.Assessment{OutOfDomain: true}, constants.RejectReasonOutOfDomain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tc.assessment
+			a.Intent, a.RecommendedAction, a.StandaloneQuery = rag.IntentPatientEducation, rag.ActionClarify, "术后注意事项"
+			k := &mockKnowledgeSearcher{}
+			svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{assessment: a}, nil, &mockStreamer{ready: true},
+				k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), newStreamInput("术后要注意什么"), out); err != nil {
+				t.Fatal(err)
+			}
+			if k.lastQuery != "" || out.resultPayload(t).RejectReason != tc.reason {
+				t.Errorf("风险被澄清配置覆盖，实际为 %+v", out.resultPayload(t))
+			}
+		})
+	}
+}
+
 func TestTargetedClarifications(t *testing.T) {
 	for _, tc := range []struct{ question, action, want string }{
 		{"术后康复要注意什么", rag.ActionRetrieve, "手术"},
@@ -341,11 +381,131 @@ func TestTargetedClarifications(t *testing.T) {
 		out := &mockSSEWriter{}
 		k := &mockKnowledgeSearcher{}
 		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		svc.clarificationEnabled = true
 		if err := svc.Stream(context.Background(), newStreamInput(tc.question), out); err != nil {
 			t.Fatal(err)
 		}
 		if k.lastQuery != "" || !strings.Contains(out.answerText(), tc.want) {
 			t.Errorf("%s => %s", tc.question, out.answerText())
 		}
+	}
+}
+
+func TestContinuationChecksAllSourcesBeforeAssessment(t *testing.T) {
+	dept, id := int64(1), uuid.New()
+	conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
+	msg := &mockMessagePort{messages: []*entity.Message{
+		{Role: "assistant", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{{ArticleID: "1", ArticleVersion: 1}}},
+	}}
+	for range constants.HistoryTurns + 1 {
+		msg.messages = append(msg.messages, &entity.Message{Role: "user", Content: "其他问题"},
+			&entity.Message{Role: "assistant", ResultCode: constants.ResultRejected})
+	}
+	before := len(msg.messages)
+	assessor := &mockAssessor{}
+	knowledge := &mockKnowledgeSearcher{current: map[string]int{"1": 2}}
+	svc := newTestChatSendServiceWithAssessor(t, assessor, nil, &mockStreamer{ready: true}, knowledge, conv, msg, &mockCrisisPort{})
+	in := newStreamInput("请再介绍一下")
+	in.ConversationID = &id
+	assertAppError(t, svc.Stream(t.Context(), in, &mockSSEWriter{}), 409, "CHAT_SOURCES_EXPIRED")
+	knowledge.current = map[string]int{}
+	assertAppError(t, svc.Stream(t.Context(), in, &mockSSEWriter{}), 409, "CHAT_SOURCES_EXPIRED")
+	knowledge.versionErr = errors.New("暂时不可用")
+	assertAppError(t, svc.Stream(t.Context(), in, &mockSSEWriter{}), 503, "CHAT_SOURCES_UNAVAILABLE")
+	if assessor.called || knowledge.lastQuery != "" || len(msg.messages) != before {
+		t.Fatal("未核验的追问进入模型、检索或持久化")
+	}
+	emergency := newStreamInput("我胸痛得厉害，是心梗吗")
+	emergency.ConversationID = &id
+	out := &mockSSEWriter{}
+	if err := svc.Stream(t.Context(), emergency, out); err != nil || !out.hasEvent(EventNotice) || assessor.called {
+		t.Fatalf("本地急症提示应优先: %v", err)
+	}
+	knowledge.versionErr = nil
+	knowledge.current["1"] = 1
+	if err := svc.Stream(t.Context(), in, &mockSSEWriter{}); err != nil || !assessor.called {
+		t.Fatalf("核验恢复后应允许重试: %v", err)
+	}
+}
+
+func TestAnonymousSourcesSurviveTrimAndExpireWithSession(t *testing.T) {
+	ctx := t.Context()
+	knowledge := &mockKnowledgeSearcher{current: map[string]int{"8": 1}}
+	svc := newTestChatSendService(t, &mockStreamer{ready: true}, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	svc.ring = newFakeRingStore()
+	svc.turns = newMockTurnRegistry()
+	device, sid := "this-device", uuid.NewString()
+	if err := svc.turns.Put(ctx, anonDeptKey(device, sid), "1", anonymousContextTTL); err != nil {
+		t.Fatal(err)
+	}
+	store := newMemSessionStore(svc.ring, device, sid)
+	store.newSession = true
+	refs := []entity.Reference{{ArticleID: "8", ArticleVersion: 1, Content: "不能进入核验结果"}}
+	if err := store.FinalizeAssistant(ctx, uuid.New(), uuid.New(), "旧答复", constants.ResultAnswered, "", refs); err != nil {
+		t.Fatal(err)
+	}
+	store.newSession = false
+	for range anonymousMaxMessages {
+		if _, _, err := store.SaveUserAndPlaceholder(ctx, TurnWrite{Content: "其他问题"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		got, err := svc.AnonSourceStatus(ctx, device, sid)
+		if err != nil || got != want {
+			t.Fatalf("期望 %s，实际 %s: %v", want, got, err)
+		}
+	}
+	check("valid")
+	knowledge.versionErr = errors.New("访问失败")
+	check("unavailable")
+	knowledge.versionErr = nil
+	knowledge.current["8"] = 2
+	check("expired")
+	_, err := svc.AnonSourceStatus(ctx, "another-device", sid)
+	assertAppError(t, err, 409, "CHAT_SESSION_EXPIRED")
+	if err := svc.PurgeAnonSession(ctx, device, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinalizeAssistant(ctx, uuid.New(), uuid.New(), "本地固定提示", constants.ResultRejected, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Sources(ctx)
+	assertAppError(t, err, 409, "CHAT_SESSION_EXPIRED")
+}
+
+func TestHistorySourceChangesDuringGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		code      string
+		status    int
+		lookupErr error
+	}{
+		{"CHAT_SOURCES_EXPIRED", 409, nil},
+		{"CHAT_SOURCES_UNAVAILABLE", 503, errors.New("offline")},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			dept, id := int64(1), uuid.New()
+			conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
+			msg := &mockMessagePort{messages: []*entity.Message{
+				{Role: "user", Content: "窗口时间"},
+				{Role: "assistant", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{{ArticleID: "1", ArticleVersion: 1}}},
+			}}
+			k := &mockKnowledgeSearcher{current: map[string]int{"1": 1, "2": 1}, chunks: []rag.Chunk{{ArticleID: "2", ArticleVersion: 1, Content: "本轮资料"}}}
+			streamer := &mockStreamer{ready: true, tokens: []string{"本轮草稿[资料1]"}, onStream: func() {
+				k.current["1"] = 2
+				k.versionErr = tc.lookupErr
+			}}
+			svc := newTestChatSendService(t, streamer, k, conv, msg, &mockCrisisPort{})
+			in := newStreamInput("周一呢")
+			in.ConversationID = &id
+			out := &mockSSEWriter{}
+			assertAppError(t, svc.Stream(t.Context(), in, out), tc.status, tc.code)
+			last := lastAssistant(t, msg)
+			if out.hasEvent(EventReferences) || out.hasEvent(EventAnswer) || strings.Contains(last.Content, "本轮草稿") ||
+				len(last.ReferencedChunks) > 0 || last.ResultCode != constants.ResultRejected {
+				t.Fatal("生成期间历史依据失效或核验失败，不得下发或保存草稿")
+			}
+		})
 	}
 }

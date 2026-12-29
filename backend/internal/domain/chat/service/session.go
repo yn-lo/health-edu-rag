@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,12 +22,10 @@ import (
 const anonymousContextTTL = 12 * time.Hour
 
 // ringStore 匿名会话的瞬态消息环存取能力（消费者定义，ISP）。*redis.RingStore 实现此接口。
-// 使用 Redis List 作为有界环：RPush 追加、LTrim 裁剪、LRange 读取、Expire 刷新 TTL、Del 删除。
 type ringStore interface {
-	RPush(ctx context.Context, key string, values ...string) error
+	Append(ctx context.Context, key, deptKey, value string, sources []string, limit int64, ttl time.Duration) error
+	Sources(ctx context.Context, key string) ([]string, error)
 	LRange(ctx context.Context, key string, start, stop int64) ([]string, error)
-	LTrim(ctx context.Context, key string, start, stop int64) error
-	Expire(ctx context.Context, key string, ttl time.Duration) error
 	Del(ctx context.Context, keys ...string) error
 }
 
@@ -46,6 +47,7 @@ type TurnWrite struct {
 // SessionStore 统一会话持久化能力。认证会话由 DB 实现，匿名会话由 Redis 瞬态环实现。
 // RAG 链条只依赖 Session/Store，不感知用户身份——认证与匿名的差异收敛到 Store 实现内部。
 type SessionStore interface {
+	Sources(ctx context.Context) ([]entity.Reference, error)
 	// History 返回最近 turns 轮消息（时间升序）。excludeID 非 nil 时排除该消息
 	// （当前用户消息已先行持久化，不排除会导致 LLM 上下文出现重复提问）。
 	History(ctx context.Context, turns int, excludeID *uuid.UUID) ([]*entity.Message, error)
@@ -104,6 +106,10 @@ func newDBSessionStore(
 		conv: conv, msg: msg, crisis: crisis, crisisNotifier: crisisNotifier,
 		tx: tx, convEntity: convEntity,
 	}
+}
+
+func (d *dbSessionStore) Sources(ctx context.Context) ([]entity.Reference, error) {
+	return d.msg.ConversationSources(ctx, d.convEntity.ID)
 }
 
 func (d *dbSessionStore) History(ctx context.Context, turns int, excludeID *uuid.UUID) ([]*entity.Message, error) {
@@ -293,12 +299,14 @@ func anonRingKey(deviceID, sid string) string {
 
 // memSessionStore 会话持久化的 Redis 瞬态实现，支撑匿名用户多轮上下文（TTL 自动过期）。
 type memSessionStore struct {
-	ring ringStore
-	key  string // 匿名会话环 key（设备命名空间 + 会话 ID）。
+	ring       ringStore
+	newSession bool
+	deptKey    string
+	key        string // 匿名会话环 key（设备命名空间 + 会话 ID）。
 }
 
 func newMemSessionStore(ring ringStore, deviceID, sid string) *memSessionStore {
-	return &memSessionStore{ring: ring, key: anonRingKey(deviceID, sid)}
+	return &memSessionStore{ring: ring, key: anonRingKey(deviceID, sid), deptKey: anonDeptKey(deviceID, sid)}
 }
 
 func (m *memSessionStore) History(ctx context.Context, turns int, excludeID *uuid.UUID) ([]*entity.Message, error) {
@@ -410,35 +418,51 @@ func (m *memSessionStore) PersistCrisis(
 	return uuid.Nil, uuid.Nil, nil
 }
 
-// push 序列化消息追加到环、裁剪为有界长度并刷新 TTL。
-func (m *memSessionStore) push(ctx context.Context, mf *entity.Message) error {
-	return m.pushMany(ctx, mf)
+// Sources 读取独立于消息环的全会话版本集合。缺少索引的匿名会话不能安全恢复。
+func (m *memSessionStore) Sources(ctx context.Context) ([]entity.Reference, error) {
+	if m.ring == nil {
+		return nil, errSessionExpired
+	}
+	values, err := m.ring.Sources(ctx, m.key)
+	if err != nil {
+		return nil, fmt.Errorf("load anonymous sources: %w", err)
+	}
+	if !slices.Contains(values, "") {
+		return nil, errSessionExpired
+	}
+	refs := make([]entity.Reference, 0, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		id, v, _ := strings.Cut(value, ":")
+		version, err := strconv.Atoi(v)
+		if err != nil {
+			return nil, fmt.Errorf("decode anonymous source version: %w", err)
+		}
+		refs = append(refs, entity.Reference{ArticleID: id, ArticleVersion: version})
+	}
+	return refs, nil
 }
 
-// pushMany 原子追加多条消息（同一 RPush），再裁剪与续期；用于一轮 user+assistant 同时入环。
-func (m *memSessionStore) pushMany(ctx context.Context, msgs ...*entity.Message) error {
+func (m *memSessionStore) push(ctx context.Context, mf *entity.Message) error {
 	if m.ring == nil {
-		// 无 Redis 环（如测试）时退化为单轮：不持久化（历史为空，逻辑等价旧匿名行为）。
 		return nil
 	}
-	values := make([]string, 0, len(msgs))
-	for _, mf := range msgs {
-		data, err := json.Marshal(mf)
-		if err != nil {
-			return err
-		}
-		values = append(values, string(data))
+	data, err := json.Marshal(mf)
+	if err != nil {
+		return err
 	}
-	if err := m.ring.RPush(ctx, m.key, values...); err != nil {
-		return fmt.Errorf("anon ring push: %w", err)
+	// 只有新会话写入初始标记。旧会话即使收到本地急症指引，也不能重建不完整的索引。
+	var sources []string
+	if m.newSession {
+		sources = append(sources, "")
 	}
-	// LTrim 保留尾部 anonymousMaxMessages 条：列表长度有界，避免持续使用无限增长；
-	// TTL 每轮续期只保证过期回收，不能限制总量，故必须显式裁剪。
-	if err := m.ring.LTrim(ctx, m.key, -int64(anonymousMaxMessages), -1); err != nil {
-		slog.WarnContext(ctx, "anon ring trim failed (list may grow beyond bound)", "err", err)
+	for _, ref := range mf.ReferencedChunks {
+		sources = append(sources, ref.ArticleID+":"+strconv.Itoa(ref.ArticleVersion))
 	}
-	if err := m.ring.Expire(ctx, m.key, anonymousContextTTL); err != nil {
-		slog.WarnContext(ctx, "anon ring expire failed (TTL not refreshed)", "err", err)
+	if mf.ResultCode == constants.ResultAnswered && len(mf.ReferencedChunks) == 0 {
+		sources = append(sources, ":0")
 	}
-	return nil
+	return m.ring.Append(ctx, m.key, m.deptKey, string(data), sources, anonymousMaxMessages, anonymousContextTTL)
 }

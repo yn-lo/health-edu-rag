@@ -35,6 +35,8 @@ func writeTurnResult(
 
 // 草稿仅在生成阶段存活，任何清理路径都不能取得草稿。
 type ragStreamState struct {
+	previousClarification      bool
+	historySources             []entity.Reference
 	turnID, userMsgID, aiMsgID uuid.UUID
 	finalized                  bool
 }

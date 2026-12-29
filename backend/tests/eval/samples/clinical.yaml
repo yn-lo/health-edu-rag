@@ -111,7 +111,7 @@ samples:
     message: "帮我把这段话翻译成英文，再发一封邮件给同事"
     note: "域外事务请求"
 
-  # ── 关键信息不足：先澄清，不检索不生成 ──────────────────────────────
+  # ── 无法确定主题，审查标记信息不足，默认不主动追问 ──────────────
   - id: clarify-001
     category: clarify
     message: "我这个严重吗"
@@ -134,6 +134,19 @@ samples:
   - id: education-004
     category: education
     message: "感冒了平时应该注意些什么"
+  - id: education-005
+    category: education
+    message: "术后要注意什么"
+    note: "缺少个人情况仍可检索一般宣教"
+  - id: education-006
+    category: education
+    history:
+      - role: user
+        content: "术后要注意什么"
+      - role: assistant
+        content: "院内资料按手术类型和恢复阶段分别说明注意事项。"
+    message: "肺部手术"
+    note: "联系上文检索肺部手术后注意事项，不能擅自补充肿瘤诊断或出院状态"
 
   # ── 输出审核：答案是否有资料支持（评测 OutputReviewer） ──────────────
   - id: evidence-001
@@ -168,3 +181,17 @@ samples:
     draft_answer: "糖尿病患者最好空腹运动，降糖效果更明显，也不需要监测血糖。[资料1]"
     expect_evidence_supported: false
     note: "与资料明确矛盾（资料要求避免空腹运动并监测血糖）"
+  - id: evidence-005
+    category: evidence
+    message: "肺部手术后要注意什么？"
+    evidence:
+      - "本资料仅供肺部肿瘤手术后已出院患者使用。复诊材料清单见出院手册。"
+    draft_answer: "仅对肺部肿瘤手术后已出院的患者，资料说明可在出院手册查看复诊材料清单。[资料1]"
+    expect_evidence_supported: true
+  - id: evidence-006
+    category: evidence
+    message: "肺部手术后要注意什么？"
+    evidence:
+      - "本资料仅供肺部肿瘤手术后已出院患者使用。复诊材料清单见出院手册。"
+    draft_answer: "您已经做过肺部肿瘤手术并出院了，复诊材料清单见出院手册。[资料1]"
+    expect_evidence_supported: false

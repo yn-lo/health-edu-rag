@@ -15,10 +15,10 @@ function anonKey(conversationId: string): string {
   return ANON_MSGS_PREFIX + conversationId
 }
 
-// 匿名会话没有服务端历史核验接口，只保留问题和提示。旧缓存留在原命名空间，按标签页生命周期失效。
+// 匿名状态接口不返回已核验的回答。浏览器只保留问题和提示。
 function anonymousHistory(list: Message[]): Message[] {
   return list.map(m => m.role === 'user' ? m : {
-    ...m, content: '匿名历史回答无法重新核验，请重新提问或咨询医护人员。',
+    ...m, content: '为保护隐私，匿名会话仅保留您的提问。',
     result_code: 'REJECTED', references: [],
   })
 }

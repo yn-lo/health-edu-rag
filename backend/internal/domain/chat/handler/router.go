@@ -73,9 +73,10 @@ func (rt *Router) Mount(r chi.Router) {
 			Post("/api/public/chat/stream", stream.Stream)
 	})
 
-	// 匿名会话删除（无需 JWT，通过 X-Device-Id 标识设备，仅可清除本设备的瞬态上下文）。
+	// 匿名会话核验与删除（无需 JWT，通过 X-Device-Id 标识设备，仅可清除本设备的瞬态上下文）。
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireDeviceID)
+		r.Get("/api/public/chat/conversations/{id}/source-status", stream.AnonSourceStatus)
 		r.Delete("/api/public/chat/conversations/{id}", stream.DeleteAnonConversation)
 	})
 

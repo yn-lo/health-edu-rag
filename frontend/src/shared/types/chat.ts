@@ -5,6 +5,8 @@
 
 import type { MessageFeedback } from '@/shared/constants/feedback'
 
+export type SourceStatus = 'valid' | 'expired' | 'unavailable'
+
 /** 会话 — 对齐后端 ConversationResponse（契约 §3.2~3.5） */
 export interface Conversation {
   id: string;
@@ -93,7 +95,7 @@ export type SSEEvent =
   | { type: 'notice'; data: { kind: NoticeKind; text: string } }
   | { type: 'crisis'; data: { answer: string } }
   | { type: 'result'; data: TurnResult }
-  | { type: 'error'; data: { message: string } }
+  | { type: 'error'; data: { message: string; code?: string } }
   /** 心跳：长时间无业务数据（高风险答案先生成、后审核）时后端周期性下发，用于判定连接存活 */
   | { type: 'ping'; data: string }
   | { type: 'done'; data: '[DONE]' };

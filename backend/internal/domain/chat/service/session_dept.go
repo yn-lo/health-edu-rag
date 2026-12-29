@@ -39,11 +39,13 @@ func (s *ChatSendService) buildSession(ctx context.Context, in StreamInput) (*Se
 		if err := s.assertDeptOnline(ctx, deptID); err != nil {
 			return nil, err
 		}
+		store := newMemSessionStore(s.ring, in.Identity.DeviceID, sid)
+		store.newSession = in.ConversationID == nil
 		return &Session{
 			SID:      sid,
 			DeptID:   deptID,
 			DeptName: s.deptNameByID(ctx, deptID),
-			store:    newMemSessionStore(s.ring, in.Identity.DeviceID, sid),
+			store:    store,
 		}, nil
 	}
 	_, conv, err := s.resolveDeptAndConversation(ctx, in)
@@ -142,20 +144,19 @@ func anonDeptKey(deviceID, sid string) string {
 }
 
 func (s *ChatSendService) loadAnonDept(ctx context.Context, deviceID, sid string, selected *int64) (*int64, error) {
-	expired := apperrors.Conflict("CHAT_SESSION_EXPIRED", "咨询上下文已失效，请新建咨询并补充完整问题")
 	if s.turns == nil {
-		return nil, expired
+		return nil, errSessionExpired
 	}
 	raw, ok, err := s.turns.Lookup(ctx, anonDeptKey(deviceID, sid))
 	if err != nil {
-		return nil, fmt.Errorf("load anonymous department: %w", err)
+		return nil, sourcesUnavailable(ctx, err)
 	}
 	if !ok {
-		return nil, expired
+		return nil, errSessionExpired
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id <= 0 {
-		return nil, expired
+		return nil, errSessionExpired
 	}
 	if selected != nil && *selected != id {
 		return nil, apperrors.Conflict("CHAT_DEPT_LOCKED", "会话中禁止切换知识库")
@@ -193,7 +194,8 @@ func (s *ChatSendService) PurgeAnonSession(ctx context.Context, deviceID, conver
 	if s.ring == nil {
 		return nil // 无 Redis 环时匿名上下文本就不存在
 	}
-	if err := s.ring.Del(ctx, anonRingKey(deviceID, conversationID)); err != nil {
+	key := anonRingKey(deviceID, conversationID)
+	if err := s.ring.Del(ctx, key, key+":sources", anonDeptKey(deviceID, conversationID)); err != nil {
 		return fmt.Errorf("purge anon session: %w", err)
 	}
 	return nil
@@ -265,8 +267,8 @@ func (s *ChatSendService) handleCrisis(
 	writeErr := out.Write(EventCrisis, map[string]any{"answer": hotline})
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ragCleanupTimeout)
 	defer cancel()
-	if in.Identity.Anon() && s.turns != nil {
-		if err := s.turns.Delete(ctx, anonDeptKey(in.Identity.DeviceID, sess.ID())); err != nil {
+	if in.Identity.Anon() {
+		if err := s.PurgeAnonSession(ctx, in.Identity.DeviceID, sess.ID()); err != nil {
 			slog.ErrorContext(ctx, "end anonymous crisis session", "err", err)
 		}
 	}

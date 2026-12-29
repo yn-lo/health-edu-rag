@@ -60,6 +60,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
   const notices = ref<ChatNotice[]>([])
   const crisis = ref<{ answer: string } | null>(null)
   const error = ref<string | null>(null)
+  const errorCode = ref('')
   /** 本轮权威结果（result 事件）：真实消息 ID / 最终 result_code / 最终引用 */
   const result = ref<TurnResult | null>(null)
   /** 当前处理阶段（stage 事件）— 仅用于展示状态文案；空串表示尚未收到 */
@@ -81,6 +82,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
     result.value = null
     stage.value = ''
     error.value = null
+    errorCode.value = ''
     aborted.value = false
     retryCount = MAX_RETRIES
     // 幂等标识：一次发送的多次自动重试复用同一值，服务端据此回放而非重复生成。
@@ -146,6 +148,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
             let msg = `请求失败 (${response.status})`
             try {
               const errBody = await response.json()
+              if (typeof errBody?.code === 'string') errorCode.value = errBody.code
               if (typeof errBody?.message === 'string') msg = errBody.message
             } catch { /* 非 JSON 响应，用默认消息 */ }
             error.value = msg
@@ -216,6 +219,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
                 pending.turn = e.data
                 break
               case 'error':
+                errorCode.value = e.data.code ?? ''
                 throw new Error(typeof e.data.message === 'string' ? e.data.message : invalid.message)
               default:
                 throw invalid
@@ -315,6 +319,7 @@ export function useSSEChat(options: UseSSEChatOptions) {
     notices,
     crisis,
     error,
+    errorCode,
     result,
     stage,
     aborted,

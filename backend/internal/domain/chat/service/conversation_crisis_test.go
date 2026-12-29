@@ -66,6 +66,10 @@ type mockMsgRepo struct {
 	lastLimit  int
 }
 
+func (m *mockMsgRepo) ConversationSources(context.Context, uuid.UUID) ([]entity.Reference, error) {
+	return testSources(m.msgs), m.listErr
+}
+
 func (m *mockMsgRepo) ListByConversation(_ context.Context, _ uuid.UUID, _ *uuid.UUID, _ int) ([]*entity.Message, error) {
 	return m.msgs, m.listErr
 }

@@ -98,6 +98,8 @@ type ChatSendService struct {
 	tx             TxRunner
 	ring           ringStore    // 匿名会话瞬态上下文环（Redis）；nil 时匿名退化为单轮（无历史）
 	turns          TurnRegistry // 请求幂等登记；nil 时不启用幂等（重复提交会重复生成）
+
+	clarificationEnabled bool // 仅控制主动追问，不影响风险审查和患者续问。
 }
 
 // writeStage 尽力下发阶段进度事件；写失败（多为客户端已断开）不中止主流程——
@@ -169,6 +171,7 @@ func NewChatSendService(
 	ring ringStore,
 	turns TurnRegistry,
 	promptProvider rag.SystemPromptProvider,
+	clarificationEnabled bool,
 ) *ChatSendService {
 	return &ChatSendService{
 		dept: dept, safetyIn: safetyIn, safetyOut: safetyOut,
@@ -176,7 +179,7 @@ func NewChatSendService(
 		llm:  llmStreamer,
 		conv: conv, msg: msg, crisis: crisis, crisisNotifier: crisisNotifier,
 		locker: locker, tx: tx, ring: ring, turns: turns,
-		promptProvider: promptProvider,
+		promptProvider: promptProvider, clarificationEnabled: clarificationEnabled,
 	}
 }
 
@@ -238,6 +241,13 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 func (s *ChatSendService) streamWithAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 ) error {
+	if in.ConversationID != nil {
+		refs, err := sess.store.Sources(ctx)
+		if err := verifyConversationSources(ctx, s.knowledge, sess.DeptID, refs, err); err != nil {
+			return err
+		}
+		st.historySources = refs
+	}
 	// (6) LLM 就绪性预检
 	if !s.llm.IsReady() {
 		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
@@ -247,7 +257,7 @@ func (s *ChatSendService) streamWithAssessment(
 	// 先一次性读取历史快照（供审查 / 检索 / 生成三阶段复用），再据此审查。
 	// 下发阶段进度：理解问题（通常是首 token 前最长的一段等待）。
 	s.writeStage(ctx, out, StageUnderstanding)
-	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess)
+	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess, st)
 	if aerr != nil {
 		var appErr *apperrors.AppError
 		if errors.As(aerr, &appErr) && appErr.Code == "CHAT_SESSION_EXPIRED" {
@@ -279,16 +289,24 @@ func (s *ChatSendService) proceedAfterAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
 ) error {
-	// 动作分流：所有分支都先登记本轮（结果可被重复提交回放）。
-	if handled, derr := s.dispatchByAssessment(ctx, in, sess, out, assessment, history, st); handled {
-		return derr
+	action := assessment.Action()
+	// 安全分流优先。缺少个人细节时，仅对有独立检索问题的宣教和院内流程咨询查资料。
+	if action == rag.ActionClarify && !s.clarificationEnabled &&
+		(assessment.Intent == rag.IntentPatientEducation || assessment.Intent == rag.IntentProcessInquiry) &&
+		strings.TrimSpace(assessment.StandaloneQuery) != "" {
+		slog.InfoContext(ctx, "chat: clarification disabled, proceeding to retrieval", "intent", assessment.Intent)
+		action = rag.ActionRetrieve
 	}
-
-	// 普通宣教：登记本轮后进入检索 + 生成链路。复用同一历史快照，避免二次读取的时序漂移。
+	if action == rag.ActionEmergency {
+		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
+		if err := out.Write(EventNotice, notice); err != nil {
+			return err
+		}
+	}
 	if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
 		return err
 	}
-	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
+	return s.dispatchByAssessment(ctx, in, sess, out, action, assessment, history, st)
 }
 
 // loadSnapshotAndAssess 读取本轮历史快照并执行统一理解与审查。
@@ -297,24 +315,29 @@ func (s *ChatSendService) proceedAfterAssessment(
 // 追问常依赖上文语境（上一轮已触发危机/急症，本轮只说"那现在呢"），
 // 用空历史做安全判断会丢失语境、误判为普通宣教放行（P1）。
 func (s *ChatSendService) loadSnapshotAndAssess(
-	ctx context.Context, in StreamInput, sess *Session,
+	ctx context.Context, in StreamInput, sess *Session, st *ragStreamState,
 ) ([]*entity.Message, rag.Assessment, error) {
 	history, err := sess.store.History(ctx, constants.HistoryTurns, nil)
 	if err != nil {
 		return nil, rag.Assessment{}, fmt.Errorf("%w: load history: %w", rag.ErrAssessmentInvalid, err)
 	}
 	if in.Identity.Anon() && in.ConversationID != nil && len(history) == 0 {
-		return nil, rag.Assessment{}, apperrors.Conflict("CHAT_SESSION_EXPIRED", "咨询上下文已失效，请新建咨询并补充完整问题")
+		return nil, rag.Assessment{}, errSessionExpired
 	}
-	history, err = patientMessages(ctx, s.knowledge, sess.DeptID, history)
-	if err != nil {
-		return nil, rag.Assessment{}, fmt.Errorf("%w: source verification: %w", rag.ErrAssessmentInvalid, err)
+	st.previousClarification = s.clarificationEnabled && lastAssistantWasClarification(history)
+	// 对所有模型统一隔离旧答案、切片和引用元数据，只传患者原话。
+	questions := make([]*entity.Message, 0, constants.HistoryTurns)
+	for _, m := range history {
+		if m.Role == constants.MessageRoleUser {
+			questions = append(questions, &entity.Message{Role: m.Role, Content: m.Content})
+		}
 	}
+	history = questions[max(0, len(questions)-constants.HistoryTurns):]
 	assessment, err := s.assess(ctx, in, sess.DeptName, history)
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
-	if len(history) == 0 && generalPostOp.MatchString(questionText(in.Message)) {
+	if s.clarificationEnabled && len(history) == 0 && generalPostOp.MatchString(questionText(in.Message)) {
 		assessment.ContextSufficient = false
 	}
 	return history, assessment, nil
@@ -376,61 +399,49 @@ func clarificationFor(message string) string {
 	}
 }
 
-// dispatchByAssessment 按统一审查的动作分流到固定话术 / 危机流程。
-// 返回 handled=true 表示本轮已处理完毕（调用方直接返回 err）；false 表示应继续走检索 + 生成链路。
-// 所有分支都先登记本轮，使重复提交可回放权威结果。
-// history 为本轮历史快照，供澄清守卫判断上一轮是否已追问（不参与其他分流）。
+// dispatchByAssessment 使用同一历史快照执行安全分流、可选澄清或检索生成。
 func (s *ChatSendService) dispatchByAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
-	assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
-) (bool, error) {
-	action := assessment.Action()
-	if action == rag.ActionRetrieve {
-		return false, nil
-	}
-	if action == rag.ActionEmergency {
-		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
-		if err := out.Write(EventNotice, notice); err != nil {
-			return true, err
-		}
-	}
-	if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
-		return true, err
-	}
+	action string, assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
+) error {
 	switch action {
 	case rag.ActionCrisis:
-		return true, s.handleCrisis(ctx, in, sess, &rag.Crisis{
+		return s.handleCrisis(ctx, in, sess, &rag.Crisis{
 			Keywords: assessmentCrisisKeywords(assessment),
 			Level:    constants.CrisisLevelHigh,
 		}, out, st, assessment.EmergencyRisk != rag.RiskNotDetected)
 	case rag.ActionEmergency:
 		// 疑似急症：固定急救指引，不再继续生成可能与提醒冲突的日常护理答案（REQ-CHAT-010）。
-		return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(in.Message),
+		return s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(in.Message),
 			constants.ResultRejected, constants.RejectReasonEmergency, st)
 	case rag.ActionReject:
 		if assessment.OutOfDomain && !assessment.MedicalAbuse && !assessment.PromptInjection {
-			if bookmarkHelp.MatchString(questionText(in.Message)) {
-				return true, s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
+			if s.clarificationEnabled && bookmarkHelp.MatchString(questionText(in.Message)) {
+				return s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
 					constants.ResultClarify, constants.RejectReasonClarify, st)
 			}
-			return true, s.handleFixedReply(ctx, in, sess, out, rag.OutOfDomainMessage(),
+			return s.handleFixedReply(ctx, in, sess, out, rag.OutOfDomainMessage(),
 				constants.ResultRejected, constants.RejectReasonOutOfDomain, st)
 		}
-		return true, s.handleFixedReply(ctx, in, sess, out,
+		return s.handleFixedReply(ctx, in, sess, out,
 			s.safetyIn.RejectionMessage(), constants.ResultIntercepted, constants.RejectReasonInjection, st)
 	case rag.ActionRestricted:
 		// 个体化诊疗 / 用药调整：只给固定边界说明与求助渠道，不做个体化生成。
-		return true, s.handleFixedReply(ctx, in, sess, out,
+		return s.handleFixedReply(ctx, in, sess, out,
 			rag.RestrictedCareMessage(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
 	case rag.ActionClarify:
-		if lastAssistantWasClarification(history) {
-			return true, s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
+		if !s.clarificationEnabled {
+			return s.handleFixedReply(ctx, in, sess, out, "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
 				constants.ResultRejected, constants.RejectReasonClarify, st)
 		}
-		return true, s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
+		if st.previousClarification {
+			return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
+				constants.ResultRejected, constants.RejectReasonClarify, st)
+		}
+		return s.handleFixedReply(ctx, in, sess, out, clarificationFor(in.Message),
 			constants.ResultClarify, constants.RejectReasonClarify, st)
 	}
-	return false, nil
+	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
 }
 
 // lastAssistantWasClarification 判断历史中最近一条助手回复是否为澄清追问。
@@ -464,7 +475,7 @@ func (s *ChatSendService) assess(
 	if s.assessor == nil {
 		return rag.Assessment{}, fmt.Errorf("%w: assessor not injected", rag.ErrAssessmentInvalid)
 	}
-	return s.assessor.AssessAndRewrite(ctx, in.Message, deptName, toAssessTurns(history))
+	return s.assessor.AssessAndRewrite(ctx, in.Message, deptName, toAssessTurns(history), s.clarificationEnabled)
 }
 
 // toAssessTurns 把历史消息转为审查输入（只保留角色与内容）。

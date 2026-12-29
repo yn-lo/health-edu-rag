@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-07-30
+last_updated: 2026-12-29
 status: active
 owner: backend-team
 ---
@@ -66,33 +66,25 @@ POST /api/auth/login
 
 ## 4. SSE 流式对话流（chat 域）
 
+参见[问答定位、安全宪法与患者追问](knowledge-base-responsibility.md#5-问答chat)。
+
 ```
-POST /api/chat/stream  {message, conversation_id, selected_dept_id?}
-  → JWTAuth + 限流 + 角色校验(RequireAnyRole)
-  → StreamHandler
-       ├─ ChatSendService.Stream(ctx, in, out)
-       │    ├─ locker.Lock(conversation_id)        会话级互斥锁（Redis，流程最前置；失败→409 CHAT_CONCURRENT_STREAM）
-       │    ├─ dept.ResolveForPatient(deptID)      科室范围校验（0=全部科室；已锁定会话切科室→409 CHAT_DEPT_LOCKED）
-       │    ├─ loadOrPrepareConversation(...)      会话加载/创建
-       │    ├─ EmergencyCheck(content)             紧急症状预提醒（不阻断）
-       │    ├─ CheckRules(content)                 规则层安全审查（敏感词 + 注入）
-       │    │    └─ 命中危机 → 写 crisis_events + 返回 CRISIS 结果
-       │    ├─ llm.IsReady()                       LLM 就绪性预检
-       │    ├─ assessor.AssessAndRewrite(...)     统一理解与审查（意图/风险/缺信息/检索改写，结构化 JSON）
-       │    │    └─ 后端按固定优先级分流：危机/急症/拒答/受限/澄清/检索；审查不可用 → 受限兜底
-       │    ├─ knowledgeSearcher.Search(ctx, q)    纯向量(pgvector ANN) 检索 + SimilarityThreshold 过滤 + 可选 rerank
-       │    ├─ promptProvider.SystemPrompt(ctx)   系统提示词（DB 人格 + 代码护栏，无配置回落默认人格）
-       │    ├─ llmClient.Stream(ctx, msgs, chunks) SSE 流式生成
-       │    ├─ outputSafety.Validate(assistant)    输出安全审查（replace/append；diagnosisRe 豁免「诊断为准」）
-       │    └─ repo 持久化 conversation + message + referenced_chunks（事务）
-       └─ 逐 chunk flush 到客户端（WriteTimeout=0，由 ctx deadline 控制）
+POST /api/chat/stream（JWT）或 /api/public/chat/stream（设备标识）
+  → 限流 → StreamHandler → ChatSendService.Stream
+       ├─ 处理重复提交，验证会话归属和责任科室，获取会话锁
+       ├─ 本地危机、急症及输入规则分流，命中时停止普通问答
+       ├─ 核验整段会话的引用版本和可见性，失效则停止追问，核验故障允许重试
+       ├─ 仅提取历史患者原话，所有模型输入隔离旧回答和历史切片
+       ├─ AssessAndRewrite 在同一次调用中理解上下文、判定风险并改写检索问题
+       │    ├─ 危机、急症、拒答或受限请求优先处理，审查失败时不放行
+       │    └─ 主动澄清默认关闭，普通问题有明确检索主题就继续
+       ├─ SearchSimilarChunks 按科室检索，过滤相似度、可选重排、按文章归并
+       ├─ 使用本轮检索的资料和患者原话生成完整草稿
+       ├─ 核对输出规则、引用、证据支持和适用条件，发送前复核历史和本轮来源版本
+       └─ 保存终态，发送审核通过的完整正文或固定话术及本轮结果
 ```
 
-**关键点**：server 级 `WriteTimeout=0`（SSE 持续数分钟），超时由 handler ctx deadline + `chatPendingLockTTL` 5min 控制。
-
-**并发锁语义**：`locker.Lock` 是 Stream 的第一步，先于任何 conversation 事件与持久化。锁竞争失败（`redis.ErrLockNotAcquired`）直接返回 `409 CHAT_CONCURRENT_STREAM`（Conflict，客户端可据此重试）——若先下发 conversation 事件再失败，错误会降级为 SSE error 事件（HTTP 200），客户端无从重试。故 conversation 加载/创建事件一律移至获锁成功之后。
-
-**输出审查**：`outputSafety.Validate` 的 `diagnosisRe` 对安全话术「诊断为准」（如「以临床诊断为准」）设例外，避免把引导就医的合规表述误判为越权诊断而替换。
+并发锁在首个会话事件之前获取，竞争失败返回 HTTP 409。SSE 等待期间可发送阶段和心跳事件，未经审核的草稿不下发。登录会话使用 PostgreSQL，匿名会话通过设备与会话标识隔离，使用 12 小时过期的 Redis 上下文。
 
 ## 5. 异步任务流（worker）
 

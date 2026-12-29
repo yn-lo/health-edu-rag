@@ -89,9 +89,25 @@ func (h *StreamHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		// 流中错误：写 SSE error 事件 + done 事件作为终止信号。
 		// done 是 spec §3.1 规定的流结束标记，error 后必须补 done，
 		// 否则客户端 EventSource 会继续等待而连接挂起。
-		_ = sse.Write(service.EventError, map[string]any{"message": userFacingMessage(err)})
+		_ = sse.Write(service.EventError, streamError(err))
 		_ = sse.Write(service.EventDone, "[DONE]")
 	}
+}
+
+// AnonSourceStatus 查询本设备的匿名会话引用状态。
+func (h *StreamHandler) AnonSourceStatus(w http.ResponseWriter, r *http.Request) {
+	id := identity.FromRequestOrZero(r)
+	convID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		response.WriteError(w, r, apperrors.BadRequest("CHAT_INVALID_ID", "id 格式错误"))
+		return
+	}
+	status, err := h.chat.AnonSourceStatus(r.Context(), id.DeviceID, convID.String())
+	if err != nil {
+		response.WriteError(w, r, err)
+		return
+	}
+	response.WriteOK(w, map[string]string{"source_status": status})
 }
 
 // DeleteAnonConversation DELETE /api/public/chat/conversations/{id}
@@ -180,13 +196,13 @@ func parseStreamInput(r *http.Request) (service.StreamInput, error) {
 	}, nil
 }
 
-// userFacingMessage 提取 AppError 的用户可读消息；非 AppError 返回通用兜底。
-func userFacingMessage(err error) string {
+// streamError 透传业务错误码和用户可读消息；非 AppError 返回通用兜底。
+func streamError(err error) map[string]string {
 	var appErr *apperrors.AppError
 	if errors.As(err, &appErr) {
-		return appErr.Message
+		return map[string]string{"code": appErr.Code, "message": appErr.Message}
 	}
-	return "服务器内部错误"
+	return map[string]string{"message": "服务器内部错误"}
 }
 
 // sseWriter 实现 service.SSEWriter，封装 SSE 事件写入 + flush。
