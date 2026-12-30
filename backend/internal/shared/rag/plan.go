@@ -23,8 +23,7 @@ type Anchor struct {
 
 func (r *Request) UnmarshalJSON(data []byte) error {
 	type wire Request
-	return DecodeDecision(string(data), (*wire)(r), []string{"question", "purpose"},
-		"topic", "stage")
+	return DecodeDecision(string(data), (*wire)(r), []string{"question", "purpose", "topic", "stage"})
 }
 
 func (r Request) Valid() bool {

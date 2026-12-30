@@ -15,6 +15,12 @@ func TestStrictUnderstandingSchema(t *testing.T) {
 	}
 	var check func(string, map[string]any)
 	check = func(path string, node map[string]any) {
+		if branches, ok := node["anyOf"].([]any); ok {
+			for _, branch := range branches {
+				check(path, branch.(map[string]any))
+			}
+			return
+		}
 		switch node["type"] {
 		case "array":
 			check(path+"[]", node["items"].(map[string]any))
@@ -39,7 +45,7 @@ func TestStrictUnderstandingSchema(t *testing.T) {
 }
 
 func TestAbsentReferenceIsZero(t *testing.T) {
-	const raw = `{"action":"understood","safety_review_required":false,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}],"missing":"","progress":false}`
+	const raw = `{"safety_review_required":false,"decision":{"action":"understood","turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
 	result, kind := decodeAssessment(raw, rag.AssessInput{Message: "窗口何时开放"})
 	if kind != "" || result.Target != "" || result.Action() != rag.ActionRetrieve {
 		t.Fatalf("zero reference: %+v %s", result, kind)

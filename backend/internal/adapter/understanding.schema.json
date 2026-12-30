@@ -1,31 +1,57 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "safety_review_required", "turns", "source_turn", "item", "quote", "reference", "requests", "missing", "progress"],
+  "required": ["safety_review_required", "decision"],
   "properties": {
-    "action": {"type": "string", "enum": ["understood", "clarify", "out_of_scope"]},
     "safety_review_required": {"type": "boolean"},
-    "turns": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-    "source_turn": {"type": "integer", "minimum": 0},
-    "item": {"type": "integer", "minimum": -1},
-    "quote": {"type": "string", "maxLength": 500},
-    "reference": {"type": "integer", "minimum": 0},
-    "requests": {
-      "type": "array",
-      "maxItems": 10,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["question", "purpose", "topic", "stage"],
-        "properties": {
-          "question": {"type": "string", "minLength": 1},
-          "purpose": {"type": "string", "enum": ["education", "permission", "repeat", "rephrase", "followup"]},
-          "topic": {"type": "string"},
-          "stage": {"type": "string"}
+    "decision": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "turns", "source_turn", "item", "quote", "reference", "requests"],
+          "properties": {
+            "action": {"type": "string", "enum": ["understood"]},
+            "turns": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+            "source_turn": {"type": "integer", "minimum": 0},
+            "item": {"type": "integer", "minimum": -1},
+            "quote": {"type": "string", "maxLength": 500},
+            "reference": {"type": "integer", "minimum": 0},
+            "requests": {
+              "type": "array",
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["question", "purpose", "topic", "stage"],
+                "properties": {
+                  "question": {"type": "string", "minLength": 1},
+                  "purpose": {"type": "string", "enum": ["education", "permission", "repeat", "rephrase", "followup"]},
+                  "topic": {"type": "string"},
+                  "stage": {"type": "string"}
+                }
+              },
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "missing", "progress"],
+          "properties": {
+            "action": {"type": "string", "enum": ["clarify"]},
+            "missing": {"type": "string", "enum": ["subject", "procedure", "stage", "time", "department", "condition"]},
+            "progress": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action"],
+          "properties": {"action": {"type": "string", "enum": ["out_of_scope"]}}
         }
-      }
-    },
-    "missing": {"type": "string", "enum": ["", "subject", "procedure", "stage", "time", "department", "condition"]},
-    "progress": {"type": "boolean"}
+      ]
+    }
   }
 }
