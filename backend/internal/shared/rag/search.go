@@ -75,6 +75,7 @@ type Citation struct {
 // 向量检索 + 可选 Rerank（REQ-WIKI-014）。
 type KnowledgeSearcher interface {
 	SourceChecker
+	ReadArticles(ctx context.Context, deptID int64, hits []Chunk) ([]Chunk, error)
 	ReadCitations(context.Context, int64, []Citation) ([]Chunk, error)
 	SearchSimilarChunks(ctx context.Context, q SearchQuery) ([]Chunk, error)
 }

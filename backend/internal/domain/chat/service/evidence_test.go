@@ -174,7 +174,8 @@ func TestRepeatSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
 				}
 			}
 			svc := &ChatSendService{knowledge: k}
-			chunks, err := svc.answerEvidence(t.Context(), newStreamInput("再说一遍"), &Session{}, &mockSSEWriter{}, st, a, history, "")
+			dept := int64(3)
+			chunks, err := svc.answerEvidence(t.Context(), newStreamInput("再说一遍"), &Session{DeptID: &dept}, &mockSSEWriter{}, st, a, history, "")
 			if err != nil || k.searches != 2 || k.lastQuery != "周一开放" || available != (len(chunks) == 1) || available && chunks[0].Content != "最新原文" {
 				t.Fatalf("复述检索未使用已核对的列表项，或把历史当成了资料: %q %+v %v", k.lastQuery, chunks, err)
 			}

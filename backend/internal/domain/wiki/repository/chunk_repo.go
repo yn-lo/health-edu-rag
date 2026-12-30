@@ -332,3 +332,34 @@ func (r *ChunkRepo) ReadCitations(ctx context.Context, deptID int64, refs []rag.
 	defer rows.Close()
 	return scanChunkSearchHits(rows)
 }
+
+// ReadArticles 一次性按命中顺序读取可见版本的有效原文，不加载向量或草稿。
+func (r *ChunkRepo) ReadArticles(ctx context.Context, deptID int64, ids []string,
+	versions []int) ([]ChunkSearchHit, error) {
+	args := []any{ids, versions, constants.ArticleStatusPublished, constants.ArticleStatusPending}
+	visibility := deptVisibilitySQL([]int64{deptID}, &args)
+	q := `SELECT c.id, c.article_id, c.chunk_index, c.content, c.version,
+ a.published_title, a.published_content_risk, a.published_applicable_population
+ FROM unnest($1::text[], $2::integer[]) WITH ORDINALITY AS ref(id, version, ord)
+ JOIN articles a ON a.id=ref.id::bigint AND a.published_version=ref.version
+ JOIN article_chunks c ON c.article_id=a.id AND c.version=ref.version
+ WHERE NOT a.is_deleted AND (a.status=$3 OR (a.status=$4 AND a.published_at IS NOT NULL))
+ AND EXISTS (SELECT 1 FROM departments d WHERE d.id=ANY($5) AND d.is_active)
+ AND c.is_active AND c.embedding IS NOT NULL AND c.content!=''
+ AND ` + readableSnapshotSQL + " AND " + visibility + " ORDER BY ref.ord,c.chunk_index"
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read published articles: %w", err)
+	}
+	defer rows.Close()
+	var out []ChunkSearchHit
+	for rows.Next() {
+		var h ChunkSearchHit
+		if err := rows.Scan(&h.ID, &h.ArticleID, &h.ChunkIndex, &h.Content, &h.Version,
+			&h.ArticleTitle, &h.ContentRisk, &h.ApplicablePopulation); err != nil {
+			return nil, fmt.Errorf("scan published article: %w", err)
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}

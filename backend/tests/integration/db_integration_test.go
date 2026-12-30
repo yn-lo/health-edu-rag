@@ -400,6 +400,10 @@ func TestRetrievalVisibility(t *testing.T) {
 		// 历史回查与向量检索须使用相同的可见性约束，且不得重用错版或未引用的片段。
 		for _, spec := range specs {
 			ref := rag.Citation{ArticleID: fmt.Sprint(ids[spec.name]), Version: 1, Content: "另一段\n【原文不连续】\n集成校验切片"}
+			parts, err := chunkRepo.ReadArticles(ctx, deptID, []string{ref.ArticleID}, []int{ref.Version})
+			if err != nil || (len(parts) == 1) != spec.wantPlain {
+				t.Fatalf("读取文章 %s: %d err=%v", spec.name, len(parts), err)
+			}
 			got, err := chunkRepo.ReadCitations(ctx, deptID, []rag.Citation{ref})
 			if err != nil || (len(got) == 1) != spec.wantPlain {
 				t.Fatalf("回查 %s: %d err=%v", spec.name, len(got), err)
@@ -412,6 +416,12 @@ func TestRetrievalVisibility(t *testing.T) {
 				version int
 				text    string
 			}{{-1, 1, ref.Content}, {deptID, 2, ref.Content}, {deptID, 1, "未引用"}} {
+				if tc.version != 1 || tc.dept != deptID {
+					parts, err = chunkRepo.ReadArticles(ctx, tc.dept, []string{ref.ArticleID}, []int{tc.version})
+					if err != nil || len(parts) > 0 {
+						t.Fatalf("读取不可见文章 %s: %d err=%v", spec.name, len(parts), err)
+					}
+				}
 				ref.Version, ref.Content = tc.version, tc.text
 				got, err = chunkRepo.ReadCitations(ctx, tc.dept, []rag.Citation{ref})
 				if err != nil || len(got) != 0 {

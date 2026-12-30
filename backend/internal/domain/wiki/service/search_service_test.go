@@ -30,6 +30,10 @@ type mockChunkSearcher struct {
 	lastVecModel     string
 }
 
+func (m *mockChunkSearcher) ReadArticles(context.Context, int64, []string, []int) ([]repository.ChunkSearchHit, error) {
+	panic("unexpected article lookup")
+}
+
 func (m *mockChunkSearcher) ReadCitations(context.Context, int64, []rag.Citation) ([]repository.ChunkSearchHit, error) {
 	panic("unexpected citation lookup")
 }

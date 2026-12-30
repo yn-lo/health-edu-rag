@@ -17,6 +17,7 @@ import (
 // 一般问题走向量检索，指定文章摘要单独按已发布标题读取。
 type ChunkSearcher interface {
 	rag.SourceChecker
+	ReadArticles(ctx context.Context, deptID int64, ids []string, versions []int) ([]repository.ChunkSearchHit, error)
 	ReadCitations(context.Context, int64, []rag.Citation) ([]repository.ChunkSearchHit, error)
 	SummaryByTitle(ctx context.Context, deptID int64, title string) ([]repository.ChunkSearchHit, error)
 	SearchByVector(
@@ -63,6 +64,23 @@ func NewSearchService(
 
 func (s *SearchService) CurrentVersions(ctx context.Context, ids []string, deptID int64) (map[string]int, error) {
 	return s.chunks.CurrentVersions(ctx, ids, deptID)
+}
+
+// ReadArticles 按首次命中顺序批量读取同版文章。调用方已核实同一篇只出现一个版本。
+func (s *SearchService) ReadArticles(ctx context.Context, deptID int64, hits []rag.Chunk) ([]rag.Chunk, error) {
+	var ids []string
+	var versions []int
+	for i, h := range hits {
+		if i == 0 || hits[i-1].ArticleID != h.ArticleID {
+			ids = append(ids, h.ArticleID)
+			versions = append(versions, h.ArticleVersion)
+		}
+	}
+	parts, err := s.chunks.ReadArticles(ctx, deptID, ids, versions)
+	if err != nil {
+		return nil, err
+	}
+	return toRAGChunks(parts), nil
 }
 
 func (s *SearchService) ReadCitations(ctx context.Context, deptID int64, refs []rag.Citation) ([]rag.Chunk, error) {

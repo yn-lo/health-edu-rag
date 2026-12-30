@@ -66,7 +66,7 @@ func (s *ChatSendService) stageRAG(
 	defer cancel()
 	s.writeStage(ctx, out, StageComposing)
 	started := time.Now()
-	body, err := s.generate(work, prompt, in.Message, assessment, snapshot, chunkContents(chunks), plan)
+	body, err := s.generate(work, prompt, in.Message, assessment, snapshot, articleDocuments(chunks), plan)
 	logStage(ctx, StageComposing, started, 1)
 	if err != nil {
 		slog.WarnContext(ctx, "chat: generation unavailable", "err", err)
@@ -134,7 +134,7 @@ func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query stri
 	history []*entity.Message, evidence []string, plan string) (string, error) {
 	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
-		ContextChunks:    numberedEvidence(evidence),
+		ContextChunks:    evidence,
 		ResolvedQuestion: assessment.ResolvedQuestion, Plan: plan,
 	})
 	if err != nil {
@@ -255,6 +255,9 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 			return c.ArticleID != selected.ArticleID || c.ArticleVersion != selected.ArticleVersion
 		})
 	}
+	if len(chunks) == 0 {
+		return nil, nil
+	}
 	chunks, err = consistentEvidence(chunks)
 	if err != nil {
 		return nil, err
@@ -262,10 +265,28 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 	budget := generationBudget(prompt, in.Message)
 	budget -= estimateHistoryTokens(history, "")
 	trimmed := trimChunksForTokens(chunks, budget)
-	if len(chunks) > 0 && len(trimmed) == 0 {
+	if len(trimmed) == 0 {
 		return nil, errors.New("no room for supplementary evidence")
 	}
-	return trimmed, nil
+	if title != "" {
+		return trimmed, nil
+	}
+	return s.expandArticles(ctx, *sess.DeptID, trimmed, budget)
+}
+
+func (s *ChatSendService) expandArticles(ctx context.Context, deptID int64, trimmed []rag.Chunk,
+	budget int) ([]rag.Chunk, error) {
+	parts, err := s.knowledge.ReadArticles(ctx, deptID, trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("read article context: %w", err)
+	}
+	selected, err := articleContext(trimmed, parts, budget)
+	if err != nil {
+		return nil, err
+	}
+	slog.InfoContext(ctx, "chat: article context", "hits", len(trimmed), "passages", len(selected),
+		"tokens", evidenceCost(selected), candidateLog(selected))
+	return selected, nil
 }
 
 // 清理时只写固定提示，不能让历史或幂等重放取得草稿。
