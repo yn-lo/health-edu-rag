@@ -86,7 +86,7 @@ type ChatSendService struct {
 	dept           rag.DepartmentResolver
 	safetyIn       rag.InputSafetyFilter
 	safetyOut      rag.OutputSafetyFilter
-	assessor       rag.Assessor       // 每轮统一理解与审查（意图 + 风险 + 检索改写）
+	assessor       rag.Assessor       // 预检索后的综合判定与可选首稿
 	outputReviewer rag.OutputReviewer // 所有生成正文均需审核
 	knowledge      rag.KnowledgeSearcher
 	llm            llm.Streamer
@@ -247,13 +247,7 @@ func (s *ChatSendService) streamWithAssessment(
 		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
 	}
 
-	// (7) 统一理解与审查（每轮执行）：意图 + 多分类风险 + 是否缺关键信息 + 检索改写。
-	// 先一次性读取历史快照（供审查 / 检索 / 生成三阶段复用），再据此审查。
-	// 下发阶段进度：理解问题（通常是首 token 前最长的一段等待）。
-	s.writeStage(ctx, out, StageUnderstanding)
-	started := time.Now()
-	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess, st)
-	logStage(ctx, StageUnderstanding, started, 1)
+	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess, out, st)
 	if aerr != nil {
 		var appErr *apperrors.AppError
 		if errors.As(aerr, &appErr) && appErr.Code == "CHAT_SESSION_EXPIRED" {
@@ -281,7 +275,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v2")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v3")
 }
 
 // proceedAfterAssessment 在统一理解与审查之后执行动作分流：
@@ -293,12 +287,14 @@ func (s *ChatSendService) proceedAfterAssessment(
 	action := assessment.Action()
 	// 安全分流优先。缺少个人细节时，仅对有独立检索问题的宣教和院内流程咨询查资料。
 	supplement := st.previousClarification && assessment.Relation == "supplement"
-	if action == rag.ActionClarify && (!s.clarificationEnabled || supplement) &&
+	if action == rag.ActionClarify && assessment.ClarificationQuestion != "subject" &&
+		(!s.clarificationEnabled || supplement) &&
 		(assessment.Intent == rag.IntentPatientEducation || assessment.Intent == rag.IntentProcessInquiry) &&
 		strings.TrimSpace(assessment.StandaloneQuery) != "" {
 		slog.InfoContext(ctx, "chat: proceeding to conditional retrieval",
 			"intent", assessment.Intent, "after_clarification", st.previousClarification)
 		action = rag.ActionRetrieve
+		assessment.RecommendedAction, assessment.ContextSufficient = action, true
 	}
 	if action == rag.ActionEmergency {
 		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
@@ -318,7 +314,7 @@ func (s *ChatSendService) proceedAfterAssessment(
 // 追问常依赖上文语境（上一轮已触发危机/急症，本轮只说"那现在呢"），
 // 用空历史做安全判断会丢失语境、误判为普通宣教放行（P1）。
 func (s *ChatSendService) loadSnapshotAndAssess(
-	ctx context.Context, in StreamInput, sess *Session, st *ragStreamState,
+	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 ) ([]*entity.Message, rag.Assessment, error) {
 	history, err := sess.store.History(ctx, constants.HistoryTurns, nil)
 	if err != nil {
@@ -328,10 +324,13 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 		return nil, rag.Assessment{}, errSessionExpired
 	}
 	st.previousClarification = s.clarificationEnabled && lastAssistantWasClarification(history)
-	// 只传递已向患者展示的安全内容。引用标题用于消解旧编号，正文由本轮重新检索。
+	// 可见历史用于理解。历史引用随快照传递，不参与本轮证据编号。
 	history = visibleHistory(history)
-	history = trimHistoryForTokens(history, in.Message, constants.TokenBudgetGenerate/2)
-	assessment, err := s.assess(ctx, in, sess.DeptName, history)
+	st.systemPrompt, st.promptSelection = s.buildSystemPrompt(ctx)
+	// 预留判定协议及本轮证据的空间，历史从最近一轮起保留。
+	budget := generationBudget(st.systemPrompt, in.Message) - decisionOverhead
+	history = trimHistoryForTokens(history, in.Message, budget/2)
+	assessment, err := s.presearchAndDecide(ctx, in, sess, out, st, history, budget)
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
@@ -354,7 +353,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	return related, assessment, nil
 }
 
-// 只接受可见引用表中的真实编号。历史原文不会发送给模型。
+// 只接受可见引用表中的真实编号。按实际展示的历史资料编号限定本轮文章与版本。
 func selectHistoryArticle(related []*entity.Message, target string) *entity.Reference {
 	var found *entity.Reference
 	for _, m := range related {
@@ -405,7 +404,8 @@ func visibleHistory(messages []*entity.Message) []*entity.Message {
 		default:
 			continue
 		}
-		history = append(history, &entity.Message{Role: m.Role, Content: text, ReferencedChunks: m.ReferencedChunks})
+		history = append(history, &entity.Message{Role: m.Role, Content: text, ResultCode: m.ResultCode,
+			ReferencedChunks: m.ReferencedChunks})
 	}
 	return history
 }
@@ -481,7 +481,12 @@ func (s *ChatSendService) dispatchByAssessment(
 		// 个体化诊疗 / 用药调整：只给固定边界说明与求助渠道，不做个体化生成。
 		return s.handleFixedReply(ctx, in, sess, out,
 			rag.RestrictedCareMessage(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
-	case rag.ActionClarify:
+	}
+	if st.retrievalFailed {
+		return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.SystemErrorMessage(),
+			constants.ResultRejected, constants.RejectReasonRetrievalError, st)
+	}
+	if action == rag.ActionClarify {
 		if !s.clarificationEnabled {
 			return s.handleFixedReply(ctx, in, sess, out, "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
 				constants.ResultRejected, constants.RejectReasonClarify, st)
@@ -517,27 +522,67 @@ func assessmentCrisisKeywords(a rag.Assessment) []string {
 	return []string{llmSelfHarmMarker}
 }
 
-// assess 执行统一理解与审查。
-// history 为本轮统一读取的历史快照（由 Stream 一次性加载并复用），此处不再二次读取。
-// deptName 为当前会话锁定科室名（可为空=不限科室），作为审查的语境提示，
-// 使科室已限定的常规宣教问题不被误判为信息不足。
-func (s *ChatSendService) assess(
-	ctx context.Context, in StreamInput, deptName string, history []*entity.Message,
-) (rag.Assessment, error) {
+// decisionOverhead 留出判定指令、逐项匹配格式和 JSON 封装的估算空间。
+const decisionOverhead = 4500
+
+func (s *ChatSendService) presearchAndDecide(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
+	st *ragStreamState, history []*entity.Message, budget int) (rag.Assessment, error) {
 	if s.assessor == nil {
 		return rag.Assessment{}, fmt.Errorf("%w: assessor not injected", rag.ErrAssessmentInvalid)
 	}
-	return s.assessor.AssessAndRewrite(ctx, in.Message, deptName, toAssessTurns(history), s.clarificationEnabled)
+	s.writeStage(ctx, out, StageRetrieving)
+	started := time.Now()
+	chunks, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
+		Query: in.Message, DeptID: sess.DeptID, SummaryTitle: summaryTitle(in.Message)})
+	logStage(ctx, StageRetrieving, started, 1)
+	if err != nil {
+		if ctx.Err() != nil {
+			return rag.Assessment{}, ctx.Err()
+		}
+		// 仍判定急症及危机，不允许把检索故障描述成缺乏资料。
+		slog.ErrorContext(ctx, "chat: presearch failed", "err", err)
+		st.retrievalFailed = true
+		chunks = nil
+	}
+	budget -= estimateHistoryTokens(history, "")
+	chunks = orderedEvidence(chunks)
+	st.presearch = trimChunksForTokens(chunks, budget)
+	if len(chunks) > 0 && len(st.presearch) == 0 {
+		return rag.Assessment{}, fmt.Errorf("%w: no room for evidence", rag.ErrAssessmentInvalid)
+	}
+	turns := toAssessTurns(history)
+	budget -= estimateChunks(st.presearch)
+	for i := len(history) - 1; i >= 0; i-- {
+		for n, ref := range history[i].ReferencedChunks {
+			if ref.Content == "" {
+				continue
+			}
+			text := fmt.Sprintf("历史资料%d：%s", n+1, ref.Content)
+			cost := estimateTokens(text)
+			if cost <= budget {
+				turns[i].References = append(turns[i].References, text)
+				budget -= cost
+			}
+		}
+	}
+	input := rag.AssessInput{Message: in.Message, Department: sess.DeptName, History: turns,
+		Evidence: numberedEvidence(chunkContents(st.presearch)), SystemPrompt: st.systemPrompt,
+		ClarificationEnabled: s.clarificationEnabled && !st.previousClarification}
+	s.writeStage(ctx, out, StageUnderstanding)
+	started = time.Now()
+	a, err := s.assessor.Decide(ctx, input)
+	logStage(ctx, StageUnderstanding, started, 1)
+	return a, err
 }
 
-// toAssessTurns 把历史消息转为审查输入（只保留角色与内容）。
 func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
-	if len(history) == 0 {
-		return nil
-	}
 	out := make([]rag.AssessTurn, 0, len(history))
+	turn := 0
 	for _, m := range history {
-		out = append(out, rag.AssessTurn{Role: m.Role, Content: m.Content})
+		if m.Role == constants.MessageRoleUser {
+			turn++
+		}
+		out = append(out, rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode})
 	}
 	return out
 }

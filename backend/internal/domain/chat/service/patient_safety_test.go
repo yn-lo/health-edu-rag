@@ -181,10 +181,10 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	if request.Dept != "内科" || request.Question != in.Message || len(request.History) != 2 || len(streamer.lastReq.History) != 2 ||
-		request.History[0].Content != "前一个问题" || !slices.Equal(request.History, assessor.lastHistory) {
+		request.History[0].Content != "前一个问题" || len(assessor.lastHistory) != 2 || request.History[1].Content != assessor.lastHistory[1].Content || assessor.lastHistory[1].Action != constants.ResultAnswered || !slices.Equal(assessor.lastHistory[1].References, []string{"历史资料1：历史切片"}) {
 		t.Fatalf("审核上下文缺失或不一致: %+v", request)
 	}
-	inputs := fmt.Sprint(assessor.lastHistory, streamer.lastReq, reviewer.question, reviewer.evidence)
+	inputs := fmt.Sprint(streamer.lastReq, reviewer.question, reviewer.evidence)
 	if !strings.Contains(inputs, "旧答案") || request.History[1].Role != "assistant" || strings.Contains(fmt.Sprint(reviewer.evidence), "旧答案") || strings.Contains(inputs, "历史切片") || old.Content != "旧答案[资料1]" {
 		t.Fatal("未区分历史指代与本轮证据，或原记录被改写")
 	}
@@ -359,7 +359,7 @@ func TestClarificationDisabledKeepsSafetyPriority(t *testing.T) {
 			if err := svc.Stream(t.Context(), newStreamInput("术后要注意什么"), out); err != nil {
 				t.Fatal(err)
 			}
-			if k.lastQuery != "" || out.resultPayload(t).RejectReason != tc.reason {
+			if k.searches != 1 || k.lastQuery != "术后要注意什么" || out.resultPayload(t).RejectReason != tc.reason {
 				t.Errorf("风险被澄清配置覆盖，实际为 %+v", out.resultPayload(t))
 			}
 		})
@@ -382,7 +382,7 @@ func TestTargetedClarifications(t *testing.T) {
 		if err := svc.Stream(context.Background(), newStreamInput(tc.question), out); err != nil {
 			t.Fatal(err)
 		}
-		if k.lastQuery != "" || !strings.Contains(out.answerText(), tc.want) {
+		if k.searches != 1 || k.lastQuery != tc.question || !strings.Contains(out.answerText(), tc.want) {
 			t.Errorf("%s => %s", tc.question, out.answerText())
 		}
 	}
@@ -578,8 +578,8 @@ func TestUnknownRecoveryCannotSelectProcedureForNewTopic(t *testing.T) {
 		if err := svc.Stream(t.Context(), newStreamInput("术后恢复有什么要留意的？"), out); err != nil {
 			t.Fatal(err)
 		}
-		if k.lastQuery != "" || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
-			t.Errorf("ambiguous %s reached retrieval: %s", relation, k.lastQuery)
+		if k.searches != 1 || k.lastQuery != "术后恢复有什么要留意的？" || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
+			t.Errorf("ambiguous %s must clarify after presearch: %s", relation, k.lastQuery)
 		}
 	}
 }

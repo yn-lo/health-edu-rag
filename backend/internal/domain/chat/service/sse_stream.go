@@ -4,6 +4,7 @@ import (
 	"github.com/google/uuid"
 
 	"health-edu-rag/internal/domain/chat/entity"
+	"health-edu-rag/internal/shared/rag"
 )
 
 // SSEWriter SSE 事件写入接口，由 handler 层实现（消费者定义在 service 端）。
@@ -36,6 +37,11 @@ func writeTurnResult(
 // 草稿仅在生成阶段存活，任何清理路径都不能取得草稿。
 type ragStreamState struct {
 	previousClarification      bool
+	presearch                  []rag.Chunk
+	retrievalFailed            bool
+	supplemented               bool
+	systemPrompt               string
+	promptSelection            rag.SystemPromptSelection
 	selectedSource             *entity.Reference
 	historySources             []entity.Reference
 	turnID, userMsgID, aiMsgID uuid.UUID

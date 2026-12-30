@@ -27,9 +27,7 @@ func summaryTitle(message string) string {
 	return ""
 }
 
-// stageRAG 阶段 1（持久化用户消息 + assistant 占位）+ 阶段 2（检索 + 流式生成）+ 阶段 3（持久化 AI 消息）。
-// 认证/匿名统一走此链：持久化全部委托 sess.store（认证=DB 会话，匿名=Redis 瞬态环），链条不感知身份。
-// st 为本轮状态（turn_id / 消息 ID / 生成结果），由 Stream 创建并贯穿至权威结果事件。
+// stageRAG 将直接首稿与补检首稿汇入同一路证据校验、审核和提交。
 func (s *ChatSendService) stageRAG(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 	assessment rag.Assessment, snapshot []*entity.Message,
@@ -46,27 +44,26 @@ func (s *ChatSendService) stageRAG(
 	st.userMsgID, st.aiMsgID = userMsg.ID, aiMsgID
 	defer func() { s.cleanupRAGStream(ctx, sess, st) }()
 
-	// 阶段 2.1~2.4：历史裁剪 + 检索（检索失败/空结果在内部降级为拒答）。
-	// 复用 Stream 一次性读取的历史快照（先于本轮用户消息落库，天然不含当前轮，无需再排除）。
-	// 检索用统一审查给出的独立问题（assessment.StandaloneQuery）；生成用患者原话（in.Message）。
-	// 系统提示词先于检索确定：生成侧 token 预算需要扣除提示词占用（prompt 体积不可控）。
-	systemPrompt, promptSel := s.buildSystemPrompt(ctx)
-	s.recordPromptSource(ctx, sess, st, promptSel)
+	s.recordPromptSource(ctx, sess, st, st.promptSelection)
 	plan, err := evidencePlan(assessment)
 	if err != nil {
 		return err
 	}
-	systemPrompt += draftInstructions + matchShape(assessment.Needs)
-	s.writeStage(ctx, out, StageRetrieving)
-	started := time.Now()
-	history, chunks, err := s.prepareRAGContext(
-		ctx, in, sess, out, st, assessment, snapshot, systemPrompt+plan+assessment.ResolvedQuestion)
-	logStage(ctx, StageRetrieving, started, 1)
-
-	if err != nil || st.finalized {
-		return err
+	prompt := st.systemPrompt + rag.DraftInstructions + matchShape(assessment.Needs)
+	chunks := st.presearch
+	if assessment.Action() == rag.ActionRetrieve {
+		chunks, err = s.supplementEvidence(ctx, in, sess, out, st, assessment, snapshot, prompt+plan)
+		if err != nil {
+			slog.ErrorContext(ctx, "chat: supplementary retrieval failed", "err", err)
+			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
+				constants.RejectReasonRetrievalError)
+		}
 	}
-	return s.composeAnswer(ctx, in.Message, sess, st, out, assessment, systemPrompt, plan, history, chunks)
+	if len(chunks) == 0 {
+		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.NoKnowledgeMessage(),
+			constants.RejectReasonNoKnowledge)
+	}
+	return s.composeAnswer(ctx, in.Message, sess, st, out, assessment, prompt, plan, snapshot, chunks)
 }
 
 const retryInstruction = "\n纠正时重新逐项核对本轮原文，按要求重新输出完整结构。"
@@ -94,28 +91,20 @@ func (s *ChatSendService) composeAnswer(ctx context.Context, question string, se
 		Task:             a.Task, Scope: a.Scope, Subject: a.Subject,
 		Conditions: a.Conditions, Target: a.Target, Needs: a.Needs}
 	for attempt := 1; ; attempt++ {
-		if err := work.Err(); err != nil {
-			return err
-		}
 		input.Evidence = selectedEvidence(ctx, chunks, attempt)
-		s.writeStage(ctx, out, StageComposing)
-		started := time.Now()
-		raw, err := s.generate(work, prompt, question, a, plan, history, input.Evidence)
-		logStage(ctx, StageComposing, started, attempt)
+		c, err := s.candidateForAttempt(work, out, question, a, prompt, plan, history, chunks, input.Evidence, attempt)
 		if err != nil {
-			slog.WarnContext(ctx, "chat: generation interrupted", "attempt", attempt)
-			if attempt == 1 {
+			slog.WarnContext(ctx, "chat: draft unavailable", "attempt", attempt, "err", err)
+			if errors.Is(err, errEmptyDraft) {
+				return reject(constants.RejectReasonEmptyStream, s.safetyIn.SystemErrorMessage())
+			}
+			if attempt == 1 && !errors.Is(err, errMatch) {
 				return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
 			}
 			return reject(constants.RejectReasonReviewUnavailable, rag.AssessmentFailedMessage())
 		}
-		if strings.TrimSpace(raw) == "" {
-			return reject(constants.RejectReasonEmptyStream, s.safetyIn.SystemErrorMessage())
-		}
-		c, err := assembleCandidate(raw, a, chunks)
-		if err != nil {
-			slog.WarnContext(ctx, "chat: invalid match structure", "attempt", attempt)
-			return reject(constants.RejectReasonReviewUnavailable, rag.AssessmentFailedMessage())
+		if !c.withinSource(st.selectedSource) {
+			return reject(constants.RejectReasonReviewRejected, s.safetyIn.RejectionMessage())
 		}
 		if err := work.Err(); err != nil {
 			return err
@@ -123,7 +112,7 @@ func (s *ChatSendService) composeAnswer(ctx context.Context, question string, se
 		slog.InfoContext(ctx, "chat: evidence matched", "attempt", attempt,
 			"claims", len(c.claims), "gaps", len(c.gaps), "needs", len(a.Needs))
 		s.writeStage(ctx, out, StageReviewing)
-		started = time.Now()
+		started := time.Now()
 		verdict, err := s.reviewCandidate(work, input, &c)
 		logStage(ctx, StageReviewing, started, attempt)
 		if err != nil {
@@ -135,13 +124,13 @@ func (s *ChatSendService) composeAnswer(ctx context.Context, question string, se
 		}
 		slog.InfoContext(ctx, "chat: draft rejected", "step", verdict.Issue, "attempt", attempt)
 		correction := corrections[verdict.Issue]
-		if !canCorrect(verdict, attempt) {
+		if !canCorrect(verdict, attempt, st.supplemented) {
 			break
 		}
 		prompt += retryInstruction + correction
 		if verdict.Issue == "context" {
 			budget := generationBudget(prompt+plan+a.ResolvedQuestion, question)
-			budget -= estimateHistoryTokens(history, question)
+			budget -= estimateHistoryTokens(history, "")
 			started = time.Now()
 			chunks, err = s.expandContext(work, sess.DeptID, chunks, budget, verdict.Source, question)
 			logStage(ctx, StageRetrieving, started, attempt+1)
@@ -157,6 +146,48 @@ func (s *ChatSendService) composeAnswer(ctx context.Context, question string, se
 		}
 	}
 	return reject(constants.RejectReasonReviewRejected, s.safetyIn.RejectionMessage())
+}
+
+// 预检索编号已绑定原文，不能在直接起草后重排或过滤编号。
+func (c candidate) withinSource(selected *entity.Reference) bool {
+	if selected == nil {
+		return true
+	}
+	for _, claim := range c.cited {
+		if claim.ArticleID != selected.ArticleID || claim.ArticleVersion != selected.ArticleVersion {
+			return false
+		}
+	}
+	return true
+}
+
+var errEmptyDraft = errors.New("empty draft")
+
+func (s *ChatSendService) candidateForAttempt(ctx context.Context, out SSEWriter, question string, a rag.Assessment,
+	prompt, plan string, history []*entity.Message, chunks []rag.Chunk,
+	evidence []string, attempt int) (candidate, error) {
+	if err := ctx.Err(); err != nil {
+		return candidate{}, err
+	}
+	if attempt == 1 {
+		switch a.Action() {
+		case rag.ActionAnswer:
+			return assembleCandidate(string(a.Draft), a, chunks)
+		case rag.ActionUnsupported:
+			return candidate{claims: []rag.Claim{}, gaps: a.Needs}, nil
+		}
+	}
+	s.writeStage(ctx, out, StageComposing)
+	started := time.Now()
+	raw, err := s.generate(ctx, prompt, question, a, plan, history, evidence)
+	logStage(ctx, StageComposing, started, attempt)
+	if err != nil {
+		return candidate{}, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return candidate{}, errEmptyDraft
+	}
+	return assembleCandidate(raw, a, chunks)
 }
 
 func selectedEvidence(ctx context.Context, chunks []rag.Chunk, attempt int) []string {
@@ -273,71 +304,35 @@ func sendVerifiedAnswer(ctx context.Context, sess *Session, st *ragStreamState,
 	return out.Write(EventDone, donePayload())
 }
 
-// prepareRAGContext 阶段 2.1~2.4：裁剪历史快照与检索切片、按统一审查给出的独立问题检索。
-// snapshot 为 Stream 一次性读取的历史快照（先于本轮用户消息落库，天然不含当前轮），
-// 此处直接复用而非二次读取——避免"审查用历史 A、生成用历史 B"的时序漂移，也减少一次 IO。
-// 检索问题来自 assessment.StandaloneQuery（审查阶段已保留否定/时间/人群等限定），
-// 生成侧仍用患者原话（in.Message）——改写偏差不污染答案。
-// systemPrompt 参与生成侧 token 预算（提示词 + 切片 + 历史 共享同一预算）。
-// 检索失败或无结果时降级为拒答（finalizeRejection），返回其错误供 stageRAG 直接透传。
-func (s *ChatSendService) prepareRAGContext(
-	ctx context.Context, in StreamInput, sess *Session,
-	out SSEWriter, st *ragStreamState, assessment rag.Assessment, snapshot []*entity.Message,
-	systemPrompt string,
-) (history []*entity.Message, chunks []rag.Chunk, err error) {
-	history = snapshot
-	budget := generationBudget(systemPrompt+retryInstruction, in.Message)
-	extra := 0
-	for _, correction := range corrections {
-		extra = max(extra, estimateTokens(correction))
+// 改写命中优先，空补检不丢弃原话命中。指定文章不得扩大范围。
+func (s *ChatSendService) supplementEvidence(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
+	st *ragStreamState, a rag.Assessment, history []*entity.Message, prompt string) ([]rag.Chunk, error) {
+	query := strings.TrimSpace(a.StandaloneQuery)
+	chunks := st.presearch
+	if query != strings.TrimSpace(in.Message) && summaryTitle(in.Message) == "" {
+		s.writeStage(ctx, out, StageRetrieving)
+		started := time.Now()
+		hits, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{Query: query, DeptID: sess.DeptID})
+		logStage(ctx, StageRetrieving, started, 2)
+		if err != nil {
+			return nil, err
+		}
+		st.supplemented = true
+		chunks = append(hits, chunks...)
 	}
-	budget -= extra
-	// 阶段 2.2：检索问题 = 统一审查产出的独立问题（已保留原始限定，仅用于检索）。
-	retrievalQuery := strings.TrimSpace(assessment.StandaloneQuery)
-	// 阶段 2.3：检索（跨域 wiki 域）。
-	// TopK=0 让 RAGConfig.TopK 接管——修死 硬编码 DefaultTopK 使管理员配置 top_k 对 chat 失效。
-	chunks, err = s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
-		Query: retrievalQuery, DeptID: sess.DeptID, TopK: 0,
-		SummaryTitle: summaryTitle(in.Message),
-	})
-	if err != nil {
-		// 检索失败降级为拒答：阶段 1 用户消息已持久化，
-		// 若直接返回 503 会留下无 assistant 回复的孤儿 user 消息，污染会话历史。
-		// 用系统异常话术而非"知识库没有答案"——检索故障不等于没有资料（避免误导患者与医护）。
-		slog.ErrorContext(ctx, "knowledge search failed, degrading to rejection", "err", err)
-		return nil, nil, s.finalizeRejection(ctx, sess, st, out,
-			s.safetyIn.SystemErrorMessage(),
-			constants.RejectReasonRetrievalError)
-	}
-
 	if selected := st.selectedSource; selected != nil {
 		chunks = slices.DeleteFunc(chunks, func(c rag.Chunk) bool {
 			return c.ArticleID != selected.ArticleID || c.ArticleVersion != selected.ArticleVersion
 		})
 	}
 	chunks = orderedEvidence(chunks)
-	chunkBudget := budget - estimateHistoryTokens(history, in.Message)
-	before := len(chunks)
-	chunks = trimChunksForTokens(chunks, chunkBudget)
-	if len(chunks) != before {
-		slog.InfoContext(ctx, "chat: chunks trimmed for generation", "before", before, "after", len(chunks))
-		if len(chunks) == 0 {
-			return nil, nil, s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
-				constants.RejectReasonReviewUnavailable)
-		}
+	budget := generationBudget(prompt+a.ResolvedQuestion+retryInstruction, in.Message)
+	budget -= estimateHistoryTokens(history, "")
+	trimmed := trimChunksForTokens(chunks, budget)
+	if len(chunks) > 0 && len(trimmed) == 0 {
+		return nil, errors.New("no room for supplementary evidence")
 	}
-	// 阶段 2.4：无检索结果拒答（REQ-CHAT-003）。
-	if len(chunks) == 0 {
-		noHitMsg := s.safetyIn.NoKnowledgeMessage()
-		reason := constants.RejectReasonNoKnowledge
-		slog.WarnContext(ctx, "knowledge search returned 0 chunks, degrading to rejection",
-			"query_len", len(retrievalQuery), "dept_id", sess.DeptID, "out_of_domain", assessment.OutOfDomain)
-		return nil, nil, s.finalizeRejection(ctx, sess, st, out, noHitMsg, reason)
-	}
-
-	slog.InfoContext(ctx, "chat: RAG search completed",
-		"chunks", len(chunks), "query_len", len(retrievalQuery))
-	return history, chunks, nil
+	return trimmed, nil
 }
 
 // 清理时只写固定提示，不能让历史或幂等重放取得草稿。
@@ -423,8 +418,8 @@ func promptSource(sel rag.SystemPromptSelection) string {
 	return "default"
 }
 
-func canCorrect(v rag.OutputReview, attempt int) bool {
-	return attempt == 1 && v.BoundaryOK && corrections[v.Issue] != ""
+func canCorrect(v rag.OutputReview, attempt int, supplemented bool) bool {
+	return attempt == 1 && v.BoundaryOK && corrections[v.Issue] != "" && (v.Issue != "context" || !supplemented)
 }
 
 func (s *ChatSendService) commitReviewed(ctx context.Context, sess *Session, st *ragStreamState,

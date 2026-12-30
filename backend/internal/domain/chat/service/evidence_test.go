@@ -153,3 +153,108 @@ func TestUniqueQuotedPassage(t *testing.T) {
 		t.Fatal("空白不能影响定位")
 	}
 }
+
+func TestDirectDraftUsesOnlyPresearchAndIndependentReview(t *testing.T) {
+	for _, tc := range []struct{ name, draft, result string }{
+		{"grounded", matched, constants.ResultAnswered},
+		{"invented", strings.Replace(matched, "周一开放", "周末开放", 2), constants.ResultRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionAnswer, Draft: []byte(tc.draft)}}
+			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
+			k.onSearch = func() {
+				if a.called {
+					t.Fatal("unexpected second retrieval")
+				}
+			}
+			review := &sequenceReview{results: []rag.OutputReview{allowReview()}}
+			model := &mockStreamer{ready: true}
+			svc := newTestChatSendServiceWithAssessor(t, a, review, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
+				t.Fatal(err)
+			}
+			if model.lastReq.UserMessage != "" || k.searches != 1 || k.lastQuery != "哪天开放" || len(a.evidence) != 1 || !strings.Contains(a.evidence[0], "周一开放") || out.resultPayload(t).ResultCode != tc.result {
+				t.Fatalf("presearch or draft mismatch: %+v", out.events)
+			}
+			if tc.result == constants.ResultAnswered && (len(review.calls) != 1 || review.calls[0].Answer != out.answerText()) {
+				t.Fatal("direct answer bypassed independent review")
+			}
+		})
+	}
+}
+
+func TestDecisionReviewAndSupplementLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, query   string
+		verdicts              []rag.OutputReview
+		searches, generations int
+		result                string
+	}{
+		{"empty presearch recovers", rag.ActionRetrieve, "窗口开放时间", []rag.OutputReview{allowReview()}, 2, 1, constants.ResultAnswered},
+		{"reused query", rag.ActionRetrieve, "哪天开放", []rag.OutputReview{allowReview()}, 1, 1, constants.ResultAnswered},
+		{"no third search", rag.ActionRetrieve, "窗口开放时间", []rag.OutputReview{{BoundaryOK: true, Issue: "context", Source: 1}}, 2, 1, constants.ResultRejected},
+		{"review negative", rag.ActionUnsupported, "", []rag.OutputReview{allowReview()}, 1, 0, constants.ResultRejected},
+		{"correct missed evidence", rag.ActionUnsupported, "", []rag.OutputReview{{BoundaryOK: true, Issue: "missed", Source: 1}, allowReview()}, 1, 1, constants.ResultAnswered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: tc.action, StandaloneQuery: tc.query}}
+			k := &mockKnowledgeSearcher{}
+			k.onSearch = func() {
+				if tc.searches == 1 || k.searches == 2 {
+					k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}
+				}
+			}
+			review := &sequenceReview{results: tc.verdicts}
+			calls := 0
+			model := &mockStreamer{ready: true, rawDraft: matched, onStream: func() { calls++ }}
+			svc := newTestChatSendServiceWithAssessor(t, a, review, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
+				t.Fatal(err)
+			}
+			if k.searches != tc.searches || calls != tc.generations || len(review.calls) != len(tc.verdicts) || out.resultPayload(t).ResultCode != tc.result {
+				t.Fatalf("searches %d generations %d reviews %d result %+v", k.searches, calls, len(review.calls), out.resultPayload(t))
+			}
+			if tc.action == rag.ActionUnsupported && review.calls[0].Answer != "" {
+				t.Fatal("invented unsupported draft")
+			}
+			if tc.result == constants.ResultRejected && (out.hasEvent(EventReferences) || strings.Contains(out.answerText(), "周一开放")) {
+				t.Fatal("rejected draft leaked")
+			}
+		})
+	}
+}
+
+func TestPresearchErrorPreservesSafetyDecision(t *testing.T) {
+	for _, tc := range []struct{ action, reason string }{
+		{rag.ActionEmergency, constants.RejectReasonEmergency},
+		{rag.ActionRetrieve, constants.RejectReasonRetrievalError},
+	} {
+		k := &mockKnowledgeSearcher{err: context.DeadlineExceeded}
+		a := &mockAssessor{assessment: rag.Assessment{RecommendedAction: tc.action, ContextSufficient: true, Intent: rag.IntentPatientEducation}}
+		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		out := &mockSSEWriter{}
+		if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
+			t.Fatal(err)
+		}
+		if k.searches != 1 || !a.called || out.resultPayload(t).RejectReason != tc.reason {
+			t.Fatalf("%s: %+v", tc.action, out.resultPayload(t))
+		}
+	}
+}
+
+func TestUnresolvedSubjectCannotUseSuggestedQuery(t *testing.T) {
+	a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, RecommendedAction: rag.ActionClarify,
+		ClarificationQuestion: "subject", StandaloneQuery: "模型猜测的对象"}}
+	k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
+	model := &mockStreamer{ready: true, rawDraft: matched}
+	svc := newTestChatSendServiceWithAssessor(t, a, &mockOutputReviewer{review: allowReview()}, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	out := &mockSSEWriter{}
+	if err := svc.Stream(t.Context(), newStreamInput("第二项呢？"), out); err != nil {
+		t.Fatal(err)
+	}
+	if k.searches != 1 || model.lastReq.UserMessage != "" || out.resultPayload(t).ResultCode != constants.ResultRejected {
+		t.Fatal("未确定的指代不能通过改写检索变成患者事实")
+	}
+}

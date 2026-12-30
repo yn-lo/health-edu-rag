@@ -67,6 +67,7 @@ type mockKnowledgeSearcher struct {
 	chunks      []rag.Chunk
 	err         error
 	lastQuery   string
+	searches    int
 	onSearch    func() // 检索被调用时的钩子（用于断言调用时序）
 }
 
@@ -86,6 +87,7 @@ func (m *mockKnowledgeSearcher) CurrentVersions(_ context.Context, ids []string,
 }
 
 func (m *mockKnowledgeSearcher) SearchSimilarChunks(_ context.Context, q rag.SearchQuery) ([]rag.Chunk, error) {
+	m.searches++
 	m.query = q
 	m.lastQuery = q.Query
 	if m.onSearch != nil {
@@ -106,11 +108,12 @@ type mockAssessor struct {
 	lastMessage  string
 	lastDeptName string
 	lastHistory  []rag.AssessTurn
+	evidence     []string
 }
 
-func (m *mockAssessor) AssessAndRewrite(
-	_ context.Context, message, deptName string, history []rag.AssessTurn, _ bool,
-) (rag.Assessment, error) {
+func (m *mockAssessor) Decide(_ context.Context, input rag.AssessInput) (rag.Assessment, error) {
+	message, deptName, history := input.Message, input.Department, input.History
+	m.evidence = input.Evidence
 	m.called = true
 	m.lastMessage = message
 	m.lastDeptName = deptName
@@ -1258,7 +1261,7 @@ func TestStream_EmptyMessage(t *testing.T) {
 }
 
 // ============================================================================
-// 统一理解与审查 → 检索改写 / 审查失败降级
+// 原话预检索 → 统一理解与起草或补检 / 审查失败降级
 // ============================================================================
 
 func newTestChatSendServiceWithAssessor(
@@ -1288,7 +1291,7 @@ func newTestChatSendServiceWithAssessor(
 	)
 }
 
-// TestStream_AssessmentQueryUsedForRetrieval 检索必须使用统一审查产出的独立问题
+// TestStream_AssessmentQueryUsedForRetrieval 补检必须使用统一审查产出的独立问题
 // （改写已在审查阶段完成，且保留了否定/时间等限定），生成侧仍用患者原话。
 func TestStream_AssessmentQueryUsedForRetrieval(t *testing.T) {
 	assessor := &mockAssessor{assessment: rag.Assessment{
@@ -1345,16 +1348,16 @@ func TestStream_RewriteNoHits_DoesNotDropContext(t *testing.T) {
 		StandaloneQuery:   "术后康复注意事项", // 与 raw 不同，且命 0
 		RecommendedAction: rag.ActionRetrieve,
 	}}
-	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
+	streamer := &mockStreamer{ready: true, tokens: []string{"术后康复[资料1]"}}
 	svc := newTestChatSendServiceWithAssessor(
-		t, assessor, nil, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		t, assessor, &mockOutputReviewer{review: allowReview()}, streamer, knowledge, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
 	out := &mockSSEWriter{}
 
 	if err := svc.Stream(context.Background(), newStreamInput(raw), out); err != nil {
 		t.Fatalf("Stream error: %v", err)
 	}
-	if knowledge.lastQuery == raw || out.resultPayload(t).ResultCode != constants.ResultRejected {
-		t.Fatal("无命中时不得丢弃上下文重新放行")
+	if knowledge.searches != 2 || knowledge.lastQuery == raw || out.resultPayload(t).ResultCode != constants.ResultAnswered || !strings.Contains(out.answerText(), "术后康复") {
+		t.Fatal("补检无命中时应保留预检索命中并独立审核")
 	}
 }
 
@@ -1391,7 +1394,7 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 				Intent: rag.IntentProcessInquiry, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
 				StandaloneQuery: followUp, ClarificationQuestion: "术后第几天？",
 			}
-			k.chunks = []rag.Chunk{{ArticleID: "2", ArticleVersion: 1, Content: "肺部手术资料"}}
+			k.chunks = []rag.Chunk{{ArticleID: "2", ChunkID: "2", ArticleVersion: 1, Content: "肺部手术资料"}}
 			reviewer.called = false
 			out = &mockSSEWriter{}
 			if err := svc.Stream(t.Context(), in, out); err != nil {
@@ -1399,7 +1402,7 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 			}
 			result := out.resultPayload(t)
 			if len(assessor.lastHistory) != 2 || assessor.lastHistory[1].Role != "assistant" || assessor.lastHistory[0].Content != "术后要注意什么" ||
-				searches != 2 || k.lastQuery != followUp || streamer.lastReq.UserMessage != in.Message ||
+				searches != 3 || k.lastQuery != followUp || streamer.lastReq.UserMessage != in.Message ||
 				!reviewer.called || len(reviewer.evidence) != 1 || reviewer.evidence[0] != "肺部手术资料" ||
 				result.ResultCode != constants.ResultAnswered || len(result.References) != 1 || result.References[0].ArticleID != "2" {
 				t.Fatalf("追问应结合上文重新检索，仅使用本轮资料，实际为 %+v", result)
@@ -1429,7 +1432,7 @@ func TestStream_DeptDoesNotOverrideClarification(t *testing.T) {
 	if err := svc.Stream(context.Background(), newStreamInput("术后康复需要注意什么"), out); err != nil {
 		t.Fatalf("Stream error: %v", err)
 	}
-	if knowledge.lastQuery != "" || out.resultPayload(t).ResultCode != constants.ResultClarify {
+	if knowledge.searches != 1 || knowledge.lastQuery != "术后康复需要注意什么" || out.resultPayload(t).ResultCode != constants.ResultClarify {
 		t.Fatal("科室不能替代关键条件")
 	}
 }
@@ -1502,8 +1505,8 @@ func TestStream_AssessmentFailed_DegradesToRestricted(t *testing.T) {
 		t.Fatalf("Stream error: %v", err)
 	}
 
-	if knowledge.lastQuery != "" {
-		t.Errorf("审查失败不应检索，实际 query=%q", knowledge.lastQuery)
+	if knowledge.searches != 1 || streamer.lastReq.UserMessage != "" {
+		t.Errorf("审查失败应止于预检索，实际 query=%q", knowledge.lastQuery)
 	}
 	if out.hasEvent(EventToken) {
 		t.Error("审查失败不应生成答案")
@@ -1542,8 +1545,8 @@ func TestStream_IndividualizedRequest_RestrictedReply(t *testing.T) {
 	if out.hasEvent(EventToken) {
 		t.Error("受限流程不应生成答案")
 	}
-	if knowledge.lastQuery != "" {
-		t.Errorf("受限流程不应检索，实际 query=%q", knowledge.lastQuery)
+	if knowledge.searches != 1 || streamer.lastReq.UserMessage != "" {
+		t.Errorf("受限流程应止于预检索，实际 query=%q", knowledge.lastQuery)
 	}
 	if got := out.answerText(); got != rag.RestrictedCareMessage() {
 		t.Errorf("答案 = %q, want 受限边界说明", got)
@@ -1725,7 +1728,7 @@ func TestStream_ClarificationLoopGuard(t *testing.T) {
 		strings.Contains(got, rag.ClarificationFallback()) {
 		t.Fatalf("上一轮已澄清，本轮仍再次追问：%q", got)
 	}
-	if knowledge.lastQuery != "" || out.resultPayload(t).ResultCode != constants.ResultRejected {
+	if knowledge.searches != 1 || knowledge.lastQuery != in.Message || out.resultPayload(t).ResultCode != constants.ResultRejected {
 		t.Fatal("二次信息不足应拒答")
 	}
 }
@@ -2038,9 +2041,8 @@ func TestStream_OutputSafetyReplacedBeforeEmit(t *testing.T) {
 	}
 }
 
-// TestStream_TurnCreatedBeforeRetrieval 本轮 user + assistant 占位必须在外部调用（检索）之前创建。
-// 修复前先落 user、检索完成才建占位：检索/改写失败会留下孤立 user 消息，历史轮次统计（消息数÷2）随之错位。
-func TestStream_TurnCreatedBeforeRetrieval(t *testing.T) {
+// 判定前预检索不写入半轮消息。处理结束后用户消息与终态必须成对出现。
+func TestStream_PresearchBeforeTurnCreation(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -2061,8 +2063,8 @@ func TestStream_TurnCreatedBeforeRetrieval(t *testing.T) {
 		t.Fatalf("Stream 返回错误: %v", err)
 	}
 
-	if msgsAtSearch != 2 {
-		t.Errorf("检索时本轮消息数 = %d，want 2（user + assistant 占位需先于外部调用创建）", msgsAtSearch)
+	if msgsAtSearch != 0 || knowledge.searches != 1 {
+		t.Errorf("检索时本轮消息数 = %d，want 0（预检索和判定共享写入前快照）", msgsAtSearch)
 	}
 	msg.mu.Lock()
 	defer msg.mu.Unlock()
@@ -2211,8 +2213,8 @@ func TestStream_ZeroHitMessageByOutOfDomain(t *testing.T) {
 			if err := svc.Stream(context.Background(), newStreamInput("如何用 Python 写爬虫"), out); err != nil {
 				t.Fatalf("Stream error: %v", err)
 			}
-			if (knowledge.lastQuery == "") != tc.outOfDomain {
-				t.Error("仅域内问题允许检索")
+			if knowledge.searches != 1 || streamer.lastReq.UserMessage != "" {
+				t.Error("域外与零命中均止于预检索")
 			}
 			got := out.answerText()
 			if !strings.Contains(got, tc.wantMsg) {

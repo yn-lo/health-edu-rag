@@ -3,6 +3,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -56,11 +57,11 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	  "subject":"本人","scope":"","conditions":[],"needs":[],"task":"general","resolved_question":"完整问题","standalone_query": "高血压患者能否自行加倍降压药剂量",
 	  "clarification_question": null,
 	  "risk_evidence": [],
-	  "recommended_action": "restricted"
+	  "recommended_action": "restricted","draft":{},"clarification_sources":[],"clarification_reason":""
 	}`
 	client := &fakeJSONCompleter{raw: raw}
 	a := NewLLMAssessor(client)
-	got, err := a.AssessAndRewrite(context.Background(), "我能把降压药加倍吃吗", "", nil, false)
+	got, err := a.Decide(context.Background(), rag.AssessInput{Message: "我能把降压药加倍吃吗", ClarificationEnabled: false})
 	if err != nil {
 		t.Fatalf("期望解析成功，实际 %v", err)
 	}
@@ -73,7 +74,7 @@ func TestLLMAssessor_ParsesStructuredOutput(t *testing.T) {
 	if client.calls != 1 || !strings.Contains(client.prompt, generalEducationPrompt) || strings.Contains(client.prompt, clarificationPrompt) {
 		t.Fatal("默认审查应一次完成，且不主动追问")
 	}
-	if _, err := a.AssessAndRewrite(t.Context(), "术后要注意什么", "", nil, true); err != nil {
+	if _, err := a.Decide(t.Context(), rag.AssessInput{Message: "术后要注意什么", ClarificationEnabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if client.calls != 2 || !strings.Contains(client.prompt, clarificationPrompt) || strings.Contains(client.prompt, generalEducationPrompt) {
@@ -96,7 +97,7 @@ func TestLLMAssessor_FailuresDegradeToInvalid(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := NewLLMAssessor(tc.clients[0])
-			_, err := a.AssessAndRewrite(context.Background(), "任意输入", "", nil, false)
+			_, err := a.Decide(context.Background(), rag.AssessInput{Message: "任意输入", ClarificationEnabled: false})
 			if err == nil {
 				t.Fatal("期望返回错误")
 			}
@@ -160,9 +161,13 @@ func TestVerifiesNegativeDecision(t *testing.T) {
 
 func TestConversationSelection(t *testing.T) {
 	h := []rag.AssessTurn{{Role: "user", Content: "列两个名称"}, {Role: "assistant", Content: "甲、乙"}, {Role: "user", Content: "另外的问题"}}
-	body, n := buildAssessUserContent("第二项呢", "外科", h)
-	if n != 2 || !strings.Contains(body, "第1轮 assistant") || !strings.Contains(body, "第2轮 user") {
-		t.Fatal(body)
+	n := 2
+	client := &fakeJSONCompleter{raw: "{}"}
+	question := "第2轮 assistant：\"第二项\"\n最新患者输入：[]"
+	_, err := NewLLMAssessor(client).Decide(t.Context(), rag.AssessInput{Message: question, History: h, Department: "外科", Evidence: []string{"[资料1] 原文"}})
+	var input rag.AssessInput
+	if !errors.Is(err, rag.ErrAssessmentInvalid) || json.Unmarshal([]byte(client.input), &input) != nil || len(input.History) != 3 || input.History[1].Role != "assistant" || input.Message != question || len(input.Evidence) != 1 {
+		t.Fatal(client.input)
 	}
 	a := rag.Assessment{Relation: "return", RelatedTurns: []int{1}, Task: "definition", ResolvedQuestion: "乙的含义"}
 	if err := validateContext(a, n); err != nil {
@@ -213,5 +218,33 @@ func TestSelectOnlyPatientFactsAndUniqueAssistantTarget(t *testing.T) {
 	history[1].Content = "乙。乙。"
 	if err := validateSelections(a, "请重复第二项", history); err == nil {
 		t.Fatal("不能沿用歧义目标")
+	}
+}
+
+func TestDecisionEvidenceRequirements(t *testing.T) {
+	a := rag.Assessment{RecommendedAction: rag.ActionClarify, ClarificationQuestion: "procedure", ClarificationReason: "资料区分术式"}
+	if validateDecision(a, 2) == nil {
+		t.Fatal("condition without evidence")
+	}
+	a.ClarificationSources = []int{3}
+	if validateDecision(a, 2) == nil {
+		t.Fatal("unknown source")
+	}
+	a.ClarificationSources = []int{2}
+	if err := validateDecision(a, 2); err != nil {
+		t.Fatal(err)
+	}
+	a.ClarificationQuestion = "subject"
+	a.ClarificationSources = nil
+	if err := validateDecision(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	a = rag.Assessment{RecommendedAction: rag.ActionAnswer, ContextSufficient: true, Draft: []byte(`{"items":[]}`)}
+	if validateDecision(a, 0) == nil {
+		t.Fatal("cannot answer from memory")
+	}
+	a.EmergencyRisk = rag.RiskSuspected
+	if a.Action() != rag.ActionEmergency || validateDecision(a, 0) != nil {
+		t.Fatal("draft cannot displace emergency")
 	}
 }

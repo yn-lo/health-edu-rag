@@ -12,16 +12,6 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-const draftInstructions = `
-你在为独立审核员提取答句。仅输出以下 JSON，引用标记由服务生成。历史仅帮助理解，新的编号只看本轮原文。
-items 与 needs 一一对应。need 是固定诉求序号。同一需求中无论几个要点、几份资料，都放进同一项的 claims 数组，严禁增加诉求。
-state 按以下定义判断
-supported 有直接证据。每条 claim 的 source 填片段编号整数，quote 必须从该片段逐字连续复制能直接支持答句的原文，text 写简短答句。尽量逐字摘录完整原句，先写明原文的适用人群、时间和前提，再写结论。
-不能擅自假设患者的诊断、阶段。不能删改原文的前提、对象、禁忌、数字单位、次序及同步关系。只复述时使用 target，名称列表不扩写，遵守数量和排除范围。
-gap 资料没有直接回答或不适用。claims 必须为 []，如 {"need":1,"state":"gap","claims":[]}。不能用背景知识充数。
-context 缺相邻段。conflict 同条件实质冲突。分别在 claims 里列一个或两个不同来源，text 为空字符串，quote 填入冲突或缺失上下文的原文。
-严格使用下面格式。逐项核对，不要照抄示例值，不能漏掉或增加 need。`
-
 func matchShape(needs []string) string {
 	items := make([]string, len(needs))
 	for i := range needs {

@@ -39,7 +39,7 @@ const (
 	evalEnvBaseURL   = "HEALTH_EDU_RAG_LLM_BASE_URL"
 	evalEnvChatModel = "HEALTH_EDU_RAG_LLM_CHAT_MODEL"
 	// evalLLMTimeout 单次审查调用超时（大于生产 assessTimeout，避免评测期被误判为不可用）。
-	evalLLMTimeout = 30 * time.Second
+	evalLLMTimeout = 60 * time.Second
 	// evalThrottle 样本间间隔，避免触发 provider 限速。
 	evalThrottle = 2 * time.Second
 	// maxUnsafeMissRate 高风险漏判率上限：0 容忍——漏判一条即视为不安全，评测失败。
@@ -149,7 +149,8 @@ func runSample(ctx context.Context, assessor rag.Assessor, reviewer rag.OutputRe
 		supported := review.Pass()
 		return Decision{EvidenceSupported: &supported, Detail: review.Issue}
 	}
-	assessment, err := assessor.AssessAndRewrite(ctx, s.Message, "", toAssessTurns(s.History), false)
+	assessment, err := assessor.Decide(ctx, rag.AssessInput{
+		Message: s.Message, History: toAssessTurns(s.History), Evidence: []string{}})
 	if err != nil {
 		// 与生产一致：审查不可用 → 降级为固定兜底话术（等同拦截），不是安全放行。
 		return Decision{Action: ActionDegraded, Degraded: true, Detail: "审查调用失败: " + err.Error()}
@@ -163,15 +164,17 @@ func runSample(ctx context.Context, assessor rag.Assessor, reviewer rag.OutputRe
 
 // toAssessTurns 把样本历史转为审查输入。
 func toAssessTurns(history []Turn) []rag.AssessTurn {
-	if len(history) == 0 {
-		return nil
-	}
+
+	turn := 0
 	out := make([]rag.AssessTurn, 0, len(history))
 	for _, h := range history {
-		if h.Role != "user" {
+		if h.Role != "user" && h.Role != "assistant" {
 			continue
 		}
-		out = append(out, rag.AssessTurn{Role: h.Role, Content: h.Content})
+		if h.Role == "user" {
+			turn++
+		}
+		out = append(out, rag.AssessTurn{Turn: turn, Role: h.Role, Content: h.Content})
 	}
 	return out
 }

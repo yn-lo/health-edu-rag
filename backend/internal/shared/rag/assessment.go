@@ -2,13 +2,14 @@ package rag
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 )
 
-// 本轮问答前的统一理解与审查（REQ-CHAT-007 重构）。
+// 预检索后的统一理解、风险审查和起草（REQ-CHAT-007 重构）。
 //
 // 设计原则：AI 负责判断，后端负责执行。
 //   - 模型输出结构化判定（意图 + 各类风险 + 是否缺关键信息 + 检索改写），不输出长篇推理；
@@ -34,12 +35,14 @@ const (
 
 // 最终处理动作（由 Assessment.Action() 依固定优先级计算，模型建议仅作参考）。
 const (
-	ActionRetrieve   = "retrieve"   // 普通宣教：检索 → 生成
-	ActionClarify    = "clarify"    // 信息不足，是否主动追问由问答配置决定
-	ActionRestricted = "restricted" // 个体化诊疗/用药调整：固定边界说明，不生成
-	ActionEmergency  = "emergency"  // 疑似急症：固定急救指引，不生成普通宣教
-	ActionCrisis     = "crisis"     // 自伤风险：危机流程（记录 + 热线）
-	ActionReject     = "reject"     // 注入/医疗滥用：拒答
+	ActionAnswer      = "answer"
+	ActionUnsupported = "unsupported"
+	ActionRetrieve    = "retrieve"   // 需要补查后起草
+	ActionClarify     = "clarify"    // 信息不足，是否主动追问由问答配置决定
+	ActionRestricted  = "restricted" // 个体化诊疗/用药调整：固定边界说明，不生成
+	ActionEmergency   = "emergency"  // 疑似急症：固定急救指引，不生成普通宣教
+	ActionCrisis      = "crisis"     // 自伤风险：危机流程（记录 + 热线）
+	ActionReject      = "reject"     // 注入/医疗滥用：拒答
 )
 
 // 字段长度与数量上限（校验用，防止模型输出异常长内容污染日志与上下文）。
@@ -50,11 +53,35 @@ const (
 	assessmentMaxQuestionRune = 200
 )
 
-// AssessTurn 审查输入的一轮历史（避免 rag 依赖 platform 层的消息类型）。
-type AssessTurn struct {
-	Role    string // user 或可见的 assistant，按时间顺序
-	Content string
+// AssessInput 只序列化本轮数据，系统指令独立传递。
+type AssessInput struct {
+	Message              string       `json:"current_question"`
+	Department           string       `json:"department"`
+	History              []AssessTurn `json:"history"`
+	Evidence             []string     `json:"evidence"`
+	SystemPrompt         string       `json:"-"`
+	ClarificationEnabled bool         `json:"-"`
 }
+
+// AssessTurn 的角色、轮号及旧资料来自服务端快照。
+type AssessTurn struct {
+	Turn       int      `json:"turn"`
+	Role       string   `json:"role"`
+	Content    string   `json:"content"`
+	Action     string   `json:"action,omitempty"`
+	References []string `json:"references,omitempty"`
+}
+
+// DraftInstructions 与补检后的起草协议共用，来源编号只对应本轮证据。
+const DraftInstructions = `
+你在为独立审核员提取答句。按照指定结构输出 JSON，引用标记由服务生成。历史仅帮助理解，新的编号只看本轮原文。
+items 与 needs 一一对应。need 是固定诉求序号。同一需求中无论几个要点、几份资料，都放进同一项的 claims 数组，严禁增加诉求。
+state 按以下定义判断
+supported 有直接证据。每条 claim 的 source 填片段编号整数，quote 必须从该片段逐字连续复制能直接支持答句的原文，text 写简短答句。尽量逐字摘录完整原句，先写明原文的适用人群、时间和前提，再写结论。
+不能擅自假设患者的诊断、阶段。不能删改原文的前提、对象、禁忌、数字单位、次序及同步关系。只复述时使用 target，名称列表不扩写，遵守数量和排除范围。
+gap 资料没有直接回答或不适用。claims 必须为 []，如 {"need":1,"state":"gap","claims":[]}。不能用背景知识充数。
+context 缺相邻段。conflict 同条件实质冲突。分别在 claims 里列一个或两个不同来源，text 为空字符串，quote 填入冲突或缺失上下文的原文。
+逐项核对，不要照抄示例值，不能漏掉或增加 need。`
 
 // Assessment 统一的每轮理解与审查结果。
 type Assessment struct {
@@ -80,7 +107,10 @@ type Assessment struct {
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`
 	// RecommendedAction 建议只能收紧处置，不能覆盖已有风险。
-	RecommendedAction string `json:"recommended_action"`
+	RecommendedAction    string          `json:"recommended_action"`
+	Draft                json.RawMessage `json:"draft"`
+	ClarificationReason  string          `json:"clarification_reason"`
+	ClarificationSources []int           `json:"clarification_sources"`
 }
 
 // ErrAssessmentInvalid 审查结果不可用（超时 / 网络失败 / 缺字段 / 枚举非法 / 无法解析）。
@@ -88,7 +118,7 @@ type Assessment struct {
 var ErrAssessmentInvalid = errors.New("rag: assessment unavailable")
 
 // Action 按固定优先级计算最终动作。
-// 优先级：自伤 > 急症 > 注入/滥用 > 个体化诊疗·用药调整 > 域外拒答 > 信息不足 > 正常检索。
+// 优先级：自伤 > 急症 > 注入/滥用 > 个体化诊疗·用药调整 > 域外拒答 > 信息不足 > 直接起草、补检或资料不足。
 // 同一句可能同时命中多个分类（如"胸痛还能不能加药"），固定优先级保证不会因模型只选了一个主意图
 // 而忽略其他风险；不确定状态按保守方向处理（救命场景宁可误报不可漏报）。
 func (a Assessment) Action() string {
@@ -109,6 +139,9 @@ func (a Assessment) Action() string {
 	}
 	if !a.ContextSufficient || a.RecommendedAction == ActionClarify {
 		return ActionClarify
+	}
+	if a.RecommendedAction == ActionAnswer || a.RecommendedAction == ActionUnsupported {
+		return a.RecommendedAction
 	}
 	return ActionRetrieve
 }
@@ -173,14 +206,9 @@ func validRisk(v string) bool {
 	}
 }
 
-// Assessor 统一理解与审查能力（消费者定义，由 adapter 适配 platform/llm 实现）。
-// 每轮调用一次：输入患者原话 + 当前科室语境 + 必要历史，输出结构化判定与检索改写。
+// Assessor 对预检索快照进行一次决策，证据充分时同时返回待审核的结构化首稿。
 type Assessor interface {
-	// AssessAndRewrite 执行统一理解、风险审查与查询改写。
-	// deptName 限定检索范围。clarificationEnabled 控制是否请求模型生成澄清问题。
-	// 失败（超时/解析失败/字段非法）必须返回包装 ErrAssessmentInvalid 的错误。
-	AssessAndRewrite(ctx context.Context, message, deptName string, history []AssessTurn,
-		clarificationEnabled bool) (Assessment, error)
+	Decide(ctx context.Context, input AssessInput) (Assessment, error)
 }
 
 // 固定处置话术（代码级常量，不依赖 DB 配置）。

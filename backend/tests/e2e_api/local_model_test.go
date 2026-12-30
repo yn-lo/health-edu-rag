@@ -41,7 +41,22 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	content := `{"intent":"patient_education","emergency_risk":"not_detected","self_harm_risk":"not_detected",
     "medical_abuse":false,"prompt_injection":false,"individualized_diagnosis":false,
     "medication_change_request":false,"context_sufficient":true,"out_of_domain":false,
-    "task":"general","needs":["开放时间"],"conditions":[],"subject":"一般","scope":"","resolved_question":"完整问题","standalone_query":"模拟窗口何时开放？","clarification_question":null,"risk_evidence":[],"recommended_action":"retrieve"}`
+    "task":"general","needs":["开放时间"],"conditions":[],"subject":"一般","scope":"","resolved_question":"完整问题","standalone_query":"模拟窗口何时开放？","clarification_question":null,"risk_evidence":[],"clarification_sources":[],"clarification_reason":""`
+	var turn struct {
+		Question string   `json:"current_question"`
+		Evidence []string `json:"evidence"`
+	}
+	if !strings.Contains(req.Messages[0].Content, "boundary_ok") {
+		if err := json.Unmarshal([]byte(input), &turn); err != nil || turn.Question == "" {
+			http.Error(w, "invalid decision input", http.StatusBadRequest)
+			return
+		}
+		if len(turn.Evidence) > 0 && strings.Contains(turn.Evidence[0], "模拟窗口周一开放") && !strings.Contains(turn.Question, "模拟断流") {
+			content += `,"recommended_action":"answer","draft":{"items":[{"need":1,"state":"supported","claims":[{"text":"模拟窗口周一开放。","quote":"模拟窗口周一开放。","source":1}]}]}}`
+		} else {
+			content += `,"recommended_action":"retrieve","draft":{}}`
+		}
+	}
 	if strings.Contains(req.Messages[0].Content, "related_turns") {
 		content = strings.TrimSuffix(content, "}") + `,"relation":"new","related_turns":[],"target":""}`
 	}
