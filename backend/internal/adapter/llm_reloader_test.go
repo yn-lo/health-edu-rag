@@ -73,7 +73,7 @@ func TestChatPoolOnlyGroupsPrimaryPeers(t *testing.T) {
 	}
 	pool := buildChatPool(configs)
 	for _, want := range []string{"0", "5", "0", "5"} {
-		got, err := pool.CompleteJSON(context.Background(), "sys", "test", time.Second)
+		got, err := pool.CompleteJSON(context.Background(), "sys", "test", time.Second, "")
 		if err != nil || got != want {
 			t.Fatalf("got %s %v, want %s", got, err, want)
 		}

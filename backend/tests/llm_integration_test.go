@@ -219,7 +219,7 @@ func TestLLM_CompleteJSON(t *testing.T) {
 	defer cancel()
 
 	raw, err := client.CompleteJSON(ctx,
-		`只输出一个 JSON 对象：{"ok": true, "note": "字符串"}`, "连通性检查", 30*time.Second)
+		`只输出一个 JSON 对象：{"ok": true, "note": "字符串"}`, "连通性检查", 30*time.Second, "")
 	if err != nil {
 		t.Fatalf("CompleteJSON 调用失败: %v", err)
 	}

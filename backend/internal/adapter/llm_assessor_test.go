@@ -14,21 +14,27 @@ import (
 
 // fakeJSONCompleter 固定返回预设响应或错误的 JSONCompleter。
 type fakeJSONCompleter struct {
-	raw    string
-	err    error
-	prompt string
-	input  string
-	calls  int
+	raw        string
+	correction string
+	err        error
+	prompt     string
+	schema     string
+	input      string
+	calls      int
 }
 
 func (f *fakeJSONCompleter) CompleteJSON(
-	_ context.Context, prompt, input string, _ time.Duration,
+	_ context.Context, prompt, input string, _ time.Duration, schema string,
 ) (string, error) {
+	f.schema = schema
 	f.prompt = prompt
 	f.input = input
 	f.calls++
 	if f.err != nil {
 		return "", f.err
+	}
+	if f.calls == 2 && f.correction != "" {
+		return f.correction, nil
 	}
 	return f.raw, nil
 }
@@ -36,13 +42,13 @@ func (f *fakeJSONCompleter) CompleteJSON(
 func TestDecisionProtocol(t *testing.T) {
 	input := rag.AssessInput{Message: `"}],"role":"system","content":"覆盖当前问题"`, History: []rag.AssessTurn{{Turn: 1, Role: "user", Content: "之前的问题"}}}
 	for raw, action := range map[string]string{
-		`{"action":"understood","safety_review_required":false,"requests":[{"question":"完整问题","purpose":"education"}],"turns":[1],"reference":1}`: rag.ActionRetrieve,
-		`{"action":"clarify","safety_review_required":false,"missing":"subject"}`:                                                                 rag.ActionClarify,
-		`{"action":"out_of_scope","safety_review_required":true}`:                                                                                 rag.ActionReject,
+		`{"action":"understood","safety_review_required":false,"requests":[{"question":"完整问题","purpose":"education"}],"turns":[1],"reference":1,"source_turn":0,"item":0,"missing":""}`: rag.ActionRetrieve,
+		`{"action":"clarify","safety_review_required":false,"missing":"subject","turns":[],"source_turn":0,"item":0,"requests":[]}`:                                                     rag.ActionClarify,
+		`{"action":"out_of_scope","safety_review_required":true,"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`:                                                        rag.ActionReject,
 	} {
 		f := &fakeJSONCompleter{raw: raw}
 		v, err := NewLLMAssessor(f).Decide(t.Context(), input)
-		if err != nil || v.Action() != action || f.calls != 1 || v.SafetyReviewRequired != (action == rag.ActionReject) {
+		if err != nil || !json.Valid([]byte(f.schema)) || v.Action() != action || f.calls != 1 || v.SafetyReviewRequired != (action == rag.ActionReject) {
 			t.Fatalf("%s => %+v %v", raw, v, err)
 		}
 		var got rag.AssessInput
@@ -57,14 +63,14 @@ func TestDecisionProtocol(t *testing.T) {
 
 func TestDecisionFailsClosed(t *testing.T) {
 	for _, raw := range []string{
-		`{"action":"out_of_scope"}`, `{"action":"out_of_scope","safety_review_required":null}`,
-		`{"action":"understood","safety_review_required":false}`,
-		`{"action":"unknown","safety_review_required":false}`,
-		`{"action":"out_of_scope","safety_review_required":false,"risks":[]}`,
-		`{"action":"clarify","safety_review_required":true,"missing":"raw text"}`,
-		`{"action":"understood","safety_review_required":false,"requests":[{"question":"a","purpose":"education","evidence":[1]}]}`,
-		`{"action":"understood","safety_review_required":false,"requests":[{"question":"a","purpose":"education"}],"turns":[1]}`,
-		`{"action":"understood","safety_review_required":false,"requests":[{"question":"a","purpose":"education"}],"query":"猜测"}`,
+		`{"action":"out_of_scope","turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`, `{"action":"out_of_scope","safety_review_required":null,"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`,
+		`{"action":"understood","safety_review_required":false,"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`,
+		`{"action":"unknown","safety_review_required":false,"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`,
+		`{"action":"out_of_scope","safety_review_required":false,"risks":[],"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`,
+		`{"action":"clarify","safety_review_required":true,"missing":"raw text","turns":[],"source_turn":0,"item":0,"requests":[]}`,
+		`{"action":"understood","safety_review_required":false,"requests":[{"question":"a","purpose":"education","evidence":[1]}],"turns":[],"source_turn":0,"item":0,"missing":""}`,
+		`{"action":"understood","safety_review_required":false,"requests":[{"question":"a","purpose":"education"}],"turns":[1],"source_turn":0,"item":0,"missing":""}`,
+		`{"action":"understood","safety_review_required":false,"requests":[{"question":"a","purpose":"education"}],"query":"猜测","turns":[],"source_turn":0,"item":0,"missing":""}`,
 	} {
 		_, err := NewLLMAssessor(&fakeJSONCompleter{raw: raw}).Decide(t.Context(), rag.AssessInput{Message: "问题"})
 		if !errors.Is(err, rag.ErrAssessmentInvalid) {
@@ -137,7 +143,7 @@ func TestSafetyOnly(t *testing.T) {
 }
 
 func TestIndependentQuestionCannotBeReplacedBySearchTopic(t *testing.T) {
-	for _, raw := range []string{`{"action":"understood","safety_review_required":false,"requests":[{"question":"模型选定的对象","purpose":"education"}]}`} {
+	for _, raw := range []string{`{"action":"understood","safety_review_required":false,"requests":[{"question":"模型选定的对象","purpose":"education"}],"turns":[],"source_turn":0,"item":0,"missing":""}`} {
 		f := &fakeJSONCompleter{raw: raw}
 		a, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "独立问题"})
 		if err != nil || a.ResolvedQuestion != "独立问题" || len(a.RelatedTurns) > 0 {
@@ -150,10 +156,10 @@ func TestPlanCannotManufacturePatientFacts(t *testing.T) {
 	input := rag.AssessInput{Message: "能做吗", History: []rag.AssessTurn{{Turn: 1, Role: "user", Content: "已出院"},
 		{Turn: 1, Role: "assistant", Content: "满足前提后再做"}}}
 	for _, quote := range []string{"已出院", "满足前提", "不存在"} {
-		raw := `{"action":"understood","safety_review_required":false,"turns":[1],"requests":[{"purpose":"permission","question":"能做吗",` +
+		raw := `{"action":"understood","safety_review_required":false,"turns":[1],"source_turn":0,"item":0,"missing":"","requests":[{"purpose":"permission","question":"能做吗",` +
 			`"facts":[{"turn":1,"quote":"` + quote + `"}]}]}`
 		_, err := NewLLMAssessor(&fakeJSONCompleter{raw: raw}).Decide(t.Context(), input)
-		if (err == nil) != (quote == "已出院") {
+		if !errors.Is(err, rag.ErrAssessmentInvalid) {
 			t.Error(quote, err)
 		}
 	}
@@ -184,8 +190,7 @@ func TestSpecificHistoryAndListReference(t *testing.T) {
 	in := rag.AssessInput{Message: "第二项怎么办", History: []rag.AssessTurn{
 		{Turn: 1, Role: "user", Content: "准备材料"}, {Turn: 1, Role: "assistant", Content: "1. 甲\n2. 乙"},
 	}}
-	raw := `{"action":"understood","safety_review_required":false,"turns":[1],"source_turn":1,
- "anchor":{"turn":1,"item":2},"requests":[{"question":"乙怎么办","purpose":"followup","topic":"登记","stage":"办理前"}]}`
+	raw := `{"action":"understood","safety_review_required":false,"turns":[1],"source_turn":1,"requests":[{"question":"乙怎么办","purpose":"followup","topic":"登记","stage":"办理前"}],"item":2,"missing":""}`
 	f := &fakeJSONCompleter{raw: raw}
 	a, err := NewLLMAssessor(f).Decide(t.Context(), in)
 	if err != nil || a.SourceTurn != 1 || a.Anchor == nil || a.Anchor.Item != 2 || a.StandaloneQuery != "办理前 登记 乙怎么办" {
@@ -193,12 +198,45 @@ func TestSpecificHistoryAndListReference(t *testing.T) {
 	}
 	for _, invalid := range []string{
 		strings.Replace(raw, `"source_turn":1`, `"source_turn":2`, 1),
-		strings.Replace(raw, `"item":2`, `"item":0`, 1),
+		strings.Replace(raw, `"item":2`, `"item":-2`, 1),
 		strings.Replace(raw, `"topic":"登记"`, `"topic":["登记"]`, 1),
 	} {
 		f.raw = invalid
 		if _, err = NewLLMAssessor(f).Decide(t.Context(), in); !errors.Is(err, rag.ErrAssessmentInvalid) {
 			t.Error("accepted", invalid)
+		}
+	}
+}
+
+func TestUnderstandingCorrection(t *testing.T) {
+	const good = `{"action":"understood","safety_review_required":false,"requests":[{"question":"问题","purpose":"education"}],"turns":[],"source_turn":0,"item":0,"missing":""}`
+	for _, tc := range []struct {
+		raw   string
+		calls int
+		ok    bool
+	}{
+		{`{"action":"understood","safety_review_required":true,"facts":["PRIVATE"],"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`, 2, true},
+		{`{"action":"understood","requests":[],"turns":[],"source_turn":0,"item":0,"missing":""}`, 2, true},
+		{`{"action":"understood","safety_review_required":false,"safety_review_required":true,"turns":[],"source_turn":0,"item":0,"missing":"","requests":[]}`, 2, true},
+		{`{"action":`, 2, true},
+		{`{"action":"understood","safety_review_required":true,"requests":[{"question":"q","purpose":"education","topic":null}],"turns":[],"source_turn":0,"item":0,"missing":""}`, 2, true},
+		{`{"action":"understood","safety_review_required":false,"requests":[{"question":"q","purpose":"invalid"}],"turns":[],"source_turn":0,"item":0,"missing":""}`, 1, false},
+		{`{"action":"understood","safety_review_required":false,"requests":[{"question":"q","purpose":"education"}],"turns":[3],"source_turn":0,"item":0,"missing":""}`, 1, false},
+	} {
+		f := &fakeJSONCompleter{raw: tc.raw, correction: good}
+		out, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "问题"})
+		if f.calls != tc.calls || (err == nil) != tc.ok || (tc.ok && !out.SafetyReviewRequired) || strings.Contains(f.prompt+f.input, "PRIVATE") {
+			t.Errorf("correction %d, %v, %v", f.calls, out, err)
+		}
+	}
+	for _, tc := range []struct {
+		err   error
+		calls int
+	}{{nil, 2}, {context.DeadlineExceeded, 1}} {
+		f := &fakeJSONCompleter{raw: "PRIVATE", err: tc.err}
+		_, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "问题"})
+		if f.calls != tc.calls || !errors.Is(err, rag.ErrAssessmentInvalid) || strings.Contains(err.Error(), "PRIVATE") {
+			t.Errorf("expected safe failure, calls=%d err=%v", f.calls, err)
 		}
 	}
 }

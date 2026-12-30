@@ -125,7 +125,7 @@ func TestCompleteJSON_Failover(t *testing.T) {
 	}, "fallback-model")
 
 	got, err := NewFailoverClient(primary, fallback).CompleteJSON(
-		context.Background(), "system", "user", 5*time.Second)
+		context.Background(), "system", "user", 5*time.Second, "")
 	if err != nil {
 		t.Fatalf("CompleteJSON: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestChatPoolSharesCursorAcrossStages(t *testing.T) {
 			if !done {
 				t.Fatal("no final chunk")
 			}
-		} else if _, err := pool.CompleteJSON(t.Context(), "sys", "hello", time.Second); err != nil {
+		} else if _, err := pool.CompleteJSON(t.Context(), "sys", "hello", time.Second, ""); err != nil {
 			t.Fatal(err)
 		}
 		if got := <-slots; got != i%3 {
@@ -283,7 +283,7 @@ func TestChatPoolSkipsLimitedKeys(t *testing.T) {
 					t.Fatal(part.Err)
 				}
 			}
-		} else if _, err := pool.CompleteJSON(t.Context(), "sys", "hello", time.Second); err != nil {
+		} else if _, err := pool.CompleteJSON(t.Context(), "sys", "hello", time.Second, ""); err != nil {
 			t.Fatal(err)
 		}
 		for i := range calls {

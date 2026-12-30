@@ -47,7 +47,7 @@ func TestDebugLLMCalls(t *testing.T) {
 		fmt.Println("Assessor client is nil (LLM client not ready)")
 	} else {
 		raw, err := safetyClient.CompleteJSON(ctx,
-			"只输出一个 JSON 对象：{\"ok\":true}", "连通性检查", 10*time.Second)
+			"只输出一个 JSON 对象：{\"ok\":true}", "连通性检查", 10*time.Second, "")
 		if err != nil {
 			fmt.Printf("Assessor ERR: %v\n", err)
 		} else {

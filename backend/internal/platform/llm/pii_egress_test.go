@@ -115,7 +115,7 @@ func TestCompleteJSON_SanitizesUserContent(t *testing.T) {
 		t.Fatalf("NewClient() error: %v", err)
 	}
 
-	if _, err := client.CompleteJSON(context.Background(), "系统提示词", "我的电话13812345678", 0); err != nil {
+	if _, err := client.CompleteJSON(context.Background(), "系统提示词", "我的电话13812345678", 0, ""); err != nil {
 		t.Fatalf("CompleteJSON() error: %v", err)
 	}
 

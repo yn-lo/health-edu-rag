@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -227,7 +228,7 @@ func TestChatThinking(t *testing.T) {
 				fmt.Fprint(w, `{"choices":[{"message":{"reasoning_content":"private","content":"{}"},"finish_reason":"stop"}]}`)
 			}, "test-model")
 			c.params = tc.params
-			got, err := c.CompleteJSON(t.Context(), "sys", "question", 0)
+			got, err := c.CompleteJSON(t.Context(), "sys", "question", 0, "")
 			if err != nil || got != "{}" {
 				t.Fatalf("decision %q, %v", got, err)
 			}
@@ -246,5 +247,32 @@ func TestChatThinking(t *testing.T) {
 				t.Fatalf("draft %q", body.String())
 			}
 		})
+	}
+}
+
+func TestStrictJSONSchemaAndLength(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false}`
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Format struct {
+				Type string
+				Spec struct {
+					Strict bool
+					Schema json.RawMessage
+				} `json:"json_schema"`
+			} `json:"response_format"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Format.Type != "json_schema" || !req.Format.Spec.Strict || string(req.Format.Spec.Schema) != schema {
+			t.Errorf("unexpected response format: %+v", req.Format)
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{}"},"finish_reason":"length"}]}`)
+	}, "test-model")
+	got, err := c.CompleteJSON(t.Context(), "system", "question", 0, schema)
+	if got != "" || !errors.Is(err, ErrJSONTruncated) {
+		t.Fatal(got, err)
 	}
 }

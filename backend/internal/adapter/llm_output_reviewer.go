@@ -40,7 +40,7 @@ func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput
 	if err != nil {
 		return rag.OutputReview{}, fmt.Errorf("%w: encode: %w", rag.ErrOutputReviewUnavailable, err)
 	}
-	raw, err := r.client.CompleteJSON(ctx, reviewPrompt, string(data), outputReviewTimeout)
+	raw, err := r.client.CompleteJSON(ctx, reviewPrompt, string(data), outputReviewTimeout, "")
 	if err != nil {
 		return rag.OutputReview{}, fmt.Errorf("%w: call: %w", rag.ErrOutputReviewUnavailable, err)
 	}

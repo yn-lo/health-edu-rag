@@ -38,7 +38,7 @@ func (r *LLMSafetyReviewer) ReviewQuestion(ctx context.Context, in rag.AssessInp
 	const timeout = 8 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	raw, err := r.client.CompleteJSON(ctx, safetyPrompt, string(data), timeout)
+	raw, err := r.client.CompleteJSON(ctx, safetyPrompt, string(data), timeout, "")
 	if err != nil {
 		return nil, fmt.Errorf("%w: review question: %w", rag.ErrAssessmentInvalid, err)
 	}
