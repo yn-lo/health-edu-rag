@@ -44,8 +44,12 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 		st := &ragStreamState{}
 		a := rag.Assessment{ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
 			Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "乙"}}
-		downstreamWindow([]*entity.Message{{Role: "user", Content: "列出两项"},
+		window := downstreamWindow([]*entity.Message{{Role: "user", Content: "列出两项"},
 			{Role: "assistant", ResultCode: tc.status, Content: tc.body}}, &a, st)
+		review := reviewContext("第二项", st, a.Anchor, window)
+		if (review.Selection != nil) != tc.valid || (review.Target != nil) != tc.valid || len(review.PatientFacts) != 1 || review.PatientFacts[0] != "列出两项" {
+			t.Fatal("复审只能使用可核验的定位及患者原话", review)
+		}
 		if !tc.valid && a.ClarificationQuestion != "display" {
 			t.Fatal(a)
 		}

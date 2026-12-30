@@ -3,6 +3,7 @@ package rag
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 // ReviewClaim 指向本轮实际引用的片段序号，与患者看到的合并后文章编号分开。
@@ -14,10 +15,12 @@ type ReviewClaim struct {
 	Refs          []int  `json:"refs"`
 }
 
-// ReviewInput 只含可独立核对的患者输入、拟展示文本和实际引用。
+// ReviewInput 使用原始患者窗口、已核实的指代与实际引用。复审只传问题类别，不复用旧稿编号。
 type ReviewInput struct {
 	Question     string        `json:"current_question"`
 	HistoryStart string        `json:"history_start"`
+	Selection    *Anchor       `json:"selected_display,omitempty"`
+	Recheck      []string      `json:"recheck,omitempty"`
 	Target       *AssessTurn   `json:"previous_display,omitempty"`
 	PatientFacts []string      `json:"patient_facts,omitempty"`
 	Answer       string        `json:"answer"`
@@ -36,6 +39,17 @@ type OutputReview struct {
 	Risk       *Assessment // 独立发现的患者风险，优先于正文审核。
 	BoundaryOK bool
 	Issue      string
+}
+
+// RecheckTypes 只保留独立核验所需的类别，新稿的陈述编号可能已经变化。
+func (r OutputReview) RecheckTypes() []string {
+	var categories []string
+	for _, issue := range r.Revisions {
+		if !slices.Contains(categories, issue.Type) {
+			categories = append(categories, issue.Type)
+		}
+	}
+	return categories
 }
 
 func (r OutputReview) Pass() bool {

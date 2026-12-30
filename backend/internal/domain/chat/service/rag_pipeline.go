@@ -81,6 +81,7 @@ func (s *ChatSendService) generateReviewed(
 	defer cancel()
 	s.writeStage(ctx, out, StageComposing)
 	docs := articleDocuments(chunks)
+	review := reviewContext(in.Message, st, assessment.Anchor, snapshot)
 	for attempt := 1; ; attempt++ {
 		started := time.Now()
 		body, err := s.generate(work, prompt, in.Message, assessment, snapshot, docs, plan)
@@ -109,7 +110,7 @@ func (s *ChatSendService) generateReviewed(
 			s.writeStage(ctx, out, StageReviewing)
 		}
 		started = time.Now()
-		verdict, err := s.reviewAnswer(work, in.Message, final, st, draft, snapshot)
+		verdict, err := s.reviewAnswer(work, review, final, draft)
 		logStage(ctx, StageReviewing, started, attempt)
 		if err != nil {
 			slog.WarnContext(ctx, "chat: review unavailable", "err", err)
@@ -130,6 +131,7 @@ func (s *ChatSendService) generateReviewed(
 			if err != nil {
 				return err
 			}
+			review.Recheck = verdict.RecheckTypes()
 			prompt += revisionPrompt
 			budget := generationBudget(st.generationTokenBudget, prompt+plan, in.Message)
 			if budget >= estimateHistoryTokens(snapshot, "")+evidenceCost(chunks) {
@@ -162,18 +164,27 @@ func (s *ChatSendService) validateDraft(ctx context.Context, body string, a rag.
 	return draft, ""
 }
 
-func (s *ChatSendService) reviewAnswer(ctx context.Context, question, final string,
-	st *ragStreamState, draft boundDraft, snapshot []*entity.Message) (rag.OutputReview, error) {
-	if s.outputReviewer == nil {
-		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+func reviewContext(question string, st *ragStreamState, selection *rag.Anchor,
+	snapshot []*entity.Message) rag.ReviewInput {
+	in := rag.ReviewInput{Question: question, HistoryStart: st.historyStart, Target: st.display}
+	if st.display != nil {
+		in.Selection = selection
 	}
-	in := rag.ReviewInput{Question: question, HistoryStart: st.historyStart, Target: st.display, Answer: final,
-		Claims: draft.claims, Evidence: numberedEvidence(chunkContents(draft.used))}
 	for _, m := range snapshot {
 		if m.Role == constants.MessageRoleUser {
 			in.PatientFacts = append(in.PatientFacts, m.Content)
 		}
 	}
+	return in
+}
+
+func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput, final string,
+	draft boundDraft) (rag.OutputReview, error) {
+	if s.outputReviewer == nil {
+		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+	}
+	in.Answer, in.Claims = final, draft.claims
+	in.Evidence = numberedEvidence(chunkContents(draft.used))
 	return s.outputReviewer.ReviewAnswer(ctx, in)
 }
 

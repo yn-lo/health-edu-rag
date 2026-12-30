@@ -184,7 +184,9 @@ func TestRepeatSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
 }
 
 func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
-	revise := rag.OutputReview{Issue: "evidence", Revisions: []rag.ReviewIssue{{ClaimID: 1, Type: "evidence"}}}
+	revise := rag.OutputReview{Issue: "evidence", Revisions: []rag.ReviewIssue{
+		{ClaimID: 1, Type: "evidence"}, {Type: "target"},
+	}}
 	for _, tc := range []struct {
 		name, second, want string
 		results            []rag.OutputReview
@@ -239,6 +241,9 @@ func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
 			}
 			if calls == 2 && (!strings.Contains(m.lastReq.Plan, "错误原稿") || !strings.Contains(m.lastReq.Plan, "evidence") || strings.Contains(m.lastReq.SystemPrompt, "错误原稿") || m.lastReq.UserMessage != "哪天开放") {
 				t.Fatal(m.lastReq)
+			}
+			if len(reviewer.calls[0].Recheck) != 0 || len(reviewer.calls) == 2 && strings.Join(reviewer.calls[1].Recheck, ",") != "evidence,target" {
+				t.Fatal("复审只应收到待核对的类别", reviewer.calls)
 			}
 			if len(reviewer.calls) == 2 && (strings.Contains(reviewer.calls[1].Answer, "错误原稿") || !strings.Contains(reviewer.calls[1].Answer, "周一开放")) {
 				t.Fatal(reviewer.calls)
