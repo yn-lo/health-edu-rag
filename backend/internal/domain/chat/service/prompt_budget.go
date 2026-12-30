@@ -46,6 +46,10 @@ func estimateHistoryTokens(history []*entity.Message, currentQuery string) int {
 	total := estimateTokens(currentQuery)
 	for _, m := range history {
 		total += estimateTokens(m.Content)
+		// 理解时另传按轮编号的资料标题。裁剪与生成共用保守估算。
+		for _, ref := range m.ReferencedChunks {
+			total += estimateTokens(ref.ArticleTitle)
+		}
 	}
 	return total
 }

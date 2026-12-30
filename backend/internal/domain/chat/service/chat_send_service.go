@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -283,7 +282,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v23")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v24")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -383,11 +382,6 @@ func visibleHistory(messages []*entity.Message) []*entity.Message {
 				continue
 			}
 			text = m.Content
-			for i, ref := range m.ReferencedChunks {
-				if ref.ArticleTitle != "" {
-					text += fmt.Sprintf("\n历史资料%d：%q", i+1, ref.ArticleTitle)
-				}
-			}
 		case constants.ResultClarify:
 			text = m.Content
 		case constants.ResultRejected, constants.ResultIntercepted:
@@ -534,8 +528,11 @@ func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
 		}
 		entry := rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode}
 		if m.ResultCode == constants.ResultAnswered {
-			body, _, _ := strings.Cut(m.Content, "\n历史资料1：")
-			entry.DisplayItems = len(displayItems(body))
+			entry.Content = displayText(m.Content)
+			entry.DisplayItems = len(displayItems(m.Content))
+			for _, ref := range m.ReferencedChunks {
+				entry.ReferenceTitles = append(entry.ReferenceTitles, ref.ArticleTitle)
+			}
 		}
 		out = append(out, entry)
 	}

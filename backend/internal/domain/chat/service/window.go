@@ -77,14 +77,14 @@ func displayItems(body string) []string {
 		m := listLine.FindStringSubmatch(line)
 		if m == nil {
 			if citeMarkerRe.MatchString(line) {
-				rows = append(rows, displayText(line))
+				rows = append(rows, line)
 			}
 			continue
 		}
 		if m[1] != "" && m[1] != strconv.Itoa(len(items)+1) {
 			return nil
 		}
-		items = append(items, displayText(m[2]))
+		items = append(items, m[2])
 	}
 	if len(items) == 0 && len(rows) > 1 && len(rows) == len(lines) {
 		return rows
@@ -105,15 +105,21 @@ func locateDisplay(text string, a rag.Anchor) (string, bool) {
 	if i == -1 {
 		i = len(items)
 	}
-	if i <= 0 || i > len(items) || items[i-1] == "" || !strings.Contains(items[i-1], quote) {
+	if i <= 0 || i > len(items) {
 		return "", false
 	}
-	return items[i-1], true
+	item := displayText(items[i-1])
+	return items[i-1], item != "" && strings.Contains(item, quote)
 }
 
 // 服务端保留原始患者窗口。RelatedTurns 只定位旧回复，不能删除患者说过的内容。
 func downstreamWindow(history []*entity.Message, a *rag.Assessment, st *ragStreamState) []*entity.Message {
 	var window, related []*entity.Message
+	// 资料编号每轮重新从 1 开始。有指定来源轮时，其他相关轮不参与定位。
+	sources := a.RelatedTurns
+	if a.SourceTurn > 0 {
+		sources = []int{a.SourceTurn}
+	}
 	turn := 0
 	for _, m := range history {
 		if m.Role == constants.MessageRoleUser {
@@ -122,7 +128,7 @@ func downstreamWindow(history []*entity.Message, a *rag.Assessment, st *ragStrea
 			continue
 		}
 		focus := slices.Contains(a.RelatedTurns, turn)
-		if focus {
+		if slices.Contains(sources, turn) {
 			related = append(related, m)
 		}
 		anchored := a.Anchor != nil && a.Anchor.Turn == turn
@@ -137,9 +143,11 @@ func downstreamWindow(history []*entity.Message, a *rag.Assessment, st *ragStrea
 		st.selectedSource = selectHistoryArticle(related, a.Target)
 		if ref := st.selectedSource; ref != nil {
 			st.recall = []rag.Citation{citation(*ref)}
+		} else {
+			a.RecommendedAction, a.ClarificationQuestion = rag.ActionClarify, "display"
 		}
 	}
-	if (a.Anchor != nil && st.display == nil) || (a.Target != "" && st.selectedSource == nil) {
+	if a.Anchor != nil && st.display == nil {
 		a.RecommendedAction = rag.ActionClarify
 		a.ClarificationQuestion = "display"
 	}
@@ -152,21 +160,30 @@ func citation(ref entity.Reference) rag.Citation {
 
 // 列表定位优先于同主题回查。序号由服务端按用户实际看到的正文解析。
 func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, turn int) {
+	var item string
 	if a.Anchor != nil {
 		if a.Anchor.Turn != turn {
 			return
 		}
-		body, _, _ := strings.Cut(m.Content, "\n历史资料1：")
-		quote, ok := locateDisplay(body, *a.Anchor)
+		quote, ok := locateDisplay(m.Content, *a.Anchor)
 		if !ok {
 			return
 		}
-		a.Anchor.Quote = quote
-		st.display = &rag.AssessTurn{Turn: turn, Role: m.Role, Content: body, Action: m.ResultCode}
+		a.Anchor.Quote = displayText(quote)
+		if a.Anchor.Item != 0 {
+			item = quote
+		}
+		st.display = &rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode}
 	} else if a.SourceTurn != turn {
 		return
 	}
-	for _, ref := range m.ReferencedChunks {
+	if a.Target != "" {
+		return
+	}
+	for i, ref := range m.ReferencedChunks {
+		if item != "" && !strings.Contains(item, "[资料"+strconv.Itoa(i+1)+"]") {
+			continue
+		}
 		st.recall = append(st.recall, citation(ref))
 	}
 }

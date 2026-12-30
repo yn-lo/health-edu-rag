@@ -68,3 +68,44 @@ func TestGroundListFollowupDoesNotUseUnrelatedHistory(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+func TestHistoryItemOnlyRecallsOwnSources(t *testing.T) {
+	refs := []entity.Reference{{ArticleID: "1", ArticleTitle: "前一项"}, {ArticleID: "2", ArticleTitle: "另一项"}, {ArticleID: "3", ArticleTitle: "补充"}}
+	body := "1. 甲[资料1]\n2. **乙**[资料2][资料3]"
+	h := visibleHistory([]*entity.Message{
+		{Role: "user", Content: "列两条"},
+		{Role: "assistant", Content: body, ResultCode: constants.ResultAnswered, SafetyChecked: true, ReferencedChunks: refs},
+	})
+	turn := toAssessTurns(h)[1]
+	if h[1].Content != body || turn.Content != "1. 甲\n2. 乙" || len(turn.ReferenceTitles) != 3 || turn.ReferenceTitles[1] != "另一项" {
+		t.Fatal("文章元数据不应成为可复述的历史正文")
+	}
+	for _, n := range []int{2, -1} {
+		a := rag.Assessment{ContextSufficient: true, Anchor: &rag.Anchor{Turn: 1, Item: n}}
+		st := &ragStreamState{}
+		downstreamWindow(h, &a, st)
+		if a.Anchor.Quote != "乙" || len(st.recall) != 2 || st.recall[0].ArticleID != "2" || st.recall[1].ArticleID != "3" {
+			t.Fatal(a.Anchor, st.recall)
+		}
+	}
+}
+
+func TestReferenceNumberIsScopedToSourceTurn(t *testing.T) {
+	h := []*entity.Message{{Role: "user"}, {Role: "assistant", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{{ArticleID: "1", ArticleTitle: "甲"}}},
+		{Role: "user"}, {Role: "assistant", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{{ArticleID: "2", ArticleTitle: "乙"}}}}
+	for _, turn := range []int{0, 1, 2, 3} {
+		a := rag.Assessment{ContextSufficient: true, RelatedTurns: []int{1, 2}, SourceTurn: turn, Target: "历史资料1"}
+		st := &ragStreamState{}
+		downstreamWindow(h, &a, st)
+		switch turn {
+		case 1, 2:
+			if st.selectedSource == nil || st.selectedSource.ArticleID != h[2*turn-1].ReferencedChunks[0].ArticleID || len(st.recall) != 1 {
+				t.Fatal(turn, st.recall)
+			}
+		default:
+			if a.Action() != rag.ActionClarify || st.selectedSource != nil {
+				t.Fatal(turn, a)
+			}
+		}
+	}
+}

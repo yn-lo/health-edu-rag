@@ -29,7 +29,8 @@ decision 仅选一个 action：
 - out_of_scope：与健康及医院服务完全无关。只填 action。
 先把追问接回最近相关的患者原话。即使上次没答成，能还原主题就选 understood。询问名称时把用途、外观或所在步骤写入问题，不要求患者先说出名称。
 追问数量、时长、操作顺序、适用条件、资料是否提及某事时，沿用已知主题查证。不同格式要求不算多个诉求。
-历史中只有已回答的助手消息可以定位。display_items 是该轮可辨认的列表项数，省略表示没有可定位的列表。患者曾要求列举、历史资料编号、拒答和澄清都不能证明已有列表。
+把历史分为患者提供的事实、助手展示的正文和该轮的资料目录。reference_titles 只用于按编号选文，不能当成患者说过或助手列过的内容。
+display_items 是已回答正文可定位的列表项数，省略表示无列表。患者曾要求列举、历史资料编号、拒答和澄清都不能证明已有列表。
 按序号追问也必须指定真实展示的 source_turn 和 item，不能按常识猜名称。没有对应列表时选 unresolved_reference 和 missing=display。
 understood 的字段规则：
 requests 数组每项只含 question、purpose、topic、stage。question 写成独立问题，保留人物、术式、阶段、否定、数量和形式限制。topic 写具体主题或动作，stage 仅写患者明确的阶段。
@@ -37,9 +38,10 @@ purpose 选 education 一般说明、permission 个人能否做、repeat 原样�
 短补充接回尚未解决的原问。换人、更正或换阶段时移除旧条件，自足新问不强加历史。助手回复不能证明患者事实，不能自行补全未知前提。
 短追问优先绑定患者刚描述的主题和真实可见列表。已得到的条件保留在 question。
 无对应信息时 turns 用 []，source_turn、item、reference 用 0，quote、topic、stage 用空字符串。
-- turns 写必要历史轮号，升序，包含确认人物、术式的轮次。同人同阶段同主题追问时，source_turn 填相关的已回答轮号，无对应答复填 0。
+- turns 写必要历史轮号，升序，包含确认人物、术式的轮次。普通承接用 turns 保留语境。需要回查同人同阶段同主题的资料时，source_turn 填对应已回答轮号，否则填 0。
+问新细节、整组内容或用特征找名称时不要把主题或概括当作旧答原句，item=0 且 quote 为空。
 - 复述、改述或按旧清单定位时，source_turn 填实际展示轮号，item 填所指序号，末项用 -1。无序号时 item 填 0，另填 quote 为去掉引用标记的连续原话。询问某项细节是 followup。
-- 明确指向历史“资料几”时 reference 填对应编号，列表序号不是资料编号。
+- 仅当患者明说“资料几”时，按该轮 reference_titles 的顺序填 reference（从 1 起），source_turn 指向该轮。提到材料、手册或列表序号均不能据此选定资料编号。
 示例 {"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"display"}}
 示例 {"safety_review_required":false,"decision":{"action":"understood","turns":[1],"source_turn":1,
 "item":2,"quote":"","reference":0,
