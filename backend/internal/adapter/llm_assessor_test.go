@@ -338,3 +338,15 @@ func TestMultiQuestionOriginsMustBeDistinctOrderedAndVerbatim(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleQuestionAcceptsOnlyEmptyOrEntireOrigin(t *testing.T) {
+	const message = "把刚才的解释简化一下"
+	d := decision{Requests: []rag.Request{{Question: message, Purpose: "rephrase"}}}
+	for _, origins := range [][]string{nil, {message}, {"刚才"}, {"新问题"}, {message, message}} {
+		d.Origins = origins
+		want := len(origins) == 0 || (len(origins) == 1 && origins[0] == message)
+		if d.validOrigins(message) != want {
+			t.Fatal(origins)
+		}
+	}
+}

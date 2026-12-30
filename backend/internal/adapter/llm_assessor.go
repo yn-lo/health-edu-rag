@@ -271,7 +271,9 @@ func (d decision) plan(message string, a *rag.Assessment) {
 	}
 	a.RelatedTurns = d.Turns
 	a.SubjectTurns = d.SubjectTurns
-	a.Origins = d.Origins
+	if len(d.Requests) > 1 {
+		a.Origins = d.Origins
+	}
 	a.SourceTurn = d.SourceTurn
 	if d.Reference != 0 {
 		a.Target = fmt.Sprintf("历史资料%d", d.Reference)
@@ -356,7 +358,7 @@ func (d decision) planIssue(input rag.AssessInput) string {
 
 func (d decision) validOrigins(message string) bool {
 	if len(d.Requests) <= 1 {
-		return len(d.Origins) == 0
+		return len(d.Origins) == 0 || (len(d.Origins) == 1 && d.Origins[0] == message)
 	}
 	if len(d.Origins) != len(d.Requests) {
 		return false
