@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["action", "safety_review_required", "turns", "source_turn", "item", "requests", "missing"],
+  "required": ["action", "safety_review_required", "turns", "source_turn", "item", "quote", "reference", "requests", "missing", "progress"],
   "properties": {
     "action": {"type": "string", "enum": ["understood", "clarify", "out_of_scope"]},
     "safety_review_required": {"type": "boolean"},
@@ -9,14 +9,14 @@
     "source_turn": {"type": "integer", "minimum": 0},
     "item": {"type": "integer", "minimum": -1},
     "quote": {"type": "string", "maxLength": 500},
-    "reference": {"type": "integer", "minimum": 1},
+    "reference": {"type": "integer", "minimum": 0},
     "requests": {
       "type": "array",
       "maxItems": 10,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["question", "purpose"],
+        "required": ["question", "purpose", "topic", "stage"],
         "properties": {
           "question": {"type": "string", "minLength": 1},
           "purpose": {"type": "string", "enum": ["education", "permission", "repeat", "rephrase", "followup"]},
