@@ -10,7 +10,7 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-const matched = `{"items":[{"state":"answered","claims":[{"text":"周一开放","refs":[1]}]}]}`
+const matched = `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[1]}]}]}`
 
 type sequenceReview struct {
 	calls   []rag.ReviewInput
@@ -37,8 +37,8 @@ func TestDirectAnswerUsesFreshEvidence(t *testing.T) {
 		body, reason string
 		review       bool
 	}{
-		{matched, "", true}, {`{"items":[{"state":"unsupported"}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
-		{`{"items":[{"state":"answered","claims":[{"text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","claims":[{"text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
+		{matched, "", true}, {`{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
+		{`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
 	} {
 		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}}
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "其他窗口"}}}

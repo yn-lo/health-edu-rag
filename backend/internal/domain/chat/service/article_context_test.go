@@ -22,7 +22,7 @@ func TestArticleContextKeepsParagraphNumbersAndVersions(t *testing.T) {
 	if len(docs) != 2 || strings.Count(docs[0], "《准备》") != 1 || !strings.Contains(docs[0], "[资料2]\n乙") || !strings.Contains(docs[1], "[资料4]") {
 		t.Fatal(docs)
 	}
-	draft, stop := assembleDraft(`{"items":[{"state":"answered","claims":[{"text":"乙","refs":[2]}]}]}`, rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}, got)
+	draft, stop := assembleDraft(`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[2]}]}]}`, rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}, got)
 	if stop != "" || len(draft.used) != 1 || draft.used[0].ChunkID != "11" {
 		t.Fatal(draft, stop)
 	}

@@ -29,6 +29,7 @@ type ChatRequest struct {
 	UserMessage      string    // 当前用户问题
 	ContextChunks    []string  // 检索到的知识切片内容
 	Plan             string
+	Schema           string
 	ResolvedQuestion string
 }
 
@@ -65,9 +66,7 @@ func (c *Client) streamChatOne(ctx context.Context, req ChatRequest) (<-chan Str
 	}
 	request := c.chatRequest(c.cfg.ChatModel, buildChatMessages(sanitizeChatRequest(req)))
 	if len(req.ContextChunks) > 0 {
-		request.ResponseFormat = &openai.ChatCompletionResponseFormat{
-			Type: openai.ChatCompletionResponseFormatTypeJSONObject,
-		}
+		request.ResponseFormat = responseFormat(req.Schema)
 	}
 	// 带依据的问答默认降低采样随机性。保留管理员显式指定的采样参数。
 	if _, configured := c.params["temperature"]; len(req.ContextChunks) != 0 && !configured {

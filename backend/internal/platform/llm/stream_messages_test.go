@@ -276,3 +276,34 @@ func TestStrictJSONSchemaAndLength(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestStreamSendsDraftSchema(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false}`
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Format struct {
+				Type string
+				Spec struct {
+					Strict bool
+					Schema json.RawMessage
+				} `json:"json_schema"`
+			} `json:"response_format"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Format.Type != "json_schema" || !req.Format.Spec.Strict || string(req.Format.Spec.Schema) != schema {
+			t.Errorf("unexpected format: %+v", req.Format)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}, "test-model")
+	ch, err := c.StreamChat(t.Context(), ChatRequest{UserMessage: "问题", ContextChunks: []string{"依据"}, Schema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := <-ch; !last.Done || last.Err != nil {
+		t.Fatal(last)
+	}
+}

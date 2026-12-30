@@ -1,6 +1,7 @@
 package service
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -11,24 +12,29 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
+//go:embed draft.schema.json
+var draftSchema string
+
 type draftItem struct {
-	State  string
-	Claims []draftClaim
+	PatientStatus string `json:"patient_status"`
+	State         string
+	Claims        []draftClaim
 }
 
 func (item *draftItem) UnmarshalJSON(data []byte) error {
 	type wire draftItem
-	return rag.DecodeDecision(string(data), (*wire)(item), []string{"state"}, "claims")
+	return rag.DecodeDecision(string(data), (*wire)(item), []string{"state", "patient_status", "claims"})
 }
 
 type draftClaim struct {
+	Kind string `json:"kind"`
 	Text string `json:"text"`
 	Refs []int  `json:"refs"`
 }
 
 func (claim *draftClaim) UnmarshalJSON(data []byte) error {
 	type wire draftClaim
-	return rag.DecodeDecision(string(data), (*wire)(claim), []string{"text", "refs"})
+	return rag.DecodeDecision(string(data), (*wire)(claim), []string{"kind", "text", "refs"})
 }
 
 type draftPlan struct {
@@ -78,11 +84,35 @@ func (d *boundDraft) bind(item draftItem, chunks []rag.Chunk, indices map[int]in
 	return strings.Join(lines, "\n"), len(lines) > 0
 }
 
-func (item draftItem) matches(task rag.Request, anchor *rag.Anchor, text string) bool {
-	if task.Conditional() {
-		return item.State == "conditional"
+// 个人能否做只允许说明一条适用条件，模型不能再附加许可。
+func (item draftItem) validFor(task rag.Request) bool {
+	switch item.State {
+	case "answered":
+		return !task.Conditional() && item.PatientStatus == "not_applicable" &&
+			!slices.ContainsFunc(item.Claims, func(c draftClaim) bool { return c.Kind != "fact" })
+	case "conditional":
+		return len(item.Claims) == 1 && item.Claims[0].Kind == "prerequisite" &&
+			slices.Contains([]string{"met", "unmet", "unknown"}, item.PatientStatus)
+	case "needs_context", "unsupported":
+		return len(item.Claims) == 0 && item.PatientStatus == "not_applicable"
+	default:
+		return false
 	}
-	return task.Purpose != "repeat" || anchor != nil && displayText(text) == anchor.Quote
+}
+
+func (d *boundDraft) answerItem(item draftItem, task rag.Request, anchor *rag.Anchor, chunks []rag.Chunk,
+	indices map[int]int) (string, bool) {
+	text, ok := d.bind(item, chunks, indices)
+	if !ok {
+		return "", false
+	}
+	if task.Purpose == "repeat" {
+		return text, item.State == "answered" && anchor != nil && displayText(text) == anchor.Quote
+	}
+	if item.PatientStatus == "unknown" || item.PatientStatus == "unmet" {
+		text += "\n请先与负责您的医护人员确认是否符合上述条件。"
+	}
+	return text, true
 }
 
 func assembleDraft(raw string, a rag.Assessment, chunks []rag.Chunk) (draft boundDraft, stop string) {
@@ -96,26 +126,24 @@ func assembleDraft(raw string, a rag.Assessment, chunks []rag.Chunk) (draft boun
 	reason := constants.RejectReasonNoKnowledge
 	for i, item := range result.Items {
 		task := a.Requests[i]
+		if !item.validFor(task) {
+			return boundDraft{}, constants.RejectReasonReviewRejected
+		}
 		var text string
 		switch item.State {
 		case "answered", "conditional":
 			var ok bool
-			text, ok = draft.bind(item, chunks, indices)
-			if !ok || !item.matches(task, a.Anchor, text) {
+			text, ok = draft.answerItem(item, task, a.Anchor, chunks, indices)
+			if !ok {
 				return boundDraft{}, constants.RejectReasonReviewRejected
 			}
 		case "needs_context", "unsupported":
-			if len(item.Claims) > 0 {
-				return boundDraft{}, constants.RejectReasonReviewRejected
-			}
 			if item.State == "needs_context" {
 				reason = constants.RejectReasonClarify
 				text = fmt.Sprintf("第%d项还需确认具体情况，暂时无法判断。", i+1)
 			} else {
 				text = fmt.Sprintf("第%d项在当前院内资料中没有足够依据。", i+1)
 			}
-		default:
-			return boundDraft{}, constants.RejectReasonReviewRejected
 		}
 		parts = append(parts, text)
 	}

@@ -222,11 +222,11 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 				}
 				refs = append(refs, n)
 			}
-			body, err := json.Marshal([]draftClaim{{Text: citeMarkerRe.ReplaceAllString(text, ""), Refs: refs}})
+			body, err := json.Marshal([]draftClaim{{Kind: "fact", Text: citeMarkerRe.ReplaceAllString(text, ""), Refs: refs}})
 			if err != nil {
 				panic(err)
 			}
-			ch <- llm.StreamChunk{Token: `{"items":[{"state":"answered","claims":` + string(body) + `}]}`}
+			ch <- llm.StreamChunk{Token: `{"items":[{"state":"answered","patient_status":"not_applicable","claims":` + string(body) + `}]}`}
 		}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}

@@ -41,6 +41,16 @@ func (c *Client) CompleteJSON(
 	})
 }
 
+func responseFormat(schema string) *openai.ChatCompletionResponseFormat {
+	format := &openai.ChatCompletionResponseFormat{Type: openai.ChatCompletionResponseFormatTypeJSONObject}
+	if schema != "" {
+		format.Type = openai.ChatCompletionResponseFormatTypeJSONSchema
+		format.JSONSchema = &openai.ChatCompletionResponseFormatJSONSchema{
+			Name: "decision", Strict: true, Schema: json.RawMessage(schema)}
+	}
+	return format
+}
+
 // completeJSONOne 用本客户端完成一次结构化输出调用。
 func (c *Client) completeJSONOne(
 	ctx context.Context, systemPrompt, userContent string, timeout time.Duration, schema string,
@@ -59,13 +69,7 @@ func (c *Client) completeJSONOne(
 	}
 	// 与流式回答共享供应商参数，仅覆盖输出格式和温度。
 	req := c.chatRequest(c.cfg.ChatModel, msgs)
-	format := &openai.ChatCompletionResponseFormat{Type: openai.ChatCompletionResponseFormatTypeJSONObject}
-	if schema != "" {
-		format.Type = openai.ChatCompletionResponseFormatTypeJSONSchema
-		format.JSONSchema = &openai.ChatCompletionResponseFormatJSONSchema{
-			Name: "decision", Strict: true, Schema: json.RawMessage(schema)}
-	}
-	req.ResponseFormat = format
+	req.ResponseFormat = responseFormat(schema)
 	// 判定/审查任务锁定低温，保证结构化输出与风险判定的确定性。
 	req.Temperature = judgeTemperature
 	resp, err := c.chat.CreateChatCompletion(ctx, req)

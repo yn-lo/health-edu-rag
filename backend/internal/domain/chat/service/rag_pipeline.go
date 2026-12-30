@@ -135,6 +135,7 @@ func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query stri
 	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
 		ContextChunks:    evidence,
+		Schema:           draftSchema,
 		ResolvedQuestion: assessment.ResolvedQuestion, Plan: plan,
 	})
 	if err != nil {
