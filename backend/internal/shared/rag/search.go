@@ -43,7 +43,6 @@ type DepartmentResolver interface {
 // 字段对齐 GET /api/chat/conversations/{id}/messages 响应中的 references。
 type Chunk struct {
 	Index                int     `json:"-"`
-	SourceIDs            []int64 `json:"-"` // 归并前的本轮切片，用于补检相邻原文。
 	ApplicablePopulation string  `json:"-"`
 	ChunkID              string  `json:"chunk_id"`
 	ArticleVersion       int     `json:"article_version"`
@@ -59,11 +58,10 @@ type Chunk struct {
 
 // SearchQuery 检索请求。
 type SearchQuery struct {
-	NeighborsOf  []Chunk // 有明确上下文缺口时的本轮命中
-	SummaryTitle string  // 仅从患者原话中的完整首页摘要问句提取，不接受模型填充
-	Query        string  // 改写后的 Standalone Question
-	DeptID       *int64  // 限定科室范围；nil 表示不限定
-	TopK         int     // 检索数量
+	SummaryTitle string // 仅从患者原话中的完整首页摘要问句提取，不接受模型填充
+	Query        string // 改写后的 Standalone Question
+	DeptID       *int64 // 限定科室范围；nil 表示不限定
+	TopK         int    // 检索数量
 }
 
 // KnowledgeSearcher 跨域：wiki 域实现。

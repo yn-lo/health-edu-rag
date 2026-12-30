@@ -78,16 +78,6 @@ func TestHomeQuestions(t *testing.T) {
 	}
 	checkSource(1, "示例", 1)
 	checkSource(2, "示例", 0)
-	var anchor int64
-	if err := e2ePool.QueryRow(t.Context(), "SELECT id FROM article_chunks WHERE article_id=$1", articleID).Scan(&anchor); err != nil {
-		t.Fatal(err)
-	}
-	for dept, want := range map[int64]int{1: 1, 2: 0} {
-		hits, err := chunks.Adjacent(t.Context(), dept, []int64{anchor})
-		if err != nil || len(hits) != want {
-			t.Fatalf("adjacent %d: %v %v", dept, len(hits), err)
-		}
-	}
 	checkSource(1, "未审稿", 0)
 	check(own, "《示例》讲了哪几点？")
 	check(other)

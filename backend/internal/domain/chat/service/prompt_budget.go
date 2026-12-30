@@ -121,7 +121,7 @@ func chunkContents(chunks []rag.Chunk) []string {
 	return out
 }
 
-// 保持文章首次命中顺序，片段编号留到审核结束后再换成展示编号。
+// 保持文章首次命中顺序，生成之前按文章合并片段。
 func orderedEvidence(chunks []rag.Chunk) []rag.Chunk {
 	order := map[string]int{}
 	for _, c := range chunks {
@@ -173,7 +173,6 @@ func groupChunksByArticle(chunks []rag.Chunk) []rag.Chunk {
 					sep = "\n【原文不连续】\n"
 				}
 				merged.Content += sep + c.Content
-				merged.SourceIDs = append(merged.SourceIDs, c.SourceIDs...)
 				merged.Score = max(merged.Score, c.Score)
 				merged.VecScore = max(merged.VecScore, c.VecScore)
 				if c.ContentRisk == contentRiskHigh {
@@ -198,7 +197,7 @@ func numberedEvidence(evidence []string) []string {
 }
 
 // 伪造或残缺编号使整篇失效。按首次引用顺序同时重排正文和来源。
-func normalizeCitations(answer string, chunks []rag.Chunk) (string, []entity.Reference) {
+func normalizeCitations(answer string, chunks []rag.Chunk) (string, []rag.Chunk) {
 	matches := citeMarkerRe.FindAllStringSubmatchIndex(answer, -1)
 	if len(matches) == 0 || len(matches) != strings.Count(answer, "[资料") {
 		return "", nil
@@ -221,7 +220,7 @@ func normalizeCitations(answer string, chunks []rag.Chunk) (string, []entity.Ref
 		last = m[1]
 	}
 	text.WriteString(answer[last:])
-	return text.String(), toEntityRefs(used)
+	return text.String(), used
 }
 
 // toEntityRefs 将 rag.Chunk 转换为 entity.Reference（持久化到 messages.referenced_chunks）。
@@ -251,12 +250,4 @@ func deptIDPtr(selectedDeptID *int64, conv *entity.Conversation) *int64 {
 		return conv.LockedDeptID
 	}
 	return nil
-}
-
-func estimateChunks(chunks []rag.Chunk) int {
-	total := 0
-	for _, doc := range numberedEvidence(chunkContents(chunks)) {
-		total += estimateTokens(doc)
-	}
-	return total
 }

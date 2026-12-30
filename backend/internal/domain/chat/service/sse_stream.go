@@ -39,9 +39,6 @@ type ragStreamState struct {
 	previousClarification      bool
 	presearch                  []rag.Chunk
 	retrievalFailed            bool
-	supplemented               bool
-	systemPrompt               string
-	promptSelection            rag.SystemPromptSelection
 	selectedSource             *entity.Reference
 	historySources             []entity.Reference
 	turnID, userMsgID, aiMsgID uuid.UUID

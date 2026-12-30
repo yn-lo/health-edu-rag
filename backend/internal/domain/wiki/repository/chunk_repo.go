@@ -302,24 +302,3 @@ func (r *ChunkRepo) SummaryByTitle(ctx context.Context, deptID int64, title stri
 	}
 	return hits, nil
 }
-
-// Adjacent 仅补查仍可读的同版本相邻切片。锚点来自本轮向量检索，不接受模型指定 ID。
-func (r *ChunkRepo) Adjacent(ctx context.Context, deptID int64, ids []int64) ([]ChunkSearchHit, error) {
-	args := []any{ids}
-	visibility := deptVisibilitySQL([]int64{deptID}, &args)
-	sql := `SELECT ` + chunkSearchColumns + `, 0::float8
-    FROM article_chunks c JOIN articles a ON a.id=c.article_id
-    WHERE c.is_active AND c.content<>'' AND NOT a.is_deleted
-      AND c.version=a.published_version AND a.published_version>0
-      AND (a.status='published' OR (a.status='pending' AND a.published_at IS NOT NULL))
-      AND EXISTS (SELECT 1 FROM article_chunks anchor WHERE anchor.id=ANY($1)
-        AND anchor.is_active AND anchor.article_id=c.article_id AND anchor.version=c.version
-        AND c.chunk_index BETWEEN anchor.chunk_index-1 AND anchor.chunk_index+1)
-      AND ` + readableSnapshotSQL + ` AND ` + visibility
-	rows, err := postgres.Q(ctx, r.pool).Query(ctx, sql, args...)
-	if err != nil {
-		return nil, fmt.Errorf("load adjacent chunks: %w", err)
-	}
-	defer rows.Close()
-	return scanChunkSearchHits(rows)
-}

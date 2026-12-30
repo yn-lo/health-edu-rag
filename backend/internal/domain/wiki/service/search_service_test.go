@@ -21,9 +21,8 @@ import (
 
 // mockChunkSearcher 模拟 ChunkSearcher，按预设返回向量命中或错误。
 type mockChunkSearcher struct {
-	adjacent []repository.ChunkSearchHit
-	vecHits  []repository.ChunkSearchHit
-	vecErr   error
+	vecHits []repository.ChunkSearchHit
+	vecErr  error
 	// 记录调用参数用于断言
 	lastVecTopK      int
 	lastVecDepts     []int64
@@ -839,25 +838,5 @@ func TestSummaryMustNotFallBackToSimilarArticles(t *testing.T) {
 	})
 	if err != nil || len(hits) != 0 || chunks.lastVecTopK != 0 {
 		t.Fatalf("unexpected summary fallback: %v, %v", hits, err)
-	}
-}
-
-func (m *mockChunkSearcher) Adjacent(_ context.Context, _ int64, _ []int64) ([]repository.ChunkSearchHit, error) {
-	return m.adjacent, m.vecErr
-}
-
-func TestExpansionRequiresLiveSeeds(t *testing.T) {
-	repo := &mockChunkSearcher{adjacent: []repository.ChunkSearchHit{
-		makeArticleHit(3, 1, 2, 0), makeArticleHit(1, 1, 0, 0), makeArticleHit(2, 1, 1, 0),
-	}}
-	svc := &SearchService{chunks: repo}
-	seeds := []rag.Chunk{{ArticleID: "1", SourceIDs: []int64{2}, Score: 0.91}}
-	hits, err := svc.adjacent(t.Context(), 1, seeds)
-	if err != nil || len(hits) != 3 || hits[0].Index != 2 || hits[0].Score != seeds[0].Score {
-		t.Fatalf("invalid expansion %+v %v", hits, err)
-	}
-	repo.adjacent = repo.adjacent[:2]
-	if _, err := svc.adjacent(t.Context(), 1, seeds); err == nil {
-		t.Fatal("stale anchor accepted")
 	}
 }

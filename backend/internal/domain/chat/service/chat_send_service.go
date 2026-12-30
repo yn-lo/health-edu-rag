@@ -275,7 +275,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v3")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v4")
 }
 
 // proceedAfterAssessment 在统一理解与审查之后执行动作分流：
@@ -285,17 +285,6 @@ func (s *ChatSendService) proceedAfterAssessment(
 	assessment rag.Assessment, history []*entity.Message, st *ragStreamState,
 ) error {
 	action := assessment.Action()
-	// 安全分流优先。缺少个人细节时，仅对有独立检索问题的宣教和院内流程咨询查资料。
-	supplement := st.previousClarification && assessment.Relation == "supplement"
-	if action == rag.ActionClarify && assessment.ClarificationQuestion != "subject" &&
-		(!s.clarificationEnabled || supplement) &&
-		(assessment.Intent == rag.IntentPatientEducation || assessment.Intent == rag.IntentProcessInquiry) &&
-		strings.TrimSpace(assessment.StandaloneQuery) != "" {
-		slog.InfoContext(ctx, "chat: proceeding to conditional retrieval",
-			"intent", assessment.Intent, "after_clarification", st.previousClarification)
-		action = rag.ActionRetrieve
-		assessment.RecommendedAction, assessment.ContextSufficient = action, true
-	}
 	if action == rag.ActionEmergency {
 		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
 		if err := out.Write(EventNotice, notice); err != nil {
@@ -326,9 +315,8 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	st.previousClarification = s.clarificationEnabled && lastAssistantWasClarification(history)
 	// 可见历史用于理解。历史引用随快照传递，不参与本轮证据编号。
 	history = visibleHistory(history)
-	st.systemPrompt, st.promptSelection = s.buildSystemPrompt(ctx)
 	// 预留判定协议及本轮证据的空间，历史从最近一轮起保留。
-	budget := generationBudget(st.systemPrompt, in.Message) - decisionOverhead
+	budget := generationBudget("", in.Message) - decisionOverhead
 	history = trimHistoryForTokens(history, in.Message, budget/2)
 	assessment, err := s.presearchAndDecide(ctx, in, sess, out, st, history, budget)
 	if err != nil {
@@ -346,7 +334,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	}
 	if strings.HasPrefix(assessment.Target, "历史资料") {
 		st.selectedSource = selectHistoryArticle(related, assessment.Target)
-		if st.selectedSource == nil || assessment.Task == "repeat" {
+		if st.selectedSource == nil {
 			return nil, rag.Assessment{}, fmt.Errorf("%w: invalid history reference", rag.ErrAssessmentInvalid)
 		}
 	}
@@ -486,6 +474,10 @@ func (s *ChatSendService) dispatchByAssessment(
 		return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.SystemErrorMessage(),
 			constants.ResultRejected, constants.RejectReasonRetrievalError, st)
 	}
+	if action == rag.ActionUnsupported {
+		return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.NoKnowledgeMessage(),
+			constants.ResultRejected, constants.RejectReasonNoKnowledge, st)
+	}
 	if action == rag.ActionClarify {
 		if !s.clarificationEnabled {
 			return s.handleFixedReply(ctx, in, sess, out, "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
@@ -522,7 +514,7 @@ func assessmentCrisisKeywords(a rag.Assessment) []string {
 	return []string{llmSelfHarmMarker}
 }
 
-// decisionOverhead 留出判定指令、逐项匹配格式和 JSON 封装的估算空间。
+// decisionOverhead 留出判定指令、风险字段和 JSON 封装的估算空间。
 const decisionOverhead = 4500
 
 func (s *ChatSendService) presearchAndDecide(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
@@ -551,22 +543,8 @@ func (s *ChatSendService) presearchAndDecide(ctx context.Context, in StreamInput
 		return rag.Assessment{}, fmt.Errorf("%w: no room for evidence", rag.ErrAssessmentInvalid)
 	}
 	turns := toAssessTurns(history)
-	budget -= estimateChunks(st.presearch)
-	for i := len(history) - 1; i >= 0; i-- {
-		for n, ref := range history[i].ReferencedChunks {
-			if ref.Content == "" {
-				continue
-			}
-			text := fmt.Sprintf("历史资料%d：%s", n+1, ref.Content)
-			cost := estimateTokens(text)
-			if cost <= budget {
-				turns[i].References = append(turns[i].References, text)
-				budget -= cost
-			}
-		}
-	}
 	input := rag.AssessInput{Message: in.Message, Department: sess.DeptName, History: turns,
-		Evidence: numberedEvidence(chunkContents(st.presearch)), SystemPrompt: st.systemPrompt,
+		Evidence:             numberedEvidence(chunkContents(st.presearch)),
 		ClarificationEnabled: s.clarificationEnabled && !st.previousClarification}
 	s.writeStage(ctx, out, StageUnderstanding)
 	started = time.Now()

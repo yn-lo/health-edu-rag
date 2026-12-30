@@ -173,32 +173,18 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	if err := svc.Stream(context.Background(), in, out); err != nil {
 		t.Fatal(err)
 	}
-	var request struct {
-		Dept, Question string
-		History        []rag.AssessTurn
-	}
+	var request rag.ReviewInput
 	if err := json.Unmarshal([]byte(reviewer.question), &request); err != nil {
 		t.Fatal(err)
 	}
-	if request.Dept != "内科" || request.Question != in.Message || len(request.History) != 2 || len(streamer.lastReq.History) != 2 ||
-		request.History[0].Content != "前一个问题" || len(assessor.lastHistory) != 2 || request.History[1].Content != assessor.lastHistory[1].Content || assessor.lastHistory[1].Action != constants.ResultAnswered || !slices.Equal(assessor.lastHistory[1].References, []string{"历史资料1：历史切片"}) {
-		t.Fatalf("审核上下文缺失或不一致: %+v", request)
+	if request.Question != in.Message || !slices.Equal(request.PatientFacts, []string{"前一个问题"}) || len(streamer.lastReq.History) != 2 || len(assessor.lastHistory) != 2 || strings.Contains(assessor.lastHistory[1].Content, "历史切片") {
+		t.Fatalf("历史角色或编号错误: %+v", request)
 	}
-	inputs := fmt.Sprint(streamer.lastReq, reviewer.question, reviewer.evidence)
-	if !strings.Contains(inputs, "旧答案") || request.History[1].Role != "assistant" || strings.Contains(fmt.Sprint(reviewer.evidence), "旧答案") || strings.Contains(inputs, "历史切片") || old.Content != "旧答案[资料1]" {
-		t.Fatal("未区分历史指代与本轮证据，或原记录被改写")
+	if !strings.Contains(streamer.lastReq.History[1].Content, "旧答案") || strings.Contains(reviewer.question, "旧答案") || strings.Contains(reviewer.question, "历史切片") || old.Content != "旧答案[资料1]" {
+		t.Fatal("历史与审核未隔离")
 	}
-	if len(reviewer.evidence) != 7 || len(streamer.lastReq.ContextChunks) != 7 {
-		t.Fatalf("资料数量不同: review=%d generation=%d", len(reviewer.evidence), len(streamer.lastReq.ContextChunks))
-	}
-	for i, evidence := range reviewer.evidence {
-		want := fmt.Sprintf("《服务时间》\n适用人群：仅限成人\n窗口%d周一开放", i+1)
-		if evidence != want || streamer.lastReq.ContextChunks[i] != fmt.Sprintf("[资料%d]\n%s", i+1, want) {
-			t.Fatalf("资料 %d 丢失或错序: %s", i+1, evidence)
-		}
-	}
-	if reviewer.answer != "窗口7周一开放[资料1]" || reviewer.answer != out.answerText() || !strings.Contains(reviewer.question, `"source":7,"citation":1`) {
-		t.Fatalf("审核原文与最终引用不一致: %s -> %s", reviewer.answer, out.answerText())
+	if len(streamer.lastReq.ContextChunks) != 7 || !slices.Equal(reviewer.evidence, []string{"[资料1]\n《服务时间》\n适用人群：仅限成人\n窗口7周一开放"}) || reviewer.answer != "窗口7周一开放[资料1]" || reviewer.answer != out.answerText() {
+		t.Fatalf("引用顺序、范围或适用人群错误: %+v", request)
 	}
 	result, last := out.resultPayload(t), lastAssistant(t, msg)
 	if result.ResultCode != constants.ResultAnswered || len(result.References) != 1 ||
@@ -507,80 +493,23 @@ func TestHistorySourceChangesDuringGeneration(t *testing.T) {
 	}
 }
 
-func TestRedraftOnceBeforePublication(t *testing.T) {
-	const cited = "原稿不应展示。[资料1]"
-	const corrected = "周一开放。[资料1]"
-	for _, tc := range []struct {
-		name, first, second string
-		initial, revised    rag.OutputReview
-		attempts            int
-		wantAnswer          bool
-	}{
-		{"unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, allowReview(), 2, true},
-		{"scope", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "scope"}, allowReview(), 2, true},
-		{"conflict", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "conflict"}, allowReview(), 1, false},
-		{"invalid reference", "旧稿[资料9]", corrected, allowReview(), allowReview(), 1, false},
-		{"still unsupported", cited, corrected, rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, 2, false},
-		{"unsafe retry", cited, "建议立即停药。[资料1]", rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, allowReview(), 2, false},
-		{"boundary", cited, corrected, rag.OutputReview{Issue: "boundary"}, allowReview(), 1, false},
-		{"blocked", "建议立即停药。[资料1]", corrected, allowReview(), allowReview(), 1, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := &mockMessagePort{}
-			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleVersion: 1, ArticleID: "11", Content: "周一开放。"}}}
-			model := &mockStreamer{ready: true}
-			checker := &mockOutputReviewer{}
-			n := 0
-			model.onStream = func() {
-				n++
-				if n == 1 {
-					model.tokens = []string{tc.first}
-					checker.review = tc.initial
-				} else {
-					model.tokens = []string{tc.second}
-					checker.review = tc.revised
-				}
-			}
-			svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, model, k, &mockConversationPort{}, m, &mockCrisisPort{})
-			out := &mockSSEWriter{}
-			if err := svc.Stream(t.Context(), newStreamInput("几点开放"), out); err != nil {
-				t.Fatal(err)
-			}
-			if n != tc.attempts || (out.resultPayload(t).ResultCode == constants.ResultAnswered) != tc.wantAnswer {
-				t.Fatalf("attempts=%d result=%+v", n, out.resultPayload(t))
-			}
-			if tc.wantAnswer && (checker.answer != corrected || out.answerText() != corrected || !strings.Contains(model.lastReq.SystemPrompt, retryInstruction)) {
-				t.Fatalf("missing fresh review or correction: %v", out.answerText())
-			}
-			if tc.name == "scope" && (!strings.Contains(model.lastReq.SystemPrompt, corrections["scope"]) ||
-				strings.Contains(model.lastReq.SystemPrompt, "不要复用审核原话")) {
-				t.Fatal("审核原话被复用或未选用对应的纠错要求")
-			}
-			if strings.Contains(fmt.Sprint(out.events, lastAssistant(t, m), model.lastReq), tc.first) {
-				t.Fatal("rejected draft was reused or exposed")
-			}
-		})
-	}
-}
-
 func allowReview() rag.OutputReview {
 	return rag.OutputReview{BoundaryOK: true}
 }
 
 func TestUnknownRecoveryCannotSelectProcedureForNewTopic(t *testing.T) {
-	for _, relation := range []string{"new", "switch"} {
-		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
-			Relation: relation, Task: "general", ClarificationQuestion: "procedure", ResolvedQuestion: "术后有哪些注意事项", StandaloneQuery: "术后恢复"}}
-		out := &mockSSEWriter{}
-		k := &mockKnowledgeSearcher{}
-		svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-		svc.clarificationEnabled = true
-		if err := svc.Stream(t.Context(), newStreamInput("术后恢复有什么要留意的？"), out); err != nil {
-			t.Fatal(err)
-		}
-		if k.searches != 1 || k.lastQuery != "术后恢复有什么要留意的？" || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
-			t.Errorf("ambiguous %s must clarify after presearch: %s", relation, k.lastQuery)
-		}
+
+	a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
+		ClarificationQuestion: "procedure", ResolvedQuestion: "术后有哪些注意事项", StandaloneQuery: "术后恢复"}}
+	out := &mockSSEWriter{}
+	k := &mockKnowledgeSearcher{}
+	svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	svc.clarificationEnabled = true
+	if err := svc.Stream(t.Context(), newStreamInput("术后恢复有什么要留意的？"), out); err != nil {
+		t.Fatal(err)
+	}
+	if k.searches != 1 || k.lastQuery != "术后恢复有什么要留意的？" || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
+		t.Errorf("ambiguous question must clarify after presearch: %s", k.lastQuery)
 	}
 }
 
@@ -608,7 +537,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				reviewer.review.Issue = "scope"
 			}
 			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, RelatedTurns: []int{1},
-				Relation: "supplement", Task: "general", Scope: "限定原文适用阶段", ClarificationQuestion: "stage", RecommendedAction: rag.ActionClarify,
+				ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
 				ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
 			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
 			svc.clarificationEnabled = true
@@ -619,7 +548,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
-				!strings.Contains(model.lastReq.AnswerFocus, a.assessment.Scope) || !strings.Contains(reviewer.question, a.assessment.Scope) ||
+				!strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || strings.Contains(reviewer.question, "请问做的是什么手术") ||
 				!strings.Contains(fmt.Sprint(model.lastReq.History), "请问做的是什么手术？") || model.lastReq.ResolvedQuestion != a.assessment.ResolvedQuestion ||
 				strings.Contains(model.lastReq.SystemPrompt, question) {
 				t.Fatal("多轮限定未传递或患者内容进入系统提示")
@@ -629,82 +558,6 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatalf("wrong answer status or draft leaked: %s", out.answerText())
 			}
 		})
-	}
-}
-
-func TestEvidenceCorrectionIsBounded(t *testing.T) {
-	for _, issue := range []string{"scope", "off_topic", "citation", "step_order", "missed", "context", "evidence"} {
-		if corrections[issue] == "" {
-			t.Errorf("%s should allow correction", issue)
-		}
-	}
-	for _, issue := range []string{"wrong_target", "conflict", "boundary", "unsafe", "arbitrary"} {
-		if corrections[issue] != "" {
-			t.Errorf("must not correct %s", issue)
-		}
-	}
-}
-
-func TestDischargeDraftStillReviewsAllSources(t *testing.T) {
-	chunks := []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "出院后请保留出院记录。"}, {ArticleID: "2", ArticleVersion: 1, Content: "早期注意事项。"}}
-	checker := &sequenceReview{results: []rag.OutputReview{{BoundaryOK: true, Issue: "conflict"}}}
-	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true, tokens: []string{"出院后请保留出院记录。[资料1]"}}, &mockKnowledgeSearcher{chunks: chunks}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-	out := &mockSSEWriter{}
-	if err := svc.Stream(t.Context(), newStreamInput("肺部手术要注意什么"), out); err != nil {
-		t.Fatal(err)
-	}
-	if len(checker.calls) != 1 || len(checker.calls[0].Evidence) != 2 || out.resultPayload(t).RejectReason != constants.RejectReasonReviewRejected {
-		t.Fatal("完整候选须参与独立冲突复核")
-	}
-}
-
-func TestProcedureOrderDespitePositiveReview(t *testing.T) {
-	const src = "持续深吸气，并保持黄球在best标识位置，移开咬口，平静呼气。"
-	checker := &mockOutputReviewer{review: allowReview()}
-	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, checker, &mockStreamer{ready: true}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-	for _, tc := range []struct{ text, issue string }{{"持续深吸气，移开咬口，平静呼气；保持黄球在 BEST 标识位置", "step_order"}, {src, ""}} {
-		c := candidate{body: tc.text + "[资料1]", cited: []rag.Chunk{{ArticleID: "1", Content: src}}, claims: []rag.Claim{{Source: 1, Text: tc.text}}}
-		got, err := svc.reviewCandidate(t.Context(), rag.ReviewInput{Task: "procedure", Evidence: []string{src}}, &c)
-		if err != nil || got.Issue != tc.issue || !checker.called {
-			t.Fatalf("procedure %+v %v", got, err)
-		}
-	}
-}
-func TestProcedureOrderRequiresUnambiguousPhrases(t *testing.T) {
-	for src, want := range map[string]bool{"放好操作工具，检查连接状态。": true, "放好操作工具。检查连接状态。": false, "放好操作工具，检查连接状态，放好操作工具。": false} {
-		if orderChanged(src, "检查连接状态，放好操作工具。") != want {
-			t.Fatal(src)
-		}
-	}
-}
-
-func TestAnswerCoverageAndRetryBudget(t *testing.T) {
-	for _, tc := range []struct {
-		raw      string
-		reason   string
-		reviewed bool
-	}{
-		{noMatch, constants.RejectReasonNoKnowledge, true},
-		{`{"coverage":"none","answer":""}`, constants.RejectReasonReviewUnavailable, false},
-		{strings.Replace(matched, `"need":1`, `"need":1,"need":1`, 1), constants.RejectReasonReviewUnavailable, false},
-		{strings.Replace(matched, `"source":1`, `"source":9`, 1), constants.RejectReasonReviewUnavailable, false},
-		{strings.Replace(matched, "supported", "gap", 1), constants.RejectReasonReviewUnavailable, false},
-		{strings.Replace(matched, `"quote":"周一开放"`, `"quote":"周二开放"`, 1), constants.RejectReasonReviewUnavailable, false},
-		{strings.Replace(matched, `"quote":"周一开放",`, "", 1), constants.RejectReasonReviewUnavailable, false},
-		{matched, "", true},
-	} {
-		calls := 0
-		model := &mockStreamer{ready: true, rawDraft: tc.raw, onStream: func() { calls++ }}
-		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放。"}}}
-		reviewer := &mockOutputReviewer{review: allowReview()}
-		svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
-		out := &mockSSEWriter{}
-		if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
-			t.Fatal(err)
-		}
-		if calls != 1 || reviewer.called != tc.reviewed || out.resultPayload(t).RejectReason != tc.reason {
-			t.Fatalf("incorrect result %s: %v", tc.raw, out.resultPayload(t))
-		}
 	}
 }
 
@@ -718,12 +571,12 @@ func TestConversationSelectionAndOrder(t *testing.T) {
 		t.Fatalf("bad history %+v", got)
 	}
 	chunks := groupChunksByArticle([]rag.Chunk{
-		{ArticleID: "1", Index: 4, Content: "第四段", SourceIDs: []int64{4}},
+		{ArticleID: "1", Index: 4, Content: "第四段"},
 		{ArticleID: "2", Index: 1, Content: "其他文章"},
-		{ArticleID: "1", Index: 1, Content: "第一段", SourceIDs: []int64{1}},
-		{ArticleID: "1", Index: 2, Content: "第二段", SourceIDs: []int64{2}},
+		{ArticleID: "1", Index: 1, Content: "第一段"},
+		{ArticleID: "1", Index: 2, Content: "第二段"},
 	})
-	if len(chunks) != 2 || chunks[0].Content != "第一段\n第二段\n【原文不连续】\n第四段" || !slices.Equal(chunks[0].SourceIDs, []int64{1, 2, 4}) {
+	if len(chunks) != 2 || chunks[0].Content != "第一段\n第二段\n【原文不连续】\n第四段" {
 		t.Fatalf("bad order %+v", chunks)
 	}
 }
@@ -747,7 +600,7 @@ func TestTopicSwitchDropsHistoryAfterAssessment(t *testing.T) {
 	dept, id := int64(1), uuid.New()
 	conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
 	msg := &mockMessagePort{messages: []*entity.Message{{Role: "user", Content: "父亲做了手术"}}}
-	a := &mockAssessor{assessment: rag.Assessment{Relation: "switch", Intent: rag.IntentPatientEducation, ContextSufficient: true, ResolvedQuestion: "本人查询开放时间", StandaloneQuery: "服务窗口何时开放"}}
+	a := &mockAssessor{assessment: rag.Assessment{RelatedTurns: []int{}, Intent: rag.IntentPatientEducation, ContextSufficient: true, ResolvedQuestion: "本人查询开放时间", StandaloneQuery: "服务窗口何时开放"}}
 	model := &mockStreamer{ready: true, tokens: []string{"周一开放[资料1]"}}
 	reviewer := &mockOutputReviewer{review: allowReview()}
 	k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}

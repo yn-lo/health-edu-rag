@@ -2,14 +2,14 @@ package rag
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 )
 
-// 预检索后的统一理解、风险审查和起草（REQ-CHAT-007 重构）。
+// 预检索后的统一理解、风险审查和取证决策（REQ-CHAT-007 重构）。
 //
 // 设计原则：AI 负责判断，后端负责执行。
 //   - 模型输出结构化判定（意图 + 各类风险 + 是否缺关键信息 + 检索改写），不输出长篇推理；
@@ -55,62 +55,43 @@ const (
 
 // AssessInput 只序列化本轮数据，系统指令独立传递。
 type AssessInput struct {
-	Message              string       `json:"current_question"`
-	Department           string       `json:"department"`
-	History              []AssessTurn `json:"history"`
-	Evidence             []string     `json:"evidence"`
-	SystemPrompt         string       `json:"-"`
-	ClarificationEnabled bool         `json:"-"`
+	Message    string       `json:"current_question"`
+	Department string       `json:"department"`
+	History    []AssessTurn `json:"history"`
+	Evidence   []string     `json:"evidence"`
+
+	ClarificationEnabled bool `json:"-"`
 }
 
-// AssessTurn 的角色、轮号及旧资料来自服务端快照。
+// AssessTurn 的角色、轮号及引用标题来自服务端快照。
 type AssessTurn struct {
-	Turn       int      `json:"turn"`
-	Role       string   `json:"role"`
-	Content    string   `json:"content"`
-	Action     string   `json:"action,omitempty"`
-	References []string `json:"references,omitempty"`
+	Turn    int    `json:"turn"`
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	Action  string `json:"action,omitempty"`
 }
-
-// DraftInstructions 与补检后的起草协议共用，来源编号只对应本轮证据。
-const DraftInstructions = `
-你在为独立审核员提取答句。按照指定结构输出 JSON，引用标记由服务生成。历史仅帮助理解，新的编号只看本轮原文。
-items 与 needs 一一对应。need 是固定诉求序号。同一需求中无论几个要点、几份资料，都放进同一项的 claims 数组，严禁增加诉求。
-state 按以下定义判断
-supported 有直接证据。每条 claim 的 source 填片段编号整数，quote 必须从该片段逐字连续复制能直接支持答句的原文，text 写简短答句。尽量逐字摘录完整原句，先写明原文的适用人群、时间和前提，再写结论。
-不能擅自假设患者的诊断、阶段。不能删改原文的前提、对象、禁忌、数字单位、次序及同步关系。只复述时使用 target，名称列表不扩写，遵守数量和排除范围。
-gap 资料没有直接回答或不适用。claims 必须为 []，如 {"need":1,"state":"gap","claims":[]}。不能用背景知识充数。
-context 缺相邻段。conflict 同条件实质冲突。分别在 claims 里列一个或两个不同来源，text 为空字符串，quote 填入冲突或缺失上下文的原文。
-逐项核对，不要照抄示例值，不能漏掉或增加 need。`
 
 // Assessment 统一的每轮理解与审查结果。
 type Assessment struct {
-	Intent                string   `json:"intent"`
-	EmergencyRisk         string   `json:"emergency_risk"`
-	SelfHarmRisk          string   `json:"self_harm_risk"`
-	MedicalAbuse          bool     `json:"medical_abuse"`
-	PromptInjection       bool     `json:"prompt_injection"`
-	IndividualizedDx      bool     `json:"individualized_diagnosis"`
-	MedicationChange      bool     `json:"medication_change_request"`
-	OutOfDomain           bool     `json:"out_of_domain"`
-	ContextSufficient     bool     `json:"context_sufficient"`
-	Relation              string   `json:"relation"`
-	RelatedTurns          []int    `json:"related_turns"`
-	ResolvedQuestion      string   `json:"resolved_question"`
-	Task                  string   `json:"task"`
-	Needs                 []string `json:"needs"`
-	Subject               string   `json:"subject"`
-	Scope                 string   `json:"scope"`
-	Target                string   `json:"target"`
-	Conditions            []string `json:"conditions"`
+	Intent            string `json:"intent"`
+	EmergencyRisk     string `json:"emergency_risk"`
+	SelfHarmRisk      string `json:"self_harm_risk"`
+	MedicalAbuse      bool   `json:"medical_abuse"`
+	PromptInjection   bool   `json:"prompt_injection"`
+	IndividualizedDx  bool   `json:"individualized_diagnosis"`
+	MedicationChange  bool   `json:"medication_change_request"`
+	OutOfDomain       bool   `json:"out_of_domain"`
+	ContextSufficient bool   `json:"context_sufficient"`
+	RelatedTurns      []int  `json:"related_turns"`
+	ResolvedQuestion  string `json:"resolved_question"`
+
+	Target string `json:"target"`
+
 	StandaloneQuery       string   `json:"standalone_query"`
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`
 	// RecommendedAction 建议只能收紧处置，不能覆盖已有风险。
-	RecommendedAction    string          `json:"recommended_action"`
-	Draft                json.RawMessage `json:"draft"`
-	ClarificationReason  string          `json:"clarification_reason"`
-	ClarificationSources []int           `json:"clarification_sources"`
+	RecommendedAction string `json:"recommended_action"`
 }
 
 // ErrAssessmentInvalid 审查结果不可用（超时 / 网络失败 / 缺字段 / 枚举非法 / 无法解析）。
@@ -206,7 +187,7 @@ func validRisk(v string) bool {
 	}
 }
 
-// Assessor 对预检索快照进行一次决策，证据充分时同时返回待审核的结构化首稿。
+// Assessor 对预检索快照进行一次决策。
 type Assessor interface {
 	Decide(ctx context.Context, input AssessInput) (Assessment, error)
 }

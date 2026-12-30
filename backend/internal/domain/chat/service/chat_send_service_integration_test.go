@@ -7,7 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
+
 	"strings"
 	"sync"
 	"testing"
@@ -132,14 +132,11 @@ func (m *mockAssessor) Decide(_ context.Context, input rag.AssessInput) (rag.Ass
 			RecommendedAction: rag.ActionRetrieve,
 		}
 	}
-	if a.RelatedTurns == nil && len(history) > 0 && a.Relation == "" {
+	if a.RelatedTurns == nil && len(history) > 0 {
 		a.RelatedTurns = []int{1}
 	}
 	if a.StandaloneQuery == "" {
 		a.StandaloneQuery = message
-	}
-	if len(a.Needs) == 0 {
-		a.Needs = []string{message}
 	}
 	return a, nil
 }
@@ -200,30 +197,13 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 		if m.onStream != nil {
 			m.onStream()
 		}
-		raw := m.rawDraft
-		if raw == "" && len(m.tokens) > 0 && strings.TrimSpace(strings.Join(m.tokens, "")) != "" {
-			text := strings.Join(m.tokens, "")
-			source := 0
-			if markers := citeMarkerRe.FindAllStringSubmatch(text, -1); len(markers) == 1 {
-				n, err := strconv.Atoi(markers[0][1])
-				if err != nil {
-					panic(err)
-				}
-				source = n
-				text = strings.Replace(text, markers[0][0], "", 1)
+		if m.rawDraft != "" {
+			ch <- llm.StreamChunk{Token: m.rawDraft}
+		} else {
+			for _, token := range m.tokens {
+				ch <- llm.StreamChunk{Token: token}
 			}
-			var quote string
-			if source > 0 && source <= len(req.ContextChunks) {
-				parts := strings.Split(req.ContextChunks[source-1], "\n")
-				quote = parts[len(parts)-1]
-			}
-			data, err := json.Marshal(answerDraft{Items: []match{{Need: 1, State: "supported", Claims: []statement{{Text: text, Source: source, Quote: quote}}}}})
-			if err != nil {
-				panic(err)
-			}
-			raw = string(data)
 		}
-		ch <- llm.StreamChunk{Token: raw}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}
 			return
@@ -1391,8 +1371,8 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 			convID := uuid.MustParse(out.events[0].data.(map[string]string)["conversation_id"])
 			in.ConversationID, in.Message = &convID, "肺部手术"
 			assessor.assessment = rag.Assessment{
-				Intent: rag.IntentProcessInquiry, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
-				StandaloneQuery: followUp, ClarificationQuestion: "术后第几天？",
+				Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
+				StandaloneQuery: followUp, ResolvedQuestion: followUp,
 			}
 			k.chunks = []rag.Chunk{{ArticleID: "2", ChunkID: "2", ArticleVersion: 1, Content: "肺部手术资料"}}
 			reviewer.called = false
@@ -1403,7 +1383,7 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 			result := out.resultPayload(t)
 			if len(assessor.lastHistory) != 2 || assessor.lastHistory[1].Role != "assistant" || assessor.lastHistory[0].Content != "术后要注意什么" ||
 				searches != 3 || k.lastQuery != followUp || streamer.lastReq.UserMessage != in.Message ||
-				!reviewer.called || len(reviewer.evidence) != 1 || reviewer.evidence[0] != "肺部手术资料" ||
+				!reviewer.called || len(reviewer.evidence) != 1 || reviewer.evidence[0] != "[资料1]\n肺部手术资料" ||
 				result.ResultCode != constants.ResultAnswered || len(result.References) != 1 || result.References[0].ArticleID != "2" {
 				t.Fatalf("追问应结合上文重新检索，仅使用本轮资料，实际为 %+v", result)
 			}
