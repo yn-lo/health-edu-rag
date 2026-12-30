@@ -79,7 +79,7 @@ func TestStream_AnonSessionsAreIndependent(t *testing.T) {
 	svc.ring = ring
 	svc.turns = newMockTurnRegistry()
 
-	anon := StreamInput{Identity: identity.Identity{DeviceID: "dev-1"}, Message: "第一条"}
+	anon := StreamInput{Identity: identity.Identity{DeviceID: "dev-1"}, Message: "入院如何办理"}
 	out1 := &mockSSEWriter{}
 	if err := svc.Stream(context.Background(), anon, out1); err != nil {
 		t.Fatalf("首次匿名 Stream 返回错误: %v", err)
@@ -109,8 +109,8 @@ func TestStream_AnonSessionsAreIndependent(t *testing.T) {
 	}
 	if len(streamer.lastReq.History) == 0 {
 		t.Error("匿名续聊应带上该会话历史")
-	} else if streamer.lastReq.History[0].Content != "第一条" {
-		t.Errorf("匿名续聊历史首条 = %q, want %q", streamer.lastReq.History[0].Content, "第一条")
+	} else if streamer.lastReq.History[0].Content != "入院如何办理" {
+		t.Errorf("匿名续聊历史首条 = %q, want %q", streamer.lastReq.History[0].Content, "入院如何办理")
 	}
 }
 

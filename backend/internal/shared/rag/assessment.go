@@ -55,10 +55,11 @@ type AssessInput struct {
 
 // AssessTurn 的角色、轮号及引用标题来自服务端快照。
 type AssessTurn struct {
-	Turn    int    `json:"turn"`
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Action  string `json:"action,omitempty"`
+	Turn         int    `json:"turn"`
+	Role         string `json:"role"`
+	Content      string `json:"content"`
+	Action       string `json:"action,omitempty"`
+	DisplayItems int    `json:"display_items,omitempty"`
 }
 
 // Assessment 供服务端分流使用。会话理解只填写语义字段和复核标记。

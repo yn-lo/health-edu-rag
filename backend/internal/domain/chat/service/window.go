@@ -18,6 +18,80 @@ func displayText(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(citeMarkerRe.ReplaceAllString(s, ""), "**", ""))
 }
 
+// 只补足明确指向刚才回复的序号。日期、资料编号及患者自行编号的新问题不用于此定位。
+var ordinalFollowup = regexp.MustCompile(`^(?:(?:你|您)?刚才?(?:说|写|列)?的?)?第([1-9][0-9]*|[一二三四五六七八九十])([条项个])`)
+
+func groundListFollowup(input rag.AssessInput, a *rag.Assessment) {
+	if len(input.History) == 0 || a.Action() != rag.ActionRetrieve {
+		return
+	}
+	last := input.History[len(input.History)-1]
+	item, err := followupOrdinal(input.Message, last)
+	if item == 0 && err == nil {
+		return
+	}
+	conflict := a.Anchor != nil && (a.Anchor.Turn != last.Turn || a.Anchor.Item != item)
+	if err != nil || last.DisplayItems < item || conflict {
+		a.RecommendedAction, a.ClarificationQuestion = rag.ActionClarify, "display"
+		return
+	}
+	if a.Anchor == nil {
+		a.Anchor = &rag.Anchor{Turn: last.Turn, Item: item}
+	}
+	a.SourceTurn = last.Turn
+	// 不能把模型推测的项目名送去补检或生成。
+	a.StandaloneQuery, a.ResolvedQuestion = input.Message, input.Message
+	if len(a.Requests) == 1 {
+		a.Requests[0] = rag.Request{Purpose: a.Requests[0].Purpose, Question: input.Message}
+	}
+}
+
+func followupOrdinal(message string, last rag.AssessTurn) (int, error) {
+	message = strings.TrimSpace(message)
+	m := ordinalFollowup.FindStringSubmatch(message)
+	if m == nil {
+		return 0, nil
+	}
+	rest := message[len(m[0]):]
+	if m[2] == "个" && slices.ContainsFunc([]string{"月", "星期", "小时", "问题"}, func(unit string) bool {
+		return strings.HasPrefix(rest, unit)
+	}) {
+		return 0, nil
+	}
+	// 普通段落后出现的序数也可能是本轮对象本身的编号。
+	if last.DisplayItems == 0 && last.Action == constants.ResultAnswered && strings.HasPrefix(message, "第") {
+		return 0, nil
+	}
+	s := m[1]
+	if n := slices.Index(strings.Split("一二三四五六七八九十", ""), s); n >= 0 {
+		return n + 1, nil
+	}
+	return strconv.Atoi(s)
+}
+
+// 未编号的分行回答仅在每行均独立带引文时按展示顺序计数。
+func displayItems(body string) []string {
+	var items, rows []string
+	lines := strings.Split(body, "\n")
+	for _, line := range lines {
+		m := listLine.FindStringSubmatch(line)
+		if m == nil {
+			if citeMarkerRe.MatchString(line) {
+				rows = append(rows, displayText(line))
+			}
+			continue
+		}
+		if m[1] != "" && m[1] != strconv.Itoa(len(items)+1) {
+			return nil
+		}
+		items = append(items, displayText(m[2]))
+	}
+	if len(items) == 0 && len(rows) > 1 && len(rows) == len(lines) {
+		return rows
+	}
+	return items
+}
+
 func locateDisplay(text string, a rag.Anchor) (string, bool) {
 	quote := displayText(a.Quote)
 	if quote == "" && a.Item == 0 {
@@ -26,17 +100,7 @@ func locateDisplay(text string, a rag.Anchor) (string, bool) {
 	if a.Item == 0 {
 		return quote, strings.Count(displayText(text), quote) == 1
 	}
-	var items []string
-	for _, line := range strings.Split(text, "\n") {
-		m := listLine.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		if m[1] != "" && m[1] != strconv.Itoa(len(items)+1) {
-			return "", false
-		}
-		items = append(items, displayText(m[2]))
-	}
+	items := displayItems(text)
 	i := a.Item
 	if i == -1 {
 		i = len(items)

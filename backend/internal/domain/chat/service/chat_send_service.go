@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -279,7 +280,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v21")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v22")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -332,6 +333,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
+	groundListFollowup(input, &assessment)
 	window := downstreamWindow(history, &assessment, st)
 	return window, assessment, nil
 }
@@ -340,6 +342,9 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 func selectHistoryArticle(related []*entity.Message, target string) *entity.Reference {
 	var found *entity.Reference
 	for _, m := range related {
+		if m.ResultCode != constants.ResultAnswered {
+			continue
+		}
 		for i, ref := range m.ReferencedChunks {
 			if fmt.Sprintf("历史资料%d", i+1) != target || ref.ArticleTitle == "" {
 				continue
@@ -521,7 +526,12 @@ func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
 		if m.Role == constants.MessageRoleUser {
 			turn++
 		}
-		out = append(out, rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode})
+		entry := rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode}
+		if m.ResultCode == constants.ResultAnswered {
+			body, _, _ := strings.Cut(m.Content, "\n历史资料1：")
+			entry.DisplayItems = len(displayItems(body))
+		}
+		out = append(out, entry)
 	}
 	return out
 }

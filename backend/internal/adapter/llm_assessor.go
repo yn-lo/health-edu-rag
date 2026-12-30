@@ -28,7 +28,9 @@ decision 仅选一个 action：
 - unresolved_reference：仅限整句无法还原。必须填 missing。没有任何可查的对象或特征选 subject。必须依赖某条旧回复、原列表或首问，且找不到原内容时选 display。
 - out_of_scope：与健康及医院服务完全无关。只填 action。
 先把追问接回最近相关的患者原话。即使上次没答成，能还原主题就选 understood。询问名称时把用途、外观或所在步骤写入问题，不要求患者先说出名称。
-追问数量、时长、操作顺序、适用条件、资料是否提及某事时，沿用已知主题查证。只有确实要求按旧答定位时才填写 item 或 quote。不同格式要求不算多个诉求。
+追问数量、时长、操作顺序、适用条件、资料是否提及某事时，沿用已知主题查证。不同格式要求不算多个诉求。
+历史中只有已回答的助手消息可以定位。display_items 是该轮可辨认的列表项数，省略表示没有可定位的列表。患者曾要求列举、历史资料编号、拒答和澄清都不能证明已有列表。
+按序号追问也必须指定真实展示的 source_turn 和 item，不能按常识猜名称。没有对应列表时选 unresolved_reference 和 missing=display。
 understood 的字段规则：
 requests 数组每项只含 question、purpose、topic、stage。question 写成独立问题，保留人物、术式、阶段、否定、数量和形式限制。topic 写具体主题或动作，stage 仅写患者明确的阶段。
 purpose 选 education 一般说明、permission 个人能否做、repeat 原样复述、rephrase 改述、followup 基于旧答的新问题。
