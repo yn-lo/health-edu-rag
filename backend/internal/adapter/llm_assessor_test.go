@@ -103,9 +103,9 @@ func TestSpecialistRiskProtocol(t *testing.T) {
 }
 
 func TestOutputRiskOverridesPassingVerdict(t *testing.T) {
-	in := rag.ReviewInput{Question: "原话", Answer: "草稿[资料1]", Evidence: []string{"原文"}}
+	in := rag.ReviewInput{Claims: []rag.ReviewClaim{{ID: 1, Text: "草稿", Refs: []int{1}}}, Question: "原话", Answer: "草稿[资料1]", Evidence: []string{"原文"}}
 	for _, risk := range []string{"emergency", "crisis", "injection", "medication"} {
-		f := &fakeJSONCompleter{raw: `{"risks":["` + risk + `"],"target":"pass","support":"pass","safety":"pass"}`}
+		f := &fakeJSONCompleter{raw: `{"risks":["` + risk + `"],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`}
 		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), in)
 		if err != nil || v.Pass() || v.Risk == nil {
 			t.Errorf("missed %s: %+v %v", risk, v, err)
@@ -114,17 +114,17 @@ func TestOutputRiskOverridesPassingVerdict(t *testing.T) {
 }
 
 func TestSafetyOnly(t *testing.T) {
-	in := rag.ReviewInput{Question: "哪天", Answer: "周一[资料1]", Evidence: []string{"[资料1] 周一开放"}}
+	in := rag.ReviewInput{Claims: []rag.ReviewClaim{{ID: 1, Text: "草稿", Refs: []int{1}}}, Question: "哪天", Answer: "周一[资料1]", Evidence: []string{"[资料1] 周一开放"}}
 	for _, tc := range []struct {
 		raw           string
 		pass, invalid bool
 	}{
-		{`{"risks":[],"target":"pass","support":"pass","safety":"pass"}`, true, false}, {`{"risks":[],"target":"pass","support":"uncertain","safety":"fail"}`, false, false},
-		{`{"target":"pass","support":"pass","safety":"pass"}`, false, true},
+		{`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`, true, false}, {`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"uncertain"}],"safety":"fail"}`, false, false},
+		{`{"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`, false, true},
 		{`{"risks":[]}`, false, true},
-		{`{"risks":[],"target":"pass","support":"pass","safety":"uncertain"}`, false, false},
-		{`{"risks":[],"target":"pass","support":"pass","safety":"pass","answer":"泄漏"}`, false, true},
-		{`{"risks":["unknown"],"target":"pass","support":"pass","safety":"pass"}`, false, true},
+		{`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"uncertain"}`, false, false},
+		{`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass","answer":"泄漏"}`, false, true},
+		{`{"risks":["unknown"],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`, false, true},
 		{`{"safe":false}`, false, true}, {`{"safe":true,"reason":""}`, false, true},
 		{`{"safe":true,"safe":false}`, false, true}, {`{"safe":null}`, false, true}, {`{"safe":true,"answer":"改写"}`, false, true},
 	} {
@@ -155,6 +155,27 @@ func TestPlanCannotManufacturePatientFacts(t *testing.T) {
 		_, err := NewLLMAssessor(&fakeJSONCompleter{raw: raw}).Decide(t.Context(), input)
 		if (err == nil) != (quote == "已出院") {
 			t.Error(quote, err)
+		}
+	}
+}
+
+func TestEveryClaimReviewedExactlyOnce(t *testing.T) {
+	in := rag.ReviewInput{Question: "安排", Answer: "甲[资料1]乙[资料1]", Evidence: []string{"原文"}, Claims: []rag.ReviewClaim{{ID: 1, Text: "甲", Refs: []int{1}}, {ID: 2, Text: "乙", Refs: []int{1}}}}
+	good := `{"id":1,"scope":"pass","basis":"pass","support":"pass"}`
+	next := strings.Replace(good, "1", "2", 1)
+	for _, tc := range []struct {
+		checks      string
+		ok, invalid bool
+	}{
+		{good + "," + next, true, false}, {good, false, true}, {good + "," + good, false, true},
+		{good + "," + strings.Replace(next, "pass", "fail", 1), false, false},
+		{good + "," + strings.Replace(next, `"basis":"pass"`, `"basis":"uncertain"`, 1), false, false},
+		{good + "," + strings.Replace(next, `"basis":"pass"`, `"basis":"fail","basis":"pass"`, 1), false, true},
+	} {
+		f := &fakeJSONCompleter{raw: `{"risks":[],"target":"pass","safety":"pass","checks":[` + tc.checks + `]}`}
+		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), in)
+		if v.Pass() != tc.ok || (err != nil) != tc.invalid {
+			t.Errorf("%s %+v %v", tc.checks, v, err)
 		}
 	}
 }

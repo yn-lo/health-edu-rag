@@ -54,18 +54,19 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 
 func TestStructuredDraftGuard(t *testing.T) {
 	for _, tc := range []struct{ purpose, raw, reason string }{
-		{"permission", `{"items":[{"state":"answered","body":"可以。[资料1]"}]}`, constants.RejectReasonReviewRejected},
-		{"permission", `{"items":[{"state":"conditional","body":"需先满足条件。[资料1]"}]}`, ""},
-		{"education", `{"items":[{"state":"answered","body":"没有引文"}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"unsupported","body":"猜测"}]}`, constants.RejectReasonReviewRejected},
+		{"permission", `{"items":[{"state":"answered","claims":[{"text":"可以。","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"permission", `{"items":[{"state":"conditional","claims":[{"text":"需先满足条件。","refs":[1]}]}]}`, ""},
+		{"education", `{"items":[{"state":"answered","claims":[{"text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"state":"unsupported","claims":[{"text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"needs_context"}]}`, constants.RejectReasonClarify},
-		{"repeat", `{"items":[{"state":"answered","body":"第一项并展开[资料1]"}]}`, constants.RejectReasonReviewRejected},
-		{"repeat", `{"items":[{"state":"answered","body":"第一项[资料3]"}]}`, ""},
-		{"education", `{"items":[{"state":"answered","body":"<think>泄漏[资料1]"}]}`, constants.RejectReasonReviewRejected},
+		{"repeat", `{"items":[{"state":"answered","claims":[{"text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"repeat", `{"items":[{"state":"answered","claims":[{"text":"第一项","refs":[3]}]}]}`, ""},
+		{"education", `{"items":[{"state":"answered","claims":[{"text":"<think>泄漏","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"unsupported","state":"answered"}]}`, constants.RejectReasonReviewRejected},
 	} {
 		a := rag.Assessment{Requests: []rag.Request{{Purpose: tc.purpose}}, Anchor: &rag.Anchor{Quote: "第一项"}}
-		body, reason := assembleDraft(tc.raw, a)
+		draft, reason := assembleDraft(tc.raw, a, make([]rag.Chunk, 3))
+		body := draft.body
 		if reason != tc.reason || (body != "") != (reason == "") {
 			t.Errorf("%s got %q %q", tc.raw, body, reason)
 		}
@@ -74,14 +75,15 @@ func TestStructuredDraftGuard(t *testing.T) {
 
 func TestPartialDraftAndGroupedDisplay(t *testing.T) {
 	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}, {Purpose: "education"}}}
-	body, reason := assembleDraft(`{"items":[{"state":"answered","body":"乙[资料2]丁[资料4]"},{"state":"unsupported"}]}`, a)
+	chunks := []rag.Chunk{{ArticleID: "2"}, {ArticleID: "1", Content: "乙", Index: 2},
+		{ArticleID: "1", Content: "丙", Index: 3}, {ArticleID: "1", Content: "丁", Index: 4}}
+	draft, reason := assembleDraft(`{"items":[{"state":"answered","claims":[{"text":"乙","refs":[2]},{"text":"丁","refs":[4]}]},{"state":"unsupported"}]}`, a, chunks)
+	body := draft.body
 	if reason != "" || !strings.Contains(body, "第2项") {
 		t.Fatal(body, reason)
 	}
-	chunks := []rag.Chunk{{ArticleID: "2"}, {ArticleID: "1", Content: "乙", Index: 2},
-		{ArticleID: "1", Content: "丙", Index: 3}, {ArticleID: "1", Content: "丁", Index: 4}}
-	text, refs := displayCitations(body, chunks)
-	if len(refs) != 1 || !strings.Contains(text, "乙[资料1]丁[资料1]") ||
+	text, refs := displayCitations(body, draft.used)
+	if len(refs) != 1 || !strings.Contains(text, "乙[资料1]\n丁[资料1]") ||
 		refs[0].Content != "乙\n【原文不连续】\n丁" {
 		t.Fatal(text, refs)
 	}

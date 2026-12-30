@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"health-edu-rag/internal/domain/chat/entity"
@@ -43,6 +44,37 @@ func TestOnlyRequestedTurnFeedsRecall(t *testing.T) {
 		}
 	}
 }
+func TestClaimBindingBeforeArticleGrouping(t *testing.T) {
+	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}
+	chunks := []rag.Chunk{{ArticleID: "1", Content: "未引用"}, {ArticleID: "2", Index: 1, Content: "甲"}, {ArticleID: "2", Index: 3, Content: "乙"}}
+	draft, reason := assembleDraft(`{"items":[{"state":"answered","claims":[{"text":"乙","refs":[3]},{"text":"甲","refs":[2]}]}]}`, a, chunks)
+	if reason != "" || len(draft.claims) != 2 || draft.claims[1].Refs[0] != 2 || len(draft.used) != 2 || draft.used[0].Content != "乙" {
+		t.Fatal(draft, reason)
+	}
+	text, refs := displayCitations(draft.body, draft.used)
+	if len(refs) != 1 || strings.Count(text, "[资料1]") != 2 || strings.Contains(refs[0].Content, "未引用") {
+		t.Fatal(text, refs)
+	}
+}
+
+func TestClaimInvalidSourcesRejectWholeAnswer(t *testing.T) {
+	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}
+	for _, bad := range []string{
+		`{"text":"越界","refs":[2]}`,
+		`{"text":"零编号","refs":[0]}`,
+		`{"text":"重复","refs":[1,1]}`,
+		`{"text":"伪造[资料1]","refs":[1]}`,
+		`{"text":"正文","refs":[1],"refs":[1]}`,
+		`{"text":"无依据"}`,
+	} {
+		raw := `{"items":[{"state":"answered","claims":[{"refs":[1],"text":"甲"},` + bad + `]}]}`
+		d, reason := assembleDraft(raw, a, []rag.Chunk{{Content: "甲"}})
+		if reason != constants.RejectReasonReviewRejected || d.body != "" || len(d.used) != 0 {
+			t.Errorf("bad claim accepted: %s", bad)
+		}
+	}
+}
+
 func TestNumberedFollowUpWithoutModelCopy(t *testing.T) {
 	st := &ragStreamState{}
 	a := rag.Assessment{Anchor: &rag.Anchor{Turn: 1, Item: -1}, StandaloneQuery: "还要带什么", Requests: []rag.Request{{Purpose: "followup"}}}

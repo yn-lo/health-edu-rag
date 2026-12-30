@@ -77,24 +77,23 @@ func (s *ChatSendService) stageRAG(
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
 			constants.RejectReasonEmptyStream)
 	}
-	body, reason := assembleDraft(body, assessment)
+	draft, reason := assembleDraft(body, assessment, chunks)
 	if reason != "" {
 		slog.InfoContext(ctx, "chat: draft stopped", "reason", reason)
 		return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st), reason)
 	}
-	checked := s.safetyOut.Validate(work, body)
-	final, cited := displayCitations(checked.Final, chunks)
+	checked := s.safetyOut.Validate(work, draft.body)
+	final, cited := displayCitations(checked.Final, draft.used)
 	if checked.Blocked || len(cited) == 0 {
 		slog.InfoContext(ctx, "chat: output validation rejected", "blocked", checked.Blocked,
 			"valid_citations", len(cited) > 0)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
 			constants.RejectReasonReviewRejected)
 	}
-	review := rag.ReviewInput{Question: in.Message, HistoryStart: st.historyStart, Target: st.display, Answer: final}
-	review.Evidence = numberedEvidence(chunkContents(cited))
+	slog.InfoContext(ctx, "chat: claim review", "claims", len(draft.claims), "passages", len(draft.used))
 	s.writeStage(ctx, out, StageReviewing)
 	started = time.Now()
-	verdict, err := s.reviewAnswer(work, review, snapshot)
+	verdict, err := s.reviewAnswer(work, in.Message, final, st, draft, snapshot)
 	logStage(ctx, StageReviewing, started, 1)
 	if err != nil {
 		slog.WarnContext(ctx, "chat: review unavailable", "err", err)
@@ -115,11 +114,13 @@ func (s *ChatSendService) stageRAG(
 	return s.verifyVersionsAndSend(ctx, sess, st, out, final, toEntityRefs(cited))
 }
 
-func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput,
-	snapshot []*entity.Message) (rag.OutputReview, error) {
+func (s *ChatSendService) reviewAnswer(ctx context.Context, question, final string,
+	st *ragStreamState, draft boundDraft, snapshot []*entity.Message) (rag.OutputReview, error) {
 	if s.outputReviewer == nil {
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 	}
+	in := rag.ReviewInput{Question: question, HistoryStart: st.historyStart, Target: st.display, Answer: final,
+		Claims: draft.claims, Evidence: numberedEvidence(chunkContents(draft.used))}
 	for _, m := range snapshot {
 		if m.Role == constants.MessageRoleUser {
 			in.PatientFacts = append(in.PatientFacts, m.Content)

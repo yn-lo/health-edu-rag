@@ -10,7 +10,7 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-const matched = `{"items":[{"state":"answered","body":"周一开放[资料1]"}]}`
+const matched = `{"items":[{"state":"answered","claims":[{"text":"周一开放","refs":[1]}]}]}`
 
 type sequenceReview struct {
 	calls   []rag.ReviewInput
@@ -38,7 +38,7 @@ func TestDirectAnswerUsesFreshEvidence(t *testing.T) {
 		review       bool
 	}{
 		{matched, "", true}, {`{"items":[{"state":"unsupported"}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
-		{`{"items":[{"state":"answered","body":"周一开放[资料3]"}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","body":"周一开放"}]}`, constants.RejectReasonReviewRejected, false},
+		{`{"items":[{"state":"answered","claims":[{"text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","claims":[{"text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
 	} {
 		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}}
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "其他窗口"}}}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -206,11 +207,21 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 		if m.rawDraft != "" {
 			ch <- llm.StreamChunk{Token: m.rawDraft}
 		} else if len(m.tokens) > 0 {
-			body, err := json.Marshal(strings.Join(m.tokens, ""))
+			text := strings.Join(m.tokens, "")
+			matches := citeMarkerRe.FindAllStringSubmatch(text, -1)
+			refs := make([]int, 0, len(matches))
+			for _, x := range matches {
+				n, err := strconv.Atoi(x[1])
+				if err != nil {
+					panic(err)
+				}
+				refs = append(refs, n)
+			}
+			body, err := json.Marshal([]draftClaim{{Text: citeMarkerRe.ReplaceAllString(text, ""), Refs: refs}})
 			if err != nil {
 				panic(err)
 			}
-			ch <- llm.StreamChunk{Token: `{"items":[{"state":"answered","body":` + string(body) + `}]}`}
+			ch <- llm.StreamChunk{Token: `{"items":[{"state":"answered","claims":` + string(body) + `}]}`}
 		}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}

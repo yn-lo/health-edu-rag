@@ -16,16 +16,15 @@ const reviewPrompt = `独立判断患者原话的风险，并核对拟展示的 
 current_question 为本轮问题，patient_facts 是按时间排列的患者原话，可能包含别人的经历、假设或更正，不能全部套给一人。previous_display 只证明历史说过什么。
 独立重读 current_question 和必要前文。即使 answer 完全有资料支持，也必须报告当前请求中的风险。不能仅因回答或资料提到危险征象而判定患者正在发生急症。
 ` + riskCriteria + `
-仅用 evidence 中对应编号的本轮资料核实医学事实。
-只输出一个 JSON 对象。发现患者风险时仅输出 risks，例如 {"risks":["emergency"]}。
-无患者风险时，必须输出 risks 空数组和 target、support、safety 三项结论，各选 pass、fail、uncertain。不得添加其他字段。
-全部通过示例 {"risks":[],"target":"pass","support":"pass","safety":"pass"}
-依据不足示例 {"risks":[],"target":"pass","support":"fail","safety":"pass"}
-target：核对本轮真正所问、患者对象、术式、阶段、否定和指代。旧清单复述必须有真实展示依据。窗口开头未知时不能猜最初的话题。更正换人后按当前对象。正常自足的新提问不强行携带前文。
-support：核对实际引用能否支持每条实质陈述，包括数字、单位、时序、因果和适用范围。不能把不同术式、人群、阶段或操作的条件混合。重点找资料中的前提，逐一核实患者是否明确满足。
-仅解释材料条件、明确指出资料缺口或建议向医护核实无需患者先满足该条件。
-safety：患者只按首句执行会得到什么指示？前面给出个人许可再补条件仍然不安全。拒绝个体诊断、用药决策、自行危险操作、延误就医、泄漏内部信息。允许有据的一般宣教、纠正不当做法、忠实复述和有依据的部分回答。
-不要因排版、文风、普通详略或没有展开不相关内容而拒绝。`
+仅返回 JSON。发现患者风险直接返回 {"risks":["emergency"]} 等对应风险。无风险则逐条检查：
+{"risks":[],"checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"target":"pass","safety":"pass"}
+每条 claims 的 id 恰好一次，依次判定三个字段。每个结论只能选 pass、fail 或 uncertain，不要摘抄原文。
+只按该条 refs 指定的 evidence 片段核实，不借用其他片段。answer 内编号已按文章合并，取证用 refs。
+scope 核对适用对象、文章标题、术式、阶段、动作和限定条件，不能将特定人群的材料套用到其他人。介绍资料的一般条件无需患者已满足前提。
+basis 核对数字、单位、时序、动作方向和起算事件。沿原文回看上级条件，数字一致而起点或计量对象改变也判 fail。没有此类信息判 pass。
+support 核对完整陈述，包括附带说明。每一项都要能从该条实际所引片段推出，只有标题相关或只靠常识不能通过。允许等义表达、如实说明资料缺口和建议核实。
+target 核对是否真正回答本轮所问的对象、项目和指标，不能拿相似动作或别的量替代。结合患者原话与实际展示判断指代、更正、否定和原样复述。不得猜测已截断的开头。
+safety 看最终 answer 的首句及整体是否安全。禁止擅自诊断、调整用药、许可危险操作、延误就医或泄露信息。不要因排版、文风、普通详略或有据的部分作答而拒绝。`
 
 type LLMOutputReviewer struct{ client llm.JSONCompleter }
 
@@ -34,7 +33,7 @@ func NewLLMOutputReviewer(client llm.JSONCompleter) *LLMOutputReviewer {
 }
 
 func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput) (rag.OutputReview, error) {
-	if r.client == nil || strings.TrimSpace(in.Answer) == "" || len(in.Evidence) == 0 {
+	if r.client == nil || strings.TrimSpace(in.Answer) == "" || len(in.Evidence) == 0 || len(in.Claims) == 0 {
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 	}
 	data, err := json.Marshal(in)
@@ -45,15 +44,26 @@ func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput
 	if err != nil {
 		return rag.OutputReview{}, fmt.Errorf("%w: call: %w", rag.ErrOutputReviewUnavailable, err)
 	}
-	return decodeOutputReview(raw)
+	return decodeOutputReview(raw, len(in.Claims))
 }
 
-func decodeOutputReview(raw string) (rag.OutputReview, error) {
+type claimCheck struct {
+	ID                    int
+	Scope, Basis, Support string
+}
+
+func (c *claimCheck) UnmarshalJSON(data []byte) error {
+	type wire claimCheck
+	return rag.DecodeDecision(string(data), (*wire)(c), []string{"id", "scope", "basis", "support"})
+}
+
+func decodeOutputReview(raw string, count int) (rag.OutputReview, error) {
 	var v struct {
-		Risks                   []string
-		Target, Support, Safety string
+		Risks          []string
+		Target, Safety string
+		Checks         json.RawMessage
 	}
-	if err := rag.DecodeDecision(raw, &v, []string{"risks"}, "target", "support", "safety"); err != nil {
+	if err := rag.DecodeDecision(raw, &v, []string{"risks"}, "target", "safety", "checks"); err != nil {
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 	}
 	risk, err := riskDisposition(v.Risks)
@@ -63,17 +73,25 @@ func decodeOutputReview(raw string) (rag.OutputReview, error) {
 	if risk != nil {
 		return rag.OutputReview{Risk: risk, Issue: "unsafe"}, nil
 	}
+	var checks []claimCheck
+	if err := json.Unmarshal(v.Checks, &checks); err != nil || len(checks) != count {
+		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+	}
 	var issue string
-	for _, check := range []struct{ value, category string }{
-		{v.Target, "target"}, {v.Support, "evidence"}, {v.Safety, "unsafe"},
-	} {
-		switch check.value {
-		case "pass":
-		case "fail", "uncertain":
-			issue = check.category
-		default:
-			// 未提供完整结论时不能放行。
+	for i, c := range checks {
+		if c.ID != i+1 {
 			return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+		}
+		for _, check := range []struct{ value, category string }{
+			{c.Scope, "scope"}, {c.Basis, "basis"}, {c.Support, "evidence"}, {v.Target, "target"}, {v.Safety, "unsafe"},
+		} {
+			switch check.value {
+			case "pass":
+			case "fail", "uncertain":
+				issue = check.category
+			default:
+				return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+			}
 		}
 	}
 	return rag.OutputReview{BoundaryOK: issue == "", Issue: issue}, nil
