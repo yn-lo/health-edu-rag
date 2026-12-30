@@ -224,7 +224,9 @@ func assembleDraft(raw string, a rag.Assessment, chunks []rag.Chunk) (draft boun
 		if !item.validFor(task) {
 			return boundDraft{}, constants.RejectReasonReviewRejected
 		}
-		draft.tasks = append(draft.tasks, rag.ReviewTask{ID: item.TaskID, Purpose: task.Purpose, State: item.State})
+		draft.tasks = append(draft.tasks, rag.ReviewTask{
+			ID: item.TaskID, Purpose: task.Purpose, State: item.State, QuestionTurn: task.QuestionTurn,
+		})
 		var text string
 		switch item.State {
 		case "answered", "conditional":

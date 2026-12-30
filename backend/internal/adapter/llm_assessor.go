@@ -47,7 +47,11 @@ turn 是当前窗口的局部编号。仅患者原话上的 session_turn 能证�
 按名称、特征、最近一轮、列表项目或资料号追问时 session_turn 填 0。按特征能独立查询的内容无需定位旧原文。
 先识别独立目标，再附加格式和表达要求。给同一组内容排序、编号、分行、转发或简述都归原任务。不能把格式、背景、举例另解作办理服务。
 单项时 origins=[]。多项时 origins 按出现顺序逐项摘录 current_question 中能独立支持该诉求的连续原话，各段不得重叠。不能为额外诉求找到原话就合并或删除。
-requests 数组每项只含 question、purpose、topic、stage。question 写成独立问题，保留人物、术式、阶段、否定、数量和形式限制。topic 写具体主题或动作，stage 仅写患者明确的阶段。
+先区分要重新回答的患者提问和要复述的助手回答。requests 每项只选一种形式，不能混填。
+重新回答患者曾经问过的问题时，仅返回 question_turn 和 purpose。question_turn 指向该患者发言的 turn，同时列入 turns。
+原问题是个人能否做就用 permission，其余用 education。系统会按原话重新查证。即使旧回复不可见也可以重新回答。只重问时 source_turn、item、reference 用 0，quote 为空。
+要求照录或换种说法复现助手当时的回答时，才用 repeat 或 rephrase。必须有对应的助手展示，患者提问不能替代旧答。
+其他请求（含复述助手回复）只含 question、purpose、topic、stage。question 写成独立问题，保留人物、术式、阶段、否定、数量和形式限制。topic 写具体主题或动作，stage 仅写患者明确的阶段。
 purpose 选 education 一般说明、permission 个人能否做、repeat 原样复述、rephrase 改述、followup 基于旧答的新问题。
 短补充接回尚未解决的原问。换人、更正或换阶段时移除旧条件，自足新问不强加历史。助手回复不能证明患者事实，不能自行补全未知前提。
 短追问优先绑定患者刚描述的主题和真实可见列表。已得到的条件保留在 question。
@@ -182,6 +186,8 @@ func correctionHint(kind string) string {
 	switch kind {
 	case "clarification":
 		return "若正在等待补充，优先承接原问题查证已知范围，不补造未知条件。核对对象特征、用途和语境。能查证时保留原有线索，不要补造名称或原话。无法确定对象仍问 subject；依赖未展示的内容仍问 display。"
+	case "question_turn":
+		return "重新查证只能引用 turns 中真实的患者原话，question_turn 不可指向助手。原样复述和改述必须有真实的助手展示定位。"
 	case "history":
 		return "subject_turns 和 turns 的历史轮号只可选 history 真实存在的 turn，按升序去重。无关时 turns=[]，source_turn=0。"
 	case "anchor":
@@ -237,7 +243,7 @@ func decodeAssessment(raw string, input rag.AssessInput) (result rag.Assessment,
 			a.ClarificationQuestion = "display"
 			break
 		}
-		if issue := d.planIssue(input); issue != "" {
+		if issue := d.preparePlan(input, &a); issue != "" {
 			return rag.Assessment{}, issue
 		}
 		a.RecommendedAction = rag.ActionRetrieve
@@ -247,6 +253,28 @@ func decodeAssessment(raw string, input rag.AssessInput) (result rag.Assessment,
 		return rag.Assessment{}, "requests"
 	}
 	return a, ""
+}
+
+// 重新回答时只从患者发言取回原题，不能让模型填写替代文本或借用旧答的展示定位。
+func (d decision) bindQuestions(history []rag.AssessTurn, a *rag.Assessment) string {
+	for i, r := range d.Requests {
+		if r.QuestionTurn == 0 {
+			continue
+		}
+		if !slices.Contains(d.Turns, r.QuestionTurn) ||
+			len(d.Requests) == 1 && (d.SourceTurn != 0 || d.Reference != 0) {
+			return "question_turn"
+		}
+		idx := slices.IndexFunc(history, func(t rag.AssessTurn) bool {
+			return t.Turn == r.QuestionTurn && t.Role == constants.MessageRoleUser && t.TaskStatus != "blocked"
+		})
+		if idx < 0 || d.SessionTurn != 0 && history[idx].SessionTurn != d.SessionTurn {
+			return "question_turn"
+		}
+		d.Requests[i].Question = history[idx].Content
+		a.SafetyReviewRequired = true
+	}
+	return ""
 }
 
 func (d decision) plan(message string, a *rag.Assessment) {
@@ -269,7 +297,10 @@ func (d decision) plan(message string, a *rag.Assessment) {
 		}
 		a.ResolvedQuestion = strings.Join(questions, "；")
 	}
-	a.RelatedTurns = d.Turns
+	// 原题已写入任务，移除对应旧答和自动继承的旧资料，避免将其当成新证据。
+	a.RelatedTurns = slices.DeleteFunc(d.Turns, func(turn int) bool {
+		return slices.ContainsFunc(d.Requests, func(r rag.Request) bool { return r.QuestionTurn == turn })
+	})
 	a.SubjectTurns = d.SubjectTurns
 	if len(d.Requests) > 1 {
 		a.Origins = d.Origins
@@ -326,7 +357,7 @@ func (d decision) matchesSessionTurn(in rag.AssessInput) bool {
 	return false
 }
 
-func (d decision) planIssue(input rag.AssessInput) string {
+func (d decision) preparePlan(input rag.AssessInput, a *rag.Assessment) string {
 	history := input.History
 	if !d.validOrigins(input.Message) {
 		return "origins"
@@ -353,7 +384,7 @@ func (d decision) planIssue(input rag.AssessInput) string {
 	if d.Reference < 0 || d.Reference > 0 && len(d.Turns) == 0 {
 		return "reference"
 	}
-	return ""
+	return d.bindQuestions(input.History, a)
 }
 
 func (d decision) validOrigins(message string) bool {

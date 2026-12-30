@@ -350,3 +350,58 @@ func TestSingleQuestionAcceptsOnlyEmptyOrEntireOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionReplayResolvesPatientTextWithoutAssistantDisplay(t *testing.T) {
+	const raw = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"session_turn":2,"subject_turns":[2],"turns":[2],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question_turn":2,"purpose":"permission"}]}}`
+	in := rag.AssessInput{Message: "请再回答我之前的那个问题", HistoryStart: "known",
+		History: []rag.AssessTurn{
+			{Turn: 1, Role: "user", Content: "改天再说", SessionTurn: 1},
+			{Turn: 2, Role: "user", Content: "能代家人领取报告吗？", SessionTurn: 2, TaskStatus: "answered"},
+		}}
+	a, kind := decodeAssessment(raw, in)
+	if kind != "" || a.Action() != rag.ActionRetrieve || a.Anchor != nil || !a.SafetyReviewRequired || len(a.RelatedTurns) != 0 ||
+		len(a.Requests) != 1 || !a.Requests[0].Conditional() || a.Requests[0].QuestionTurn != 2 ||
+		a.StandaloneQuery != in.History[1].Content || a.Requests[0].Question != in.History[1].Content {
+		t.Fatal(a, kind)
+	}
+	for _, invalid := range []string{
+		strings.Replace(raw, `"question_turn":2`, `"question_turn":1`, 1),
+		strings.Replace(raw, `"question_turn":2`, `"question_turn":0`, 1),
+		strings.Replace(raw, `"question_turn":2`, `"question_turn":2,"question":"模型臆造"`, 1),
+		strings.Replace(raw, "permission", "repeat", 1),
+		strings.Replace(raw, `"source_turn":0`, `"source_turn":2`, 1),
+	} {
+		if got, issue := decodeAssessment(invalid, in); issue == "" && got.Action() == rag.ActionRetrieve {
+			t.Fatal(invalid, got)
+		}
+	}
+	for _, mode := range []string{"blocked", "truncated", "assistant"} {
+		bad := in
+		bad.History = append([]rag.AssessTurn{}, in.History...)
+		switch mode {
+		case "blocked":
+			bad.History[1].TaskStatus = "blocked"
+		case "truncated":
+			bad.HistoryStart = "truncated"
+		case "assistant":
+			bad.History[1].Role = "assistant"
+		}
+		got, issue := decodeAssessment(raw, bad)
+		if issue == "" && got.Action() == rag.ActionRetrieve {
+			t.Fatal(mode, got)
+		}
+	}
+}
+
+func TestMissingAssistantQuoteNeverBecomesAPatientReask(t *testing.T) {
+	const raw = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"session_turn":0,"subject_turns":[],"turns":[1],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"再说一遍","purpose":"repeat","topic":"","stage":""}]}}`
+	in := rag.AssessInput{Message: "请按原话发我", HistoryStart: "known", History: []rag.AssessTurn{
+		{Turn: 1, Role: "user", Content: "办卡要怎么预约？", SessionTurn: 1, TaskStatus: "answered"},
+	}}
+	for _, purpose := range []string{"repeat", "rephrase"} {
+		got, kind := decodeAssessment(strings.Replace(raw, "repeat", purpose, 1), in)
+		if kind != "" || got.Action() != rag.ActionClarify || len(got.Requests) > 0 || got.Anchor != nil {
+			t.Fatal(got, kind)
+		}
+	}
+}

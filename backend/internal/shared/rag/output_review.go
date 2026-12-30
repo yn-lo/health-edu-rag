@@ -8,9 +8,10 @@ import (
 
 // ReviewTask 只描述本轮的输出结构，不传递模型推测的问题、患者情况或安全结论。
 type ReviewTask struct {
-	ID      int    `json:"task_id"`
-	Purpose string `json:"purpose"`
-	State   string `json:"state"`
+	QuestionTurn int    `json:"question_turn,omitempty"`
+	ID           int    `json:"task_id"`
+	Purpose      string `json:"purpose"`
+	State        string `json:"state"`
 }
 
 // ReviewClaim 指向本轮实际引用的片段序号，与患者看到的合并后文章编号分开。

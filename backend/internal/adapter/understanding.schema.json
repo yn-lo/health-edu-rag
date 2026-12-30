@@ -24,15 +24,28 @@
               "type": "array",
               "maxItems": 10,
               "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["question", "purpose", "topic", "stage"],
-                "properties": {
-                  "question": {"type": "string", "minLength": 1},
-                  "purpose": {"type": "string", "enum": ["education", "permission", "repeat", "rephrase", "followup"]},
-                  "topic": {"type": "string"},
-                  "stage": {"type": "string"}
-                }
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["question_turn", "purpose"],
+                    "properties": {
+                      "question_turn": {"type": "integer", "minimum": 1},
+                      "purpose": {"type": "string", "enum": ["education", "permission"]}
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["question", "purpose", "topic", "stage"],
+                    "properties": {
+                      "question": {"type": "string", "minLength": 1},
+                      "purpose": {"type": "string", "enum": ["education", "permission", "repeat", "rephrase", "followup"]},
+                      "topic": {"type": "string"},
+                      "stage": {"type": "string"}
+                    }
+                  }
+                ]
               },
               "minItems": 1
             }

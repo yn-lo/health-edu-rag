@@ -199,3 +199,17 @@ func TestConversationRebuildsOnlyDeliveredTaskStates(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestReanswerMaintainsOriginalQuestionThroughReview(t *testing.T) {
+	const question = "代办时要出示什么？"
+	a := rag.Assessment{Requests: []rag.Request{{QuestionTurn: 2, Purpose: "education", Question: question}}, StandaloneQuery: question}
+	plan, err := planForDraft(a, nil)
+	if err != nil || !strings.Contains(plan, `"question_turn":2`) || !strings.Contains(plan, question) || supplementaryQuery(a) != question {
+		t.Fatal(plan, err)
+	}
+	raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"需出示证件。","refs":[1]}]}]}`
+	d, reason := assembleDraft(raw, a, []rag.Chunk{{Content: "出示证件"}})
+	if reason != "" || len(d.tasks) != 1 || d.tasks[0].QuestionTurn != 2 || d.tasks[0].Purpose != "education" {
+		t.Fatal(d, reason)
+	}
+}
