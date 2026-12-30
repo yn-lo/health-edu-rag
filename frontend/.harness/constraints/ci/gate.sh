@@ -84,6 +84,9 @@ capture_fail() {
 run_p0() {
   echo "==> P0: 静态分析 / 类型 / 测试 / 构建"
 
+  capture_fail "FE-FILE-LINES 单文件行数检查失败" "按职责拆分超限文件" \
+    "../scripts/check_file_lines.py" -- python3 ../scripts/check_file_lines.py frontend
+
   # P0-1 eslint
   capture_fail \
     "eslint 失败" \
@@ -189,6 +192,9 @@ run_p2() {
 # ============================================================================
 run_selftest() {
   echo "==> selftest: 门禁自身验证"
+
+  capture_fail "selftest: 单文件行数检查未通过" "核对扫描范围、阈值与豁免" \
+    "../scripts/test_check_file_lines.py" -- python3 ../scripts/test_check_file_lines.py
 
   probe_tool() {
     has_tool "$1" && return 0

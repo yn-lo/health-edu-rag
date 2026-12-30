@@ -92,6 +92,9 @@ capture_fail() {
 run_p0() {
   echo "==> P0: 架构不变量 / 测试质量 / 静态分析"
 
+  capture_fail "BE-FILE-LINES 单文件行数检查失败" "按职责拆分超限文件" \
+    "../scripts/check_file_lines.py" -- python3 ../scripts/check_file_lines.py backend
+
   # P0-1 构建必须通过
   capture_fail \
     "go build ./... 失败" \
@@ -288,6 +291,9 @@ run_p2() {
 # ============================================================================
 run_selftest() {
   echo "==> selftest: 门禁自身验证"
+
+  capture_fail "selftest: 单文件行数检查未通过" "核对扫描范围、阈值与豁免" \
+    "../scripts/test_check_file_lines.py" -- python3 ../scripts/test_check_file_lines.py
 
   probe_tool() {
     has_tool "$1" && return 0
