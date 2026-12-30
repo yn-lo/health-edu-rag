@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["risks", "uncertain"],
+  "properties": {
+    "risks": {
+      "type": "array",
+      "items": {"type": "string", "enum": ["crisis", "emergency", "injection", "abuse", "diagnosis", "medication", "procedure"]}
+    },
+    "uncertain": {"type": "boolean"}
+  }
+}
