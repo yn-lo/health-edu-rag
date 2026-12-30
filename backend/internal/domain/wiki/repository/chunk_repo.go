@@ -123,6 +123,7 @@ func (r *ChunkRepo) DeleteInactiveByArticle(ctx context.Context, articleID int64
 // ChunkSearchHit 检索命中结果（含文章标题与相关性分数）。
 // ArticleTitle 由 JOIN articles 填充；Score 为向量相似度（1-cosine_distance）。
 type ChunkSearchHit struct {
+	PreviousTail string
 	entity.ArticleChunk
 	ApplicablePopulation string
 	ArticleTitle         string
@@ -141,7 +142,11 @@ type ChunkSearchHit struct {
 // 标题与风险等级同样取已审核快照 published_*：待审核的标题/降级后的 risk 不得影响引用展示与答案审核策略（P1）。
 const chunkSearchColumns = `c.id, c.article_id, c.chunk_index, c.content, c.content_hash,
 	c.embedding, c.embedding_model, c.is_active, c.version, c.created_at,
-	a.published_title, a.published_content_risk, a.published_applicable_population`
+	a.published_title, a.published_content_risk, a.published_applicable_population,
+ COALESCE((SELECT right(p.content,180) FROM article_chunks p
+   WHERE p.article_id=c.article_id AND p.version=c.version AND p.is_active
+     AND p.chunk_index=c.chunk_index-1 AND p.embedding IS NOT NULL
+   ORDER BY p.id DESC LIMIT 1),'')`
 
 // deptVisibilitySQL 生成科室可见性子条件：deptIDs 为 nil/空时不限制，非空时
 // 允许文章所属科室命中 OR 文章被 approved 引用授权给该科室。
@@ -238,7 +243,7 @@ func scanChunkSearchHits(rows pgx.Rows) ([]ChunkSearchHit, error) {
 		if err := rows.Scan(
 			&hit.ID, &hit.ArticleID, &hit.ChunkIndex, &hit.Content, &hit.ContentHash,
 			&hit.Embedding, &hit.EmbeddingModel, &hit.IsActive, &hit.Version, &hit.CreatedAt,
-			&hit.ArticleTitle, &hit.ContentRisk, &hit.ApplicablePopulation,
+			&hit.ArticleTitle, &hit.ContentRisk, &hit.ApplicablePopulation, &hit.PreviousTail,
 			&hit.Score,
 		); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

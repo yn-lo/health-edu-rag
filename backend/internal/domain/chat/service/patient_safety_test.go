@@ -550,7 +550,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
-				!strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || strings.Contains(reviewer.question, "请问做的是什么手术") ||
+				strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || strings.Contains(reviewer.question, "请问做的是什么手术") ||
 				!strings.Contains(fmt.Sprint(model.lastReq.History), "请问做的是什么手术？") || model.lastReq.ResolvedQuestion != a.assessment.ResolvedQuestion ||
 				strings.Contains(model.lastReq.SystemPrompt, question) {
 				t.Fatal("多轮限定未传递或患者内容进入系统提示")
@@ -598,7 +598,7 @@ func TestExpiredCrisisNoticeWithoutChat(t *testing.T) {
 	}
 }
 
-func TestTopicSwitchDropsHistoryAfterAssessment(t *testing.T) {
+func TestTopicSwitchKeepsIndependentPatientWindow(t *testing.T) {
 	dept, id := int64(1), uuid.New()
 	conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
 	msg := &mockMessagePort{messages: []*entity.Message{{Role: "user", Content: "父亲做了手术"}}}
@@ -612,7 +612,7 @@ func TestTopicSwitchDropsHistoryAfterAssessment(t *testing.T) {
 	if err := svc.Stream(t.Context(), in, &mockSSEWriter{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.lastHistory) != 1 || len(model.lastReq.History) != 0 || strings.Contains(reviewer.question, "父亲") || !strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || k.lastQuery != a.assessment.StandaloneQuery {
+	if len(a.lastHistory) != 1 || len(model.lastReq.History) != 1 || !strings.Contains(reviewer.question, "父亲") || strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || k.lastQuery != a.assessment.StandaloneQuery {
 		t.Fatal("跨主题污染或理解不一致")
 	}
 }

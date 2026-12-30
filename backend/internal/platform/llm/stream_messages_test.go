@@ -194,3 +194,57 @@ func TestCurrentTaskAfterHistoryKeepsUserTextOutOfSystem(t *testing.T) {
 		t.Fatalf("问题或范围丢失 %v", got)
 	}
 }
+
+func TestChatThinking(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+		want   any
+	}{
+		{"default", nil, nil},
+		{"on", map[string]any{"enable_thinking": true}, true},
+		{"off", map[string]any{"enable_thinking": false}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var req openai.ChatCompletionRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				if req.ChatTemplateKwargs["enable_thinking"] != tc.want || (tc.want == nil && req.ChatTemplateKwargs != nil) {
+					t.Errorf("unexpected kwargs %v", req.ChatTemplateKwargs)
+				}
+				if req.Stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private\"}}]}\n\n")
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				if req.ResponseFormat == nil || req.ResponseFormat.Type != openai.ChatCompletionResponseFormatTypeJSONObject {
+					t.Error("lost JSON mode")
+				}
+				fmt.Fprint(w, `{"choices":[{"message":{"reasoning_content":"private","content":"{}"},"finish_reason":"stop"}]}`)
+			}, "test-model")
+			c.params = tc.params
+			got, err := c.CompleteJSON(t.Context(), "sys", "question", 0)
+			if err != nil || got != "{}" {
+				t.Fatalf("decision %q, %v", got, err)
+			}
+			stream, err := c.StreamChat(t.Context(), ChatRequest{UserMessage: "question", ContextChunks: []string{"source"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body strings.Builder
+			for part := range stream {
+				if part.Err != nil {
+					t.Fatal(part.Err)
+				}
+				body.WriteString(part.Token)
+			}
+			if body.String() != "answer" {
+				t.Fatalf("draft %q", body.String())
+			}
+		})
+	}
+}

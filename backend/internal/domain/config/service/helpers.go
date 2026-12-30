@@ -78,7 +78,7 @@ var (
 	}
 )
 
-func validateAIProviderFields(providerType, name, apiURL, modelName, apiKey string) error {
+func validateAIProviderFields(providerType, name, apiURL, modelName, apiKey string, params map[string]any) error {
 	if !slices.Contains(providerTypes, providerType) {
 		return apperrors.Validation("CONFIG_INVALID_PROVIDER_TYPE", "provider_type 无效")
 	}
@@ -93,6 +93,11 @@ func validateAIProviderFields(providerType, name, apiURL, modelName, apiKey stri
 	}
 	if apiKey == "" {
 		return apperrors.Validation("CONFIG_API_KEY_REQUIRED", "api_key 不能为空")
+	}
+	if v, set := params["enable_thinking"]; set && providerType == constants.ProviderTypeLLM {
+		if _, ok := v.(bool); !ok {
+			return apperrors.Validation("CONFIG_INVALID_BOOL", "enable_thinking 必须为布尔值")
+		}
 	}
 	return nil
 }

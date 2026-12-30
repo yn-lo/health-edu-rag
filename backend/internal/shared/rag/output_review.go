@@ -7,11 +7,12 @@ import (
 
 // ReviewInput 只含可独立核对的患者输入、拟展示文本和实际引用。
 type ReviewInput struct {
-	Question         string   `json:"current_question"`
-	ResolvedQuestion string   `json:"resolved_question"`
-	PatientFacts     []string `json:"patient_facts,omitempty"`
-	Answer           string   `json:"answer"`
-	Evidence         []string `json:"evidence"`
+	Question     string      `json:"current_question"`
+	HistoryStart string      `json:"history_start"`
+	Target       *AssessTurn `json:"previous_display,omitempty"`
+	PatientFacts []string    `json:"patient_facts,omitempty"`
+	Answer       string      `json:"answer"`
+	Evidence     []string    `json:"evidence"`
 }
 
 type OutputReview struct {

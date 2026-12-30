@@ -16,6 +16,7 @@ import Crisis from '@/staff/views/CrisisEventList.vue'
 import Accounts from '@/staff/views/config/AccountConfig.vue'
 import ConfigHome from '@/staff/views/config/ConfigHome.vue'
 import Rag from '@/staff/views/config/RAGConfig.vue'
+import ProviderForm from '@/staff/views/config/AIProviderForm.vue'
 import type { StaffAccount, ArticleStaff, TokenUser, CrisisEventItem } from '@/shared'
 
 const article = {
@@ -256,4 +257,39 @@ test('用户名跨页搜索与角色组合后重置到首页', async () => {
   await vi.waitFor(() => expect(root.textContent).toContain('李_医师'))
   expect(list).toHaveBeenLastCalledWith({ page: 1, page_size: 50, role: 'DOCTOR', search: '李_' })
   expect(root.querySelector('nav[aria-label="分页"]')).toBeNull()
+})
+
+test.each([
+  [undefined, 'default', 'on', true],
+  [true, 'on', 'off', false],
+  [false, 'off', 'default', undefined],
+] as const)('模型服务思考模式从 %s 切换后保留其他参数', async (before, shown, selected, after) => {
+  const provider = {
+    id: 5, name: '测试', provider_type: 'llm' as const, api_base: 'https://example.com/v1',
+    model_name: 'test', api_key: '***', priority: 0, is_active: true, is_full_url: false,
+    dimension: null, created_at: '', updated_at: '',
+    params: { top_p: 0.8, ...(before === undefined ? {} : { enable_thinking: before }) },
+  }
+  vi.spyOn(config, 'getAIProvider').mockResolvedValue(provider)
+  const update = vi.spyOn(config, 'updateAIProvider').mockResolvedValue(provider)
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/:id/edit', component: ProviderForm },
+    { path: '/', name: 'staff-config-ai-providers', component: { template: '<div />' } },
+  ] })
+  await router.push('/5/edit')
+  const root = document.createElement('div')
+  app = createApp(ProviderForm).use(createPinia()).use(router)
+  app.mount(root)
+  await nextTick()
+  await vi.waitFor(() => expect(root.querySelector('select[aria-label="思考模式"]')).toBeTruthy())
+  const field = root.querySelector<HTMLSelectElement>('select[aria-label="思考模式"]')!
+  expect(field.value).toBe(shown)
+  field.value = selected
+  field.dispatchEvent(new Event('change'))
+  await nextTick()
+  root.querySelector<HTMLButtonElement>('.staff-save .ds-btn--primary')!.click()
+  await vi.waitFor(() => expect(update).toHaveBeenCalledOnce())
+  expect(update.mock.calls[0][1].params).toStrictEqual(
+    after === undefined ? { top_p: 0.8 } : { top_p: 0.8, enable_thinking: after },
+  )
 })

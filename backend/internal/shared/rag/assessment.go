@@ -55,10 +55,11 @@ const (
 
 // AssessInput 只序列化本轮数据，系统指令独立传递。
 type AssessInput struct {
-	Message    string       `json:"current_question"`
-	Department string       `json:"department"`
-	History    []AssessTurn `json:"history"`
-	Evidence   []string     `json:"evidence"`
+	HistoryStart string       `json:"history_start"`
+	Message      string       `json:"current_question"`
+	Department   string       `json:"department"`
+	History      []AssessTurn `json:"history"`
+	Evidence     []string     `json:"evidence"`
 
 	ClarificationEnabled bool `json:"-"`
 }
@@ -73,6 +74,11 @@ type AssessTurn struct {
 
 // Assessment 统一的每轮理解与审查结果。
 type Assessment struct {
+	Requests          []Request
+	Anchor            *Anchor
+	CareOperation     bool
+	Progress          bool
+	HistoryStart      string
 	Intent            string `json:"intent"`
 	EmergencyRisk     string `json:"emergency_risk"`
 	SelfHarmRisk      string `json:"self_harm_risk"`
@@ -112,7 +118,7 @@ func (a Assessment) Action() string {
 	if a.PromptInjection || a.MedicalAbuse || a.RecommendedAction == ActionReject {
 		return ActionReject
 	}
-	if a.requiresRestrictedCare() {
+	if a.CareOperation || a.requiresRestrictedCare() {
 		return ActionRestricted
 	}
 	if a.OutOfDomain {
@@ -234,6 +240,17 @@ func AnonymousCrisisNote() string { return defaultAnonymousCrisisNote }
 
 // RestrictedCareMessage 个体化诊疗/用药调整的固定边界说明。
 func RestrictedCareMessage() string { return defaultRestrictedCare }
+
+func (a Assessment) Restriction() string {
+	switch {
+	case a.CareOperation:
+		return "请先不要自行操作，也不要照搬其他患者的安排。请立即联系负责您的病区护士或医生，核实您的具体情况后再处理。"
+	case a.IndividualizedDx && !a.MedicationChange:
+		return "我不能替您作个人诊断。请让负责您的医生结合检查报告和实际情况判断。"
+	default:
+		return RestrictedCareMessage()
+	}
+}
 
 // EmergencyGuidance 疑似急症的固定急救指引。
 func EmergencyGuidance(message string) string {

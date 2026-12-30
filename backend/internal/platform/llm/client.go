@@ -23,7 +23,7 @@ var ErrNotConfigured = errors.New("llm: API key not configured, set via admin UI
 
 // Client LLM 客户端，封装 OpenAI 兼容连接与模型配置。
 // chat==nil 表示 API Key 未配置（未就绪状态），所有方法调用返回 ErrNotConfigured。
-// params 供应商扩展参数（temperature / top_p / max_tokens / response_format），按请求注入。
+// params 供应商扩展参数（temperature / top_p / max_tokens / response_format / enable_thinking），按请求注入。
 type Client struct {
 	chat       *openai.Client
 	cfg        config.LLMConfig
@@ -187,7 +187,7 @@ func NewRerankClient(cfg config.LLMConfig) (*Client, error) {
 // NewClientFromProvider 依据 DB 中的 AIProvider 实体构造客户端（方案 C：DB 配置真正生效）。
 // 用途：di 启动时从 DB 读 active provider 构造 3 个客户端（chat/embed/rerank）。
 // providerType 决定 model 映射到 ChatModel/EmbeddingModel 的哪个字段。
-// params 供应商扩展参数（temperature / top_p / max_tokens / response_format），nil 表示不注入。
+// params 供应商扩展参数（temperature / top_p / max_tokens / response_format / enable_thinking），nil 表示不注入。
 // isFullURL 来自 provider 的"完整链接"开关：true 时 api_base 原样使用，不再拼接 /v1。
 //
 // ponytail: 不依赖 config.LLMConfig，纯按 provider 实体构造，简化；

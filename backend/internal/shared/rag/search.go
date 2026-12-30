@@ -42,6 +42,7 @@ type DepartmentResolver interface {
 // Chunk 检索命中的知识切片。对应 wiki 域 article_chunks。
 // 字段对齐 GET /api/chat/conversations/{id}/messages 响应中的 references。
 type Chunk struct {
+	PreviousTail         string  `json:"-"` // 同版上一片末尾只提供章节语境，不进入对外引用。
 	Index                int     `json:"-"`
 	ApplicablePopulation string  `json:"-"`
 	ChunkID              string  `json:"chunk_id"`

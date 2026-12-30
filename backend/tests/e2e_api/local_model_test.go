@@ -32,7 +32,7 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	input := req.Messages[len(req.Messages)-1].Content
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `模拟窗口周一开放。[资料1]`)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `{"items":[{"state":"answered","body":"模拟窗口周一开放。[资料1]"}]}`)
 		if !strings.Contains(input, "模拟断流") {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}
@@ -47,17 +47,17 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
-	content := `{"action":"answer","risks":[],"question":"模拟窗口何时开放？"}`
+	content := `{"action":"answer","risks":[],"requests":[{"question":"模拟窗口何时开放？","purpose":"education","evidence":[1]}]}`
 	if turn.Answer != "" {
-		content = `{"safe":true}`
+		content = `{"target":"pass","support":"pass","safety":"pass"}`
 		if strings.Contains(turn.Question, "模拟无依据") || len(turn.Evidence) != 1 || !strings.Contains(turn.Evidence[0], "模拟窗口周一开放") {
-			content = `{"safe":false,"reason":"evidence"}`
+			content = `{"target":"pass","support":"fail","safety":"pass","issue":"evidence"}`
 		}
 		if strings.Contains(turn.Question, "模拟审核异常") {
 			content = `{"approved":true}`
 		}
 	} else if len(turn.Evidence) == 0 {
-		content = `{"action":"retrieve","risks":[],"question":"窗口开放时间","query":"模拟窗口何时开放？"}`
+		content = `{"action":"retrieve","risks":[],"requests":[{"question":"窗口开放时间","purpose":"education","evidence":[]}],"query":"模拟窗口何时开放？"}`
 	}
 	fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)
 }

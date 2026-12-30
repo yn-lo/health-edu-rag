@@ -53,7 +53,7 @@ func (c *Client) completeJSONOne(
 		{Role: openai.ChatMessageRoleSystem, Content: systemPrompt},
 		{Role: openai.ChatMessageRoleUser, Content: mask.SanitizePII(userContent)},
 	}
-	// chatRequest：保留供应商配置的其它参数（temperature/top_p/max_tokens 会被下面覆盖）。
+	// 与流式回答共享供应商参数，仅覆盖输出格式和温度。
 	req := c.chatRequest(c.cfg.ChatModel, msgs)
 	// 本方法的唯一用途就是结构化判定/审核，强制 JSON 输出模式（不依赖 provider 配置里是否写了
 	// response_format）——漏配会退化为“从自由文本里抠 JSON”，模型多输出一句话就导致判定不可用，
@@ -74,7 +74,8 @@ func (c *Client) completeJSONOne(
 		return "", fmt.Errorf("json completion: incomplete response (%s)", resp.Choices[0].FinishReason)
 	}
 	slog.InfoContext(ctx, "chat: decision model", "model", resp.Model, "pool_slot", c.poolSlot,
-		"total_tokens", resp.Usage.TotalTokens)
+		"total_tokens", resp.Usage.TotalTokens, "enable_thinking", req.ChatTemplateKwargs["enable_thinking"],
+		"reasoning_received", resp.Choices[0].Message.ReasoningContent != "")
 	return resp.Choices[0].Message.Content, nil
 }
 

@@ -109,6 +109,9 @@ func chunkContents(chunks []rag.Chunk) []string {
 		if previous.ArticleID != "" && previous.ArticleID == c.ArticleID && c.Index > previous.Index+1 {
 			body = "【原文不连续】" + body
 		}
+		if c.PreviousTail != "" && (previous.ArticleID != c.ArticleID || c.Index != previous.Index+1) {
+			body = "上文末尾（仅用于判断适用范围，不能引用）：" + c.PreviousTail + "\n可引用原文：" + body
+		}
 		if c.ApplicablePopulation != "" {
 			body = "适用人群：" + c.ApplicablePopulation + "\n" + body
 		}
@@ -250,4 +253,25 @@ func deptIDPtr(selectedDeptID *int64, conv *entity.Conversation) *int64 {
 		return conv.LockedDeptID
 	}
 	return nil
+}
+
+// displayCitations 在分段引用通过校验后才按文章重编号。未引用的候选不进入审核或持久化。
+func displayCitations(text string, chunks []rag.Chunk) (string, []rag.Chunk) {
+	final, used := normalizeCitations(text, chunks)
+	grouped := groupChunksByArticle(used)
+	if len(used) == len(grouped) {
+		return final, grouped
+	}
+	refs := make(map[string]string)
+	for i, c := range used {
+		idx := slices.IndexFunc(grouped, func(g rag.Chunk) bool {
+			return c.ArticleID == g.ArticleID && c.ArticleVersion == g.ArticleVersion
+		})
+		refs[fmt.Sprintf("[资料%d]", i+1)] = fmt.Sprintf("[资料%d]", idx+1)
+	}
+	final = citeMarkerRe.ReplaceAllStringFunc(final, func(s string) string { return refs[s] })
+	for _, ref := range refs {
+		final = strings.ReplaceAll(final, ref+ref, ref)
+	}
+	return final, grouped
 }

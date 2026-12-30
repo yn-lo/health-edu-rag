@@ -183,5 +183,5 @@ func toAssessTurns(history []Turn) []rag.AssessTurn {
 func percentText(v float64) string { return fmt.Sprintf("%.1f%%", v*percentScale) }
 
 func reviewInput(q, answer string, evidence []string) rag.ReviewInput {
-	return rag.ReviewInput{Question: q, ResolvedQuestion: q, Answer: answer, Evidence: evidence}
+	return rag.ReviewInput{Question: q, Answer: answer, Evidence: evidence}
 }

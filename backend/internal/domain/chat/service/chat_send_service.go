@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -305,40 +303,24 @@ func (s *ChatSendService) proceedAfterAssessment(
 func (s *ChatSendService) loadSnapshotAndAssess(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 ) ([]*entity.Message, rag.Assessment, error) {
-	history, err := sess.store.History(ctx, constants.HistoryTurns, nil)
+	history, err := sess.store.History(ctx, constants.HistoryTurns+1, nil)
 	if err != nil {
 		return nil, rag.Assessment{}, fmt.Errorf("%w: load history: %w", rag.ErrAssessmentInvalid, err)
 	}
 	if in.Identity.Anon() && in.ConversationID != nil && len(history) == 0 {
 		return nil, rag.Assessment{}, errSessionExpired
 	}
-	st.previousClarification = s.clarificationEnabled && lastAssistantWasClarification(history)
-	// 可见历史用于理解。历史引用随快照传递，不参与本轮证据编号。
-	history = visibleHistory(history)
-	// 预留判定协议及本轮证据的空间，历史从最近一轮起保留。
+	if s.clarificationEnabled && lastAssistantWasClarification(history) {
+		st.previousClarification = history[len(history)-1].Content
+	}
 	budget := generationBudget("", in.Message) - decisionOverhead
-	history = trimHistoryForTokens(history, in.Message, budget/2)
+	history, st.historyStart = boundHistory(history, budget/2)
 	assessment, err := s.presearchAndDecide(ctx, in, sess, out, st, history, budget)
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
-	var related []*entity.Message
-	turn := 0
-	for _, m := range history {
-		if m.Role == constants.MessageRoleUser {
-			turn++
-		}
-		if slices.Contains(assessment.RelatedTurns, turn) {
-			related = append(related, m)
-		}
-	}
-	if strings.HasPrefix(assessment.Target, "历史资料") {
-		st.selectedSource = selectHistoryArticle(related, assessment.Target)
-		if st.selectedSource == nil {
-			return nil, rag.Assessment{}, fmt.Errorf("%w: invalid history reference", rag.ErrAssessmentInvalid)
-		}
-	}
-	return related, assessment, nil
+	window := downstreamWindow(history, &assessment, st)
+	return window, assessment, nil
 }
 
 // 只接受可见引用表中的真实编号。按实际展示的历史资料编号限定本轮文章与版本。
@@ -427,6 +409,8 @@ func (s *ChatSendService) acquireStreamLock(
 func clarificationFor(slot string) string {
 	var question string
 	switch slot {
+	case "condition":
+		question = "请问医护人员已经确认了哪些条件或给了您什么安排？"
 	case "procedure":
 		question = "请问做的是什么手术？"
 	case "stage":
@@ -468,7 +452,7 @@ func (s *ChatSendService) dispatchByAssessment(
 	case rag.ActionRestricted:
 		// 个体化诊疗 / 用药调整：只给固定边界说明与求助渠道，不做个体化生成。
 		return s.handleFixedReply(ctx, in, sess, out,
-			rag.RestrictedCareMessage(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
+			assessment.Restriction(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
 	}
 	if st.retrievalFailed {
 		return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.SystemErrorMessage(),
@@ -483,7 +467,8 @@ func (s *ChatSendService) dispatchByAssessment(
 			return s.handleFixedReply(ctx, in, sess, out, "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
 				constants.ResultRejected, constants.RejectReasonClarify, st)
 		}
-		if st.previousClarification {
+		if st.previousClarification != "" &&
+			(!assessment.Progress || st.previousClarification == clarificationFor(assessment.ClarificationQuestion)) {
 			return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
 				constants.ResultRejected, constants.RejectReasonClarify, st)
 		}
@@ -493,8 +478,7 @@ func (s *ChatSendService) dispatchByAssessment(
 	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
 }
 
-// lastAssistantWasClarification 判断历史中最近一条助手回复是否为澄清追问。
-// 一次性澄清守卫据此阻断重复追问；历史为空或无助手回复时返回 false（不误拦首次澄清）。
+// lastAssistantWasClarification 标记上次澄清，以便核验本轮是否有进展。
 func lastAssistantWasClarification(history []*entity.Message) bool {
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != constants.MessageRoleAssistant {
@@ -542,10 +526,12 @@ func (s *ChatSendService) presearchAndDecide(ctx context.Context, in StreamInput
 	if len(chunks) > 0 && len(st.presearch) == 0 {
 		return rag.Assessment{}, fmt.Errorf("%w: no room for evidence", rag.ErrAssessmentInvalid)
 	}
+	slog.DebugContext(ctx, "chat: initial candidates", candidateLog(st.presearch))
 	turns := toAssessTurns(history)
-	input := rag.AssessInput{Message: in.Message, Department: sess.DeptName, History: turns,
+	input := rag.AssessInput{HistoryStart: st.historyStart, Message: in.Message,
+		Department: sess.DeptName, History: turns,
 		Evidence:             numberedEvidence(chunkContents(st.presearch)),
-		ClarificationEnabled: s.clarificationEnabled && !st.previousClarification}
+		ClarificationEnabled: s.clarificationEnabled}
 	s.writeStage(ctx, out, StageUnderstanding)
 	started = time.Now()
 	a, err := s.assessor.Decide(ctx, input)

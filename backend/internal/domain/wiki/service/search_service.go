@@ -280,7 +280,7 @@ func toRAGChunks(hits []repository.ChunkSearchHit) []rag.Chunk {
 	out := make([]rag.Chunk, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, rag.Chunk{
-			ChunkID: fmt.Sprintf("%d", h.ID), Index: h.ChunkIndex,
+			ChunkID: fmt.Sprintf("%d", h.ID), Index: h.ChunkIndex, PreviousTail: h.PreviousTail,
 			ArticleID:    fmt.Sprintf("%d", h.ArticleID),
 			ArticleTitle: h.ArticleTitle, ArticleVersion: h.Version, ApplicablePopulation: h.ApplicablePopulation,
 			Content:     h.Content,

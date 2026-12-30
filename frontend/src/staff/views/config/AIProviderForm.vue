@@ -41,12 +41,14 @@ const form = ref<AIProviderCreateRequest & { is_active: boolean; is_full_url: bo
 const paramsText = ref('{}')
 
 /** LLM 常用参数（从 params 对象中读写） */
+const llmThinking = ref<'default' | 'on' | 'off'>('default')
 const llmTemperature = ref(0.7)
 const llmTopP = ref(1)
 const llmMaxTokens = ref<number | undefined>(undefined)
 
 /** 从后端 params 对象同步到 LLM 表单字段 */
 function syncParamsToForm(params: Record<string, unknown>) {
+ llmThinking.value = params.enable_thinking === true ? 'on' : params.enable_thinking === false ? 'off' : 'default'
  llmTemperature.value = typeof params.temperature === 'number' ? params.temperature : 0.7
  llmTopP.value = typeof params.top_p === 'number' ? params.top_p : 1
  llmMaxTokens.value = typeof params.max_tokens === 'number' ? params.max_tokens : undefined
@@ -60,6 +62,8 @@ function numberOrUndefined(v: unknown): number | undefined {
 /** 从 LLM 表单字段组装回 params 对象：保留后端已有扩展键，只在用户实际改动时写入受控字段。 */
 function buildLlmParams(): Record<string, unknown> {
  const p: Record<string, unknown> = { ...form.value.params }
+ if (llmThinking.value === 'default') delete p.enable_thinking
+ else p.enable_thinking = llmThinking.value === 'on'
  const orig: Record<string, unknown> = form.value.params ?? {}
  const temperature = numberOrUndefined(llmTemperature.value)
  const topP = numberOrUndefined(llmTopP.value)
@@ -256,6 +260,14 @@ onMounted(() => {
       <section>
         <h2 class="staff-group-title"><SlidersHorizontal :size="18" />高级配置</h2>
         <div v-if="form.provider_type === 'llm'" class="staff-panel staff-numbers">
+          <label class="staff-row">
+            <span class="grow">思考模式<small>用于理解、回答和审核。仅在模型支持时指定，轮询池内各服务分别设置。</small></span>
+            <select v-model="llmThinking" aria-label="思考模式" class="ds-input max-w-32">
+              <option value="default">服务商默认</option>
+              <option value="on">开启</option>
+              <option value="off">关闭</option>
+            </select>
+          </label>
           <label class="staff-row">
             <span class="grow">Temperature<small>0 至 2，越高越随机</small></span>
             <input v-model.number="llmTemperature" type="number" min="0" max="2" step="0.1" class="ds-input max-w-24 text-center" placeholder="0.7">

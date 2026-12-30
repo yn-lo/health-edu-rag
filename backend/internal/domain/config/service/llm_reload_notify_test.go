@@ -84,3 +84,27 @@ func TestDeleteAIProvider_CallsNotifyReload(t *testing.T) {
 		t.Fatalf("DeleteAIProvider failed: %v", err)
 	}
 }
+
+func TestProviderThinkingParam(t *testing.T) {
+	svc := newTestService(newMockAIProviderRepo(), nil, nil, nil, nil, nil, nil)
+	req := CreateAIProviderRequest{ProviderType: "llm", Name: "thinking", APIBase: "https://example.com/v1", APIKey: "test-key", ModelName: "test", Params: map[string]any{"enable_thinking": "false"}}
+	if _, err := svc.CreateAIProvider(ctxWithOperator(), req); err == nil {
+		t.Fatal("accepted non-boolean thinking parameter")
+	}
+	req.Params["enable_thinking"] = true
+	p, err := svc.CreateAIProvider(ctxWithOperator(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Params["enable_thinking"] != true {
+		t.Fatal("thinking not saved")
+	}
+	params := map[string]any{"enable_thinking": false}
+	updated, err := svc.UpdateAIProvider(ctxWithOperator(), p.ID, UpdateAIProviderRequest{Params: &params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Params["enable_thinking"] != false {
+		t.Fatal("explicit off lost")
+	}
+}

@@ -36,7 +36,9 @@ func writeTurnResult(
 
 // 草稿仅在生成阶段存活，任何清理路径都不能取得草稿。
 type ragStreamState struct {
-	previousClarification      bool
+	previousClarification      string
+	historyStart               string
+	display                    *rag.AssessTurn
 	presearch                  []rag.Chunk
 	retrievalFailed            bool
 	selectedSource             *entity.Reference

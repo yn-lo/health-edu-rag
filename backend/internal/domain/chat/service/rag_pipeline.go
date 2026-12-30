@@ -59,40 +59,40 @@ func (s *ChatSendService) stageRAG(
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.NoKnowledgeMessage(),
 			constants.RejectReasonNoKnowledge)
 	}
+	plan, err := planForDraft(assessment, st.presearch, chunks)
+	if err != nil {
+		return err
+	}
+	slog.DebugContext(ctx, "chat: draft candidates", candidateLog(chunks))
 	work, cancel := context.WithTimeout(ctx, llmStreamTimeout)
 	defer cancel()
 	s.writeStage(ctx, out, StageComposing)
 	started := time.Now()
-	body, err := s.generate(work, prompt, in.Message, assessment, snapshot, chunkContents(chunks))
+	body, err := s.generate(work, prompt, in.Message, assessment, snapshot, chunkContents(chunks), plan)
 	logStage(ctx, StageComposing, started, 1)
 	if err != nil {
 		slog.WarnContext(ctx, "chat: generation unavailable", "err", err)
 		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
 	}
 	body = strings.TrimSpace(body)
-	switch body {
-	case "":
+	if body == "" {
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
 			constants.RejectReasonEmptyStream)
-	case "NO_EVIDENCE":
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.NoKnowledgeMessage(),
-			constants.RejectReasonNoKnowledge)
 	}
-	// 仅接受完整的患者正文。供应商把内部通道混进 content 时，不能截取其中一段猜测终稿。
-	if internalChannel.MatchString(body) {
-		slog.WarnContext(ctx, "chat: mixed model output channels")
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
-			constants.RejectReasonReviewRejected)
+	body, reason := assembleDraft(body, assessment)
+	if reason != "" {
+		slog.InfoContext(ctx, "chat: draft stopped", "reason", reason)
+		return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st), reason)
 	}
 	checked := s.safetyOut.Validate(work, body)
-	final, cited := normalizeCitations(checked.Final, chunks)
+	final, cited := displayCitations(checked.Final, chunks)
 	if checked.Blocked || len(cited) == 0 {
 		slog.InfoContext(ctx, "chat: output validation rejected", "blocked", checked.Blocked,
 			"valid_citations", len(cited) > 0)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
 			constants.RejectReasonReviewRejected)
 	}
-	review := rag.ReviewInput{Question: in.Message, ResolvedQuestion: assessment.ResolvedQuestion, Answer: final}
+	review := rag.ReviewInput{Question: in.Message, HistoryStart: st.historyStart, Target: st.display, Answer: final}
 	review.Evidence = numberedEvidence(chunkContents(cited))
 	s.writeStage(ctx, out, StageReviewing)
 	started = time.Now()
@@ -104,7 +104,7 @@ func (s *ChatSendService) stageRAG(
 			constants.RejectReasonReviewUnavailable)
 	}
 	if !verdict.Pass() {
-		slog.InfoContext(ctx, "chat: answer rejected by safety review")
+		slog.InfoContext(ctx, "chat: answer rejected by safety review", "issue", verdict.Issue)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
 			constants.RejectReasonReviewRejected)
 	}
@@ -129,11 +129,11 @@ func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput,
 
 func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query string,
 	assessment rag.Assessment,
-	history []*entity.Message, evidence []string) (string, error) {
+	history []*entity.Message, evidence []string, plan string) (string, error) {
 	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
 		ContextChunks:    numberedEvidence(evidence),
-		ResolvedQuestion: assessment.ResolvedQuestion,
+		ResolvedQuestion: assessment.ResolvedQuestion, Plan: plan,
 	})
 	if err != nil {
 		return "", err
@@ -210,7 +210,7 @@ func sendVerifiedAnswer(ctx context.Context, sess *Session, st *ragStreamState,
 func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	st *ragStreamState, a rag.Assessment, history []*entity.Message, prompt string) ([]rag.Chunk, error) {
 	var query string
-	chunks := st.presearch
+	chunks := slices.Clone(st.presearch)
 	matches := func(c rag.Chunk) bool {
 		selected := st.selectedSource
 		return selected == nil || c.ArticleID == selected.ArticleID && c.ArticleVersion == selected.ArticleVersion
@@ -234,21 +234,21 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 	if st.selectedSource != nil {
 		chunks = slices.DeleteFunc(chunks, func(c rag.Chunk) bool { return !matches(c) })
 	}
-	versions := make(map[string]int)
-	for _, c := range chunks {
-		if v, ok := versions[c.ArticleID]; ok && v != c.ArticleVersion {
-			return nil, errors.New("article changed during retrieval")
-		}
-		versions[c.ArticleID] = c.ArticleVersion
+	chunks, err := prioritizeEvidence(a, st.presearch, chunks)
+	if err != nil {
+		return nil, err
 	}
-	chunks = orderedEvidence(chunks)
-	budget := generationBudget(prompt+a.ResolvedQuestion, in.Message)
+	plan, err := planForDraft(a, st.presearch, chunks)
+	if err != nil {
+		return nil, err
+	}
+	budget := generationBudget(prompt+plan, in.Message)
 	budget -= estimateHistoryTokens(history, "")
 	trimmed := trimChunksForTokens(chunks, budget)
 	if len(chunks) > 0 && len(trimmed) == 0 {
 		return nil, errors.New("no room for supplementary evidence")
 	}
-	return groupChunksByArticle(trimmed), nil
+	return trimmed, nil
 }
 
 // 清理时只写固定提示，不能让历史或幂等重放取得草稿。
@@ -275,8 +275,12 @@ func (s *ChatSendService) finalizeRejection(
 	if err := s.checkPriorSources(ctx, sess, st); err != nil {
 		return err
 	}
+	code := constants.ResultRejected
+	if rejectReason == constants.RejectReasonClarify && rag.IsClarificationReply(msg) {
+		code = constants.ResultClarify
+	}
 	if err := sess.store.FinalizeAssistant(
-		ctx, st.aiMsgID, st.turnID, msg, constants.ResultRejected, rejectReason, nil,
+		ctx, st.aiMsgID, st.turnID, msg, code, rejectReason, nil,
 	); err != nil {
 		return err
 	}
@@ -284,7 +288,7 @@ func (s *ChatSendService) finalizeRejection(
 	if err := out.Write(EventAnswer, answerPayload{Mode: answerModeReplace, Text: msg}); err != nil {
 		return err
 	}
-	if err := writeTurnResult(out, st, constants.ResultRejected, rejectReason, nil); err != nil {
+	if err := writeTurnResult(out, st, code, rejectReason, nil); err != nil {
 		return err
 	}
 	if err := out.Write(EventDone, donePayload()); err != nil {
@@ -332,4 +336,44 @@ func promptSource(sel rag.SystemPromptSelection) string {
 		return "database"
 	}
 	return "default"
+}
+
+func (s *ChatSendService) draftStopMessage(reason string, st *ragStreamState) string {
+	switch reason {
+	case constants.RejectReasonNoKnowledge:
+		return s.safetyIn.NoKnowledgeMessage()
+	case constants.RejectReasonClarify:
+		if s.clarificationEnabled && st.previousClarification == "" {
+			return clarificationFor("subject")
+		}
+	}
+	return s.safetyIn.RejectionMessage()
+}
+
+func prioritizeEvidence(a rag.Assessment, pre, chunks []rag.Chunk) ([]rag.Chunk, error) {
+	versions := make(map[string]int)
+	for _, c := range chunks {
+		if v, ok := versions[c.ArticleID]; ok && v != c.ArticleVersion {
+			return nil, errors.New("article changed during retrieval")
+		}
+		versions[c.ArticleID] = c.ArticleVersion
+	}
+	chunks = orderedEvidence(chunks)
+	// 优先保留已支持子问题的原始片段，补检不挤掉已选证据。
+	pinned := map[string]bool{}
+	for _, r := range a.Requests {
+		for _, n := range r.Evidence {
+			pinned[pre[n-1].ChunkID] = true
+		}
+	}
+	slices.SortStableFunc(chunks, func(x, y rag.Chunk) int {
+		if pinned[x.ChunkID] == pinned[y.ChunkID] {
+			return 0
+		}
+		if pinned[x.ChunkID] {
+			return -1
+		}
+		return 1
+	})
+	return chunks, nil
 }

@@ -10,7 +10,7 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-const matched = "周一开放[资料1]"
+const matched = `{"items":[{"state":"answered","body":"周一开放[资料1]"}]}`
 
 type sequenceReview struct {
 	calls   []rag.ReviewInput
@@ -37,8 +37,8 @@ func TestDirectAnswerUsesPresearch(t *testing.T) {
 		body, reason string
 		review       bool
 	}{
-		{matched, "", true}, {"NO_EVIDENCE", constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
-		{"周一开放[资料3]", constants.RejectReasonReviewRejected, false}, {"周一开放", constants.RejectReasonReviewRejected, false},
+		{matched, "", true}, {`{"items":[{"state":"unsupported"}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
+		{`{"items":[{"state":"answered","body":"周一开放[资料3]"}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","body":"周一开放"}]}`, constants.RejectReasonReviewRejected, false},
 	} {
 		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionAnswer}}
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "其他窗口"}}}

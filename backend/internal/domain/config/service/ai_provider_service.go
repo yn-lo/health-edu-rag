@@ -54,7 +54,9 @@ func (s *ConfigService) GetAIProvider(ctx context.Context, id int64) (*AIProvide
 func (s *ConfigService) CreateAIProvider(
 	ctx context.Context, req CreateAIProviderRequest,
 ) (*AIProviderResponse, error) {
-	if err := validateAIProviderFields(req.ProviderType, req.Name, req.APIBase, req.ModelName, req.APIKey); err != nil {
+	if err := validateAIProviderFields(
+		req.ProviderType, req.Name, req.APIBase, req.ModelName, req.APIKey, req.Params,
+	); err != nil {
 		return nil, err
 	}
 	if err := validateProviderPriority(req.Priority); err != nil {
@@ -136,7 +138,7 @@ func (s *ConfigService) UpdateAIProvider(
 	}
 	if err := validateAIProviderFields(
 		existing.ProviderType, existing.Name, existing.APIURL,
-		existing.ModelName, apiKeyForValidation,
+		existing.ModelName, apiKeyForValidation, existing.Parameters,
 	); err != nil {
 		return nil, err
 	}

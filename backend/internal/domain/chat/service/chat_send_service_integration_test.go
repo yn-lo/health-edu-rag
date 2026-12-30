@@ -138,6 +138,10 @@ func (m *mockAssessor) Decide(_ context.Context, input rag.AssessInput) (rag.Ass
 	if a.StandaloneQuery == "" {
 		a.StandaloneQuery = message
 	}
+	if len(a.Requests) == 0 {
+		a.Requests = []rag.Request{{Question: message, Purpose: "education"}}
+	}
+	a.HistoryStart = input.HistoryStart
 	return a, nil
 }
 
@@ -199,10 +203,12 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 		}
 		if m.rawDraft != "" {
 			ch <- llm.StreamChunk{Token: m.rawDraft}
-		} else {
-			for _, token := range m.tokens {
-				ch <- llm.StreamChunk{Token: token}
+		} else if len(m.tokens) > 0 {
+			body, err := json.Marshal(strings.Join(m.tokens, ""))
+			if err != nil {
+				panic(err)
 			}
+			ch <- llm.StreamChunk{Token: `{"items":[{"state":"answered","body":` + string(body) + `}]}`}
 		}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}
