@@ -42,6 +42,7 @@ type ragStreamState struct {
 	display                    *rag.AssessTurn
 	selectedSource             *entity.Reference
 	recall                     []rag.Citation
+	inherited                  []rag.Citation
 	historySources             []entity.Reference
 	turnID, userMsgID, aiMsgID uuid.UUID
 	finalized                  bool

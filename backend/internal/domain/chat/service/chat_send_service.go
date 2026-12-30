@@ -282,7 +282,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v30")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v31")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -338,6 +338,13 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	}
 	groundListFollowup(input, &assessment)
 	window := downstreamWindow(state.messages, &assessment, st)
+	if assessment.SourceTurn > 0 && assessment.Anchor == nil && assessment.Target == "" && len(st.recall) == 0 {
+		for _, ref := range state.sources[assessment.SourceTurn] {
+			st.recall = append(st.recall, citation(ref))
+		}
+	} else {
+		st.inherited = state.inheritedCitations(assessment)
+	}
 	return window, assessment, nil
 }
 

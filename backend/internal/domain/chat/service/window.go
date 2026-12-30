@@ -191,6 +191,7 @@ func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, t
 // conversationState 在同一次请求内由可信记录重建。旧轮保留患者原话，近期才保留助手展示与引文。
 // 本地轮号在预算裁剪后分配，所有阶段共享同一患者顺序，不能把窗口起点冒充会话起点。
 type conversationState struct {
+	sources  map[int][]entity.Reference
 	messages []*entity.Message
 	start    string
 }
@@ -201,6 +202,13 @@ func buildConversation(history []*entity.Message, budget int) conversationState 
 		start = "truncated"
 	}
 	visible := visibleHistory(history)
+	// visibleHistory 已核验相邻消息来自同一轮。只保留引文关联，不在早期患者发言上复制旧答案。
+	byQuestion := make(map[*entity.Message][]entity.Reference)
+	for i, m := range visible {
+		if m.ResultCode == constants.ResultAnswered {
+			byQuestion[visible[i-1]] = m.ReferencedChunks
+		}
+	}
 	// 从新到旧按患者发言计轮，未完成的问答也占一轮。
 	turns := 0
 	for i := len(visible) - 1; i >= 0; i-- {
@@ -215,5 +223,37 @@ func buildConversation(history []*entity.Message, budget int) conversationState 
 	if len(kept) < len(visible) {
 		start = "truncated"
 	}
-	return conversationState{messages: kept, start: start}
+	state := conversationState{messages: kept, start: start, sources: make(map[int][]entity.Reference)}
+	turn := 0
+	for _, m := range kept {
+		if m.Role == constants.MessageRoleUser {
+			turn++
+			if refs := byQuestion[m]; len(refs) > 0 {
+				state.sources[turn] = refs
+			}
+		}
+	}
+	return state
+}
+
+// 明确的列表、原文和资料号仍走精确定位。普通追问只继承话题相关且与当前人物相符的来源。
+// 由近及远保留每篇最新一组线索。引用只用于从当前科室重新取证。
+func (c conversationState) inheritedCitations(a rag.Assessment) []rag.Citation {
+	if a.Action() != rag.ActionRetrieve || a.Anchor != nil || a.Target != "" || a.SourceTurn != 0 {
+		return nil
+	}
+	var refs []rag.Citation
+	seen := map[string]bool{}
+	for _, turn := range slices.Backward(a.RelatedTurns) {
+		if len(a.SubjectTurns) > 0 && !slices.Contains(a.SubjectTurns, turn) {
+			continue
+		}
+		for _, ref := range c.sources[turn] {
+			if !seen[ref.ArticleID] {
+				refs = append(refs, citation(ref))
+				seen[ref.ArticleID] = true
+			}
+		}
+	}
+	return refs
 }

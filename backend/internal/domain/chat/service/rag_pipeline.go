@@ -305,13 +305,11 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 		}
 		chunks = append(hits, chunks...)
 	}
-	if len(st.recall) > 0 && title == "" {
-		recalled, err := s.knowledge.ReadCitations(ctx, *sess.DeptID, st.recall)
+	if title == "" {
+		chunks, err = s.mergeHistoryEvidence(ctx, *sess.DeptID, st, chunks)
 		if err != nil {
-			return nil, fmt.Errorf("read cited passages: %w", err)
+			return nil, err
 		}
-		slog.InfoContext(ctx, "chat: citation recall", "count", len(recalled))
-		chunks = append(recalled, chunks...)
 	}
 	if selected := st.selectedSource; selected != nil {
 		chunks = slices.DeleteFunc(chunks, func(c rag.Chunk) bool {
@@ -335,6 +333,34 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 		return trimmed, nil
 	}
 	return s.expandArticles(ctx, *sess.DeptID, trimmed, budget)
+}
+
+func (s *ChatSendService) mergeHistoryEvidence(ctx context.Context, dept int64, st *ragStreamState,
+	chunks []rag.Chunk) ([]rag.Chunk, error) {
+	// 普通承接只补缺失文章，不挤占当前问题的直接命中。明确指定的引文仍按原段优先。
+	refs := st.recall
+	if len(st.inherited) > 0 {
+		for _, ref := range st.inherited {
+			if !slices.ContainsFunc(chunks, func(c rag.Chunk) bool {
+				return c.ArticleID == ref.ArticleID && c.ArticleVersion == ref.Version
+			}) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	if len(refs) > 0 {
+		recalled, err := s.knowledge.ReadCitations(ctx, dept, refs)
+		if err != nil {
+			return nil, fmt.Errorf("read cited passages: %w", err)
+		}
+		slog.InfoContext(ctx, "chat: citation recall", "count", len(recalled))
+		if len(st.inherited) > 0 {
+			chunks = append(chunks, recalled...)
+		} else {
+			chunks = append(recalled, chunks...)
+		}
+	}
+	return chunks, nil
 }
 
 func (s *ChatSendService) expandArticles(ctx context.Context, deptID int64, trimmed []rag.Chunk,

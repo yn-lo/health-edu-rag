@@ -87,3 +87,64 @@ func TestNumberedFollowUpWithoutModelCopy(t *testing.T) {
 		t.Fatal("未绑定实际显示项目与真实原文")
 	}
 }
+
+func TestOrdinaryFollowupInheritsOnlyApplicablePublishedReferences(t *testing.T) {
+	history := make([]*entity.Message, 0, 12)
+	for _, id := range []string{"8", "9", "8", "10", "11", "12"} {
+		history = append(history, &entity.Message{Role: "user", Content: "问" + id}, &entity.Message{
+			Role: "assistant", Content: "答" + id, SafetyChecked: true, ResultCode: constants.ResultAnswered,
+			ReferencedChunks: []entity.Reference{{ArticleID: id, ArticleVersion: 2, Content: "已核实" + id}},
+		})
+	}
+	snapshot := buildConversation(history, 1000)
+	a := rag.Assessment{ContextSufficient: true, RelatedTurns: []int{1, 2, 3}, SubjectTurns: []int{1, 3}}
+	refs := snapshot.inheritedCitations(a)
+	if len(refs) != 1 || refs[0].ArticleID != "8" || refs[0].Version != 2 {
+		t.Fatal(refs)
+	}
+	a.SubjectTurns = nil
+	if refs = snapshot.inheritedCitations(a); len(refs) != 2 || refs[0].ArticleID != "8" || refs[1].ArticleID != "9" {
+		t.Fatal(refs)
+	}
+	a.RelatedTurns = []int{1}
+	if refs = snapshot.inheritedCitations(a); len(refs) != 1 || refs[0].ArticleID != "8" || snapshot.messages[1].Role != "user" {
+		t.Fatal(refs)
+	}
+	a.SourceTurn = 2
+	if refs = snapshot.inheritedCitations(a); len(refs) != 0 {
+		t.Fatal("explicit source expanded", refs)
+	}
+	a.SourceTurn = 0
+	a.Target = "历史资料1"
+	if refs = snapshot.inheritedCitations(a); len(refs) != 0 {
+		t.Fatal("numbered source expanded", refs)
+	}
+	history[1].SafetyChecked = false
+	a.Target = ""
+	if refs = buildConversation(history, 1000).inheritedCitations(a); len(refs) != 0 {
+		t.Fatal("unchecked reply", refs)
+	}
+}
+
+func TestInheritedArticleReadOnMissOnly(t *testing.T) {
+	dept := int64(3)
+	st := &ragStreamState{generationTokenBudget: constants.DefaultGenerationTokenBudget,
+		inherited: []rag.Citation{{ArticleID: "8", Version: 2, Content: "旧引文"}}}
+	hit := rag.Chunk{ChunkID: "1", ArticleID: "8", ArticleVersion: 2, Content: "现有命中"}
+	k := &mockKnowledgeSearcher{chunks: []rag.Chunk{hit}, recalled: []rag.Chunk{hit}, recallErr: errors.New("db")}
+	svc := ChatSendService{knowledge: k}
+	search := func() ([]rag.Chunk, error) {
+		return svc.answerEvidence(t.Context(), newStreamInput("怎么做"), &Session{DeptID: &dept}, &mockSSEWriter{}, st, rag.Assessment{}, nil, "")
+	}
+	if hits, err := search(); err != nil || len(hits) != 1 || k.citations != nil {
+		t.Fatal(hits, err, k.citations)
+	}
+	k.chunks = []rag.Chunk{{ChunkID: "2", ArticleID: "9", ArticleVersion: 1, Content: "本轮"}}
+	if _, err := search(); !errors.Is(err, k.recallErr) {
+		t.Fatal("inherited citation lookup failure lost", err)
+	}
+	k.recallErr = nil
+	if hits, err := search(); err != nil || len(hits) != 2 || hits[0].ArticleID != "9" || hits[1] != hit || k.recallDept != dept {
+		t.Fatal(hits, err)
+	}
+}
