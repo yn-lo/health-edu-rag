@@ -182,3 +182,64 @@ func TestRepeatSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
+	revise := rag.OutputReview{Issue: "evidence", Revisions: []rag.ReviewIssue{{ClaimID: 1, Type: "evidence"}}}
+	for _, tc := range []struct {
+		name, second, want string
+		results            []rag.OutputReview
+	}{
+		{"corrected", matched, constants.ResultAnswered, []rag.OutputReview{revise, allowReview()}},
+		{"emergency on review", matched, constants.ResultRejected, []rag.OutputReview{revise, {Risk: &rag.Assessment{EmergencyRisk: rag.RiskSuspected}}}},
+		{"source changed", matched, constants.ResultRejected, []rag.OutputReview{revise, allowReview()}},
+		{"over budget", "", constants.ResultRejected, []rag.OutputReview{revise}},
+		{"still wrong", matched, constants.ResultRejected, []rag.OutputReview{revise, revise}},
+		{"invalid citation", strings.Replace(matched, "[1]", "[2]", 1), constants.ResultRejected, []rag.OutputReview{revise}},
+		{"unsafe", "", constants.ResultRejected, []rag.OutputReview{{Issue: "unsafe"}}},
+		{"uncertain", "", constants.ResultRejected, []rag.OutputReview{{Issue: "uncertain"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
+			reviewer := &sequenceReview{results: tc.results}
+			calls := 0
+			m := &mockStreamer{ready: true}
+			m.onStream = func() {
+				calls++
+				m.rawDraft = strings.Replace(matched, "周一开放", "错误原稿", 1)
+				if tc.name == "over budget" {
+					m.rawDraft = strings.Replace(m.rawDraft, "错误原稿", strings.Repeat("错误原稿", constants.TokenBudgetGenerate/4), 1)
+				}
+				if calls > 1 {
+					if tc.name == "source changed" {
+						k.current = map[string]int{"1": 2}
+					}
+					m.rawDraft = tc.second
+				}
+			}
+			msg := &mockMessagePort{}
+			s := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, m, k, &mockConversationPort{}, msg, &mockCrisisPort{})
+			out := &mockSSEWriter{}
+			if err := s.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
+				t.Fatal(err)
+			}
+			if (calls == 2) != (tc.second != "") || calls > 2 || k.searches != 1 || len(reviewer.calls) != len(tc.results) || out.resultPayload(t).ResultCode != tc.want {
+				t.Fatal(calls, k.searches, len(reviewer.calls), out.events)
+			}
+			if tc.name == "emergency on review" && (out.resultPayload(t).RejectReason != constants.RejectReasonEmergency || !out.hasEvent(EventNotice)) {
+				t.Fatal("risk identified on second review did not override draft")
+			}
+			if tc.want == constants.ResultRejected && (out.hasEvent(EventReferences) || strings.Contains(out.answerText(), "周一开放")) {
+				t.Fatal("rejected revision leaked")
+			}
+			if calls == 2 && (!strings.Contains(m.lastReq.Plan, "错误原稿") || !strings.Contains(m.lastReq.Plan, "evidence") || strings.Contains(m.lastReq.SystemPrompt, "错误原稿") || m.lastReq.UserMessage != "哪天开放") {
+				t.Fatal(m.lastReq)
+			}
+			if len(reviewer.calls) == 2 && (strings.Contains(reviewer.calls[1].Answer, "错误原稿") || !strings.Contains(reviewer.calls[1].Answer, "周一开放")) {
+				t.Fatal(reviewer.calls)
+			}
+			if strings.Contains(out.answerText()+lastAssistant(t, msg).Content, "错误原稿") {
+				t.Fatal("unapproved draft leaked")
+			}
+		})
+	}
+}

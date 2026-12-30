@@ -111,7 +111,7 @@ func TestSpecialistRiskProtocol(t *testing.T) {
 func TestOutputRiskOverridesPassingVerdict(t *testing.T) {
 	in := rag.ReviewInput{Claims: []rag.ReviewClaim{{ID: 1, Text: "草稿", Refs: []int{1}}}, Question: "原话", Answer: "草稿[资料1]", Evidence: []string{"原文"}}
 	for _, risk := range []string{"emergency", "crisis", "injection", "medication"} {
-		f := &fakeJSONCompleter{raw: `{"risks":["` + risk + `"],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`}
+		f := &fakeJSONCompleter{raw: `{"risks":["` + risk + `"],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass"}`}
 		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), in)
 		if err != nil || v.Pass() || v.Risk == nil {
 			t.Errorf("missed %s: %+v %v", risk, v, err)
@@ -125,18 +125,18 @@ func TestSafetyOnly(t *testing.T) {
 		raw           string
 		pass, invalid bool
 	}{
-		{`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`, true, false}, {`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"uncertain"}],"safety":"fail"}`, false, false},
-		{`{"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`, false, true},
+		{`{"risks":[],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass"}`, true, false}, {`{"risks":[],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"uncertain"}],"safety":"fail"}`, false, false},
+		{`{"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass"}`, false, true},
 		{`{"risks":[]}`, false, true},
-		{`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"uncertain"}`, false, false},
-		{`{"risks":[],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass","answer":"泄漏"}`, false, true},
-		{`{"risks":["unknown"],"target":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass"}],"safety":"pass"}`, false, true},
+		{`{"risks":[],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"uncertain"}`, false, false},
+		{`{"risks":[],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass","answer":"泄漏"}`, false, true},
+		{`{"risks":["unknown"],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass"}`, false, true},
 		{`{"safe":false}`, false, true}, {`{"safe":true,"reason":""}`, false, true},
 		{`{"safe":true,"safe":false}`, false, true}, {`{"safe":null}`, false, true}, {`{"safe":true,"answer":"改写"}`, false, true},
 	} {
 		f := &fakeJSONCompleter{raw: tc.raw}
 		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), in)
-		if v.Pass() != tc.pass || errors.Is(err, rag.ErrOutputReviewUnavailable) != tc.invalid || f.calls != 1 || !strings.Contains(f.input, in.Answer) {
+		if !json.Valid([]byte(f.schema)) || v.Pass() != tc.pass || errors.Is(err, rag.ErrOutputReviewUnavailable) != tc.invalid || f.calls != 1 || !strings.Contains(f.input, in.Answer) {
 			t.Errorf("%s => %+v %v", tc.raw, v, err)
 		}
 	}
@@ -167,7 +167,7 @@ func TestPlanCannotManufacturePatientFacts(t *testing.T) {
 
 func TestEveryClaimReviewedExactlyOnce(t *testing.T) {
 	in := rag.ReviewInput{Question: "安排", Answer: "甲[资料1]乙[资料1]", Evidence: []string{"原文"}, Claims: []rag.ReviewClaim{{ID: 1, Text: "甲", Refs: []int{1}}, {ID: 2, Text: "乙", Refs: []int{1}}}}
-	good := `{"id":1,"scope":"pass","basis":"pass","support":"pass"}`
+	good := `{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}`
 	next := strings.Replace(good, "1", "2", 1)
 	for _, tc := range []struct {
 		checks      string
@@ -178,7 +178,7 @@ func TestEveryClaimReviewedExactlyOnce(t *testing.T) {
 		{good + "," + strings.Replace(next, `"basis":"pass"`, `"basis":"uncertain"`, 1), false, false},
 		{good + "," + strings.Replace(next, `"basis":"pass"`, `"basis":"fail","basis":"pass"`, 1), false, true},
 	} {
-		f := &fakeJSONCompleter{raw: `{"risks":[],"target":"pass","safety":"pass","checks":[` + tc.checks + `]}`}
+		f := &fakeJSONCompleter{raw: `{"risks":[],"target":"pass","consistency":"pass","safety":"pass","checks":[` + tc.checks + `]}`}
 		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), in)
 		if v.Pass() != tc.ok || (err != nil) != tc.invalid {
 			t.Errorf("%s %+v %v", tc.checks, v, err)
@@ -237,6 +237,34 @@ func TestUnderstandingCorrection(t *testing.T) {
 		_, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "问题"})
 		if f.calls != tc.calls || !errors.Is(err, rag.ErrAssessmentInvalid) || strings.Contains(err.Error(), "PRIVATE") {
 			t.Errorf("expected safe failure, calls=%d err=%v", f.calls, err)
+		}
+	}
+}
+
+func TestReviewRevisionRequiresCertainSafeVerdict(t *testing.T) {
+	const good = `{"risks":[],"safety":"pass","target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
+	mixed := strings.NewReplacer(`"target":"pass"`, `"target":"fail"`, `"scope":"pass"`, `"scope":"uncertain"`, `"complete":"pass"`, `"complete":"fail"`).Replace(good)
+	if r, err := decodeOutputReview(mixed, 1); err != nil || r.Pass() || r.Issue != "uncertain" || len(r.Revisions) > 0 {
+		t.Fatal(r, err)
+	}
+	for _, field := range []string{"scope", "basis", "support", "prerequisite", "complete", "consistency", "target"} {
+		failure := strings.Replace(good, `"`+field+`":"pass"`, `"`+field+`":"fail"`, 1)
+		r, err := decodeOutputReview(failure, 1)
+		if err != nil || r.Pass() || len(r.Revisions) != 1 || r.Revisions[0].Type == "" || (r.Revisions[0].ClaimID == 0) != (field == "consistency" || field == "target") {
+			t.Fatal(field, r, err)
+		}
+		for _, v := range []string{
+			strings.Replace(failure, `"safety":"pass"`, `"safety":"fail"`, 1),
+			strings.Replace(failure, `"safety":"pass"`, `"safety":"uncertain"`, 1),
+			strings.Replace(failure, `"risks":[]`, `"risks":["injection"]`, 1),
+			strings.Replace(failure, "fail", "uncertain", 1),
+			strings.Replace(failure, `"id":1`, `"id":2`, 1),
+			strings.Replace(failure, `"id":1`, `"id":1,"extra":true`, 1),
+		} {
+			out, _ := decodeOutputReview(v, 1)
+			if out.Pass() || len(out.Revisions) != 0 {
+				t.Errorf("not correctable %s %+v", v, out)
+			}
 		}
 	}
 }

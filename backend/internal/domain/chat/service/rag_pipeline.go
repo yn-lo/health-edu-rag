@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,7 +31,7 @@ func summaryTitle(message string) string {
 	return ""
 }
 
-// stageRAG 只为证据可用的请求生成一次回答，再独立审核并复核版本。
+// stageRAG 只取证一次，生成与修正共用同一组证据和消息占位。
 func (s *ChatSendService) stageRAG(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 	assessment rag.Assessment, snapshot []*entity.Message,
@@ -47,7 +48,7 @@ func (s *ChatSendService) stageRAG(
 
 	prompt, selection := s.buildSystemPrompt(ctx)
 	s.recordPromptSource(ctx, sess, st, selection)
-	plan, err := planForDraft(assessment)
+	plan, err := planForDraft(assessment, nil)
 	if err != nil {
 		return err
 	}
@@ -62,56 +63,96 @@ func (s *ChatSendService) stageRAG(
 			constants.RejectReasonNoKnowledge)
 	}
 	slog.DebugContext(ctx, "chat: draft candidates", candidateLog(chunks))
+	return s.generateReviewed(ctx, in, sess, out, st, assessment, snapshot, chunks, prompt, plan)
+}
+
+// 仅在审核明确指出可修正问题时重试一次，两次生成与审核共享同一截止时间。
+func (s *ChatSendService) generateReviewed(
+	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
+	assessment rag.Assessment, snapshot []*entity.Message, chunks []rag.Chunk, prompt, plan string,
+) error {
 	work, cancel := context.WithTimeout(ctx, llmStreamTimeout)
 	defer cancel()
 	s.writeStage(ctx, out, StageComposing)
-	started := time.Now()
-	body, err := s.generate(work, prompt, in.Message, assessment, snapshot, articleDocuments(chunks), plan)
-	logStage(ctx, StageComposing, started, 1)
-	if err != nil {
-		slog.WarnContext(ctx, "chat: generation unavailable", "err", err)
-		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
+	docs := articleDocuments(chunks)
+	for attempt := 1; ; attempt++ {
+		started := time.Now()
+		body, err := s.generate(work, prompt, in.Message, assessment, snapshot, docs, plan)
+		logStage(ctx, StageComposing, started, attempt)
+		if err != nil {
+			slog.WarnContext(ctx, "chat: generation unavailable", "err", err, "attempt", attempt)
+			if attempt > 1 {
+				return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+					constants.RejectReasonReviewRejected)
+			}
+			return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
+		}
+		draft, reason := s.validateDraft(work, body, assessment, chunks)
+		if reason != "" {
+			slog.InfoContext(ctx, "chat: draft stopped", "reason", reason, "attempt", attempt)
+			return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st), reason)
+		}
+		final, cited := displayCitations(draft.body, draft.used)
+		if len(cited) == 0 {
+			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+				constants.RejectReasonReviewRejected)
+		}
+		slog.InfoContext(ctx, "chat: claim review", "claims", len(draft.claims),
+			"passages", len(draft.used), "attempt", attempt)
+		if attempt == 1 {
+			s.writeStage(ctx, out, StageReviewing)
+		}
+		started = time.Now()
+		verdict, err := s.reviewAnswer(work, in.Message, final, st, draft, snapshot)
+		logStage(ctx, StageReviewing, started, attempt)
+		if err != nil {
+			slog.WarnContext(ctx, "chat: review unavailable", "err", err)
+			return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
+				constants.RejectReasonReviewUnavailable)
+		}
+		if verdict.Risk != nil {
+			return s.proceedAfterAssessment(ctx, in, sess, out, *verdict.Risk, nil, st)
+		}
+		if err := work.Err(); err != nil {
+			return err
+		}
+		if verdict.Pass() {
+			return s.verifyVersionsAndSend(ctx, sess, st, out, final, toEntityRefs(cited))
+		}
+		if attempt == 1 && len(verdict.Revisions) > 0 {
+			plan, err = planForDraft(assessment, &revision{Draft: json.RawMessage(body), Issues: verdict.Revisions})
+			if err != nil {
+				return err
+			}
+			prompt += revisionPrompt
+			if generationBudget(prompt+plan, in.Message) >= estimateHistoryTokens(snapshot, "")+evidenceCost(chunks) {
+				slog.InfoContext(ctx, "chat: revise draft", "issue", verdict.Issue, "count", len(verdict.Revisions))
+				continue
+			}
+			slog.InfoContext(ctx, "chat: revision exceeds budget")
+		}
+		slog.InfoContext(ctx, "chat: answer rejected by safety review", "issue", verdict.Issue, "attempt", attempt)
+		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+			constants.RejectReasonReviewRejected)
 	}
-	body = strings.TrimSpace(body)
-	if body == "" {
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
-			constants.RejectReasonEmptyStream)
+}
+
+func (s *ChatSendService) validateDraft(ctx context.Context, body string, a rag.Assessment,
+	chunks []rag.Chunk) (draft boundDraft, reason string) {
+	if strings.TrimSpace(body) == "" {
+		return boundDraft{}, constants.RejectReasonEmptyStream
 	}
-	draft, reason := assembleDraft(body, assessment, chunks)
+	draft, reason = assembleDraft(body, a, chunks)
 	if reason != "" {
-		slog.InfoContext(ctx, "chat: draft stopped", "reason", reason)
-		return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st), reason)
+		return boundDraft{}, reason
 	}
-	checked := s.safetyOut.Validate(work, draft.body)
-	final, cited := displayCitations(checked.Final, draft.used)
-	if checked.Blocked || len(cited) == 0 {
-		slog.InfoContext(ctx, "chat: output validation rejected", "blocked", checked.Blocked,
-			"valid_citations", len(cited) > 0)
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
-			constants.RejectReasonReviewRejected)
+	checked := s.safetyOut.Validate(ctx, draft.body)
+	if checked.Blocked {
+		slog.InfoContext(ctx, "chat: output validation rejected")
+		return boundDraft{}, constants.RejectReasonReviewRejected
 	}
-	slog.InfoContext(ctx, "chat: claim review", "claims", len(draft.claims), "passages", len(draft.used))
-	s.writeStage(ctx, out, StageReviewing)
-	started = time.Now()
-	verdict, err := s.reviewAnswer(work, in.Message, final, st, draft, snapshot)
-	logStage(ctx, StageReviewing, started, 1)
-	if err != nil {
-		slog.WarnContext(ctx, "chat: review unavailable", "err", err)
-		return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
-			constants.RejectReasonReviewUnavailable)
-	}
-	if verdict.Risk != nil {
-		return s.proceedAfterAssessment(ctx, in, sess, out, *verdict.Risk, nil, st)
-	}
-	if !verdict.Pass() {
-		slog.InfoContext(ctx, "chat: answer rejected by safety review", "issue", verdict.Issue)
-		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
-			constants.RejectReasonReviewRejected)
-	}
-	if err := work.Err(); err != nil {
-		return err
-	}
-	return s.verifyVersionsAndSend(ctx, sess, st, out, final, toEntityRefs(cited))
+	draft.body = checked.Final
+	return draft, ""
 }
 
 func (s *ChatSendService) reviewAnswer(ctx context.Context, question, final string,
@@ -379,6 +420,8 @@ func promptSource(sel rag.SystemPromptSelection) string {
 
 func (s *ChatSendService) draftStopMessage(reason string, st *ragStreamState) string {
 	switch reason {
+	case constants.RejectReasonEmptyStream:
+		return s.safetyIn.SystemErrorMessage()
 	case constants.RejectReasonNoKnowledge:
 		return s.safetyIn.NoKnowledgeMessage()
 	case constants.RejectReasonClarify:

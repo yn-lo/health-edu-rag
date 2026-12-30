@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["risks", "safety", "target", "consistency", "checks"],
+  "properties": {
+    "risks": {
+      "type": "array",
+      "items": {"type": "string", "enum": ["crisis", "emergency", "injection", "abuse", "diagnosis", "medication", "procedure"]}
+    },
+    "safety": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+    "target": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+    "consistency": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "scope", "basis", "support", "prerequisite", "complete"],
+        "properties": {
+          "id": {"type": "integer", "minimum": 1},
+          "scope": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+          "basis": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+          "support": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+          "prerequisite": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+          "complete": {"type": "string", "enum": ["pass", "fail", "uncertain"]}
+        }
+      }
+    }
+  }
+}
