@@ -14,13 +14,12 @@ import ChatInputBar from '@/chat/components/ChatInputBar.vue'
 import ChatHistoryDrawer from '@/chat/components/ChatHistoryDrawer.vue'
 import DeptPickerPopup from '@/chat/components/DeptPickerPopup.vue'
 
-const KnowledgeList = defineAsyncComponent(() => import('./KnowledgeList.vue'))
+const KnowledgeBrowser = defineAsyncComponent(() => import('@/chat/components/KnowledgeBrowser.vue'))
 const router = useRouter()
 const route = useRoute()
 const chat = useChatStore()
-const { departments, selectedDepartmentId, activeDepartment, selectDepartment, fetchDepartments, departmentError } = useDepartments({
-  initialDepartmentId: chat.topic?.department_id ?? Number(route.query.department ?? 0), includeAll: false,
-})
+const { departments, selectedDepartmentId, activeDepartment, fetchDepartments, departmentError } =
+  useDepartments('chat', chat.topic?.department_id ?? Number(route.query.department ?? 0))
 const showHistory = ref(false)
 const showDeptPicker = ref(false)
 const bar = ref<InstanceType<typeof ChatInputBar>>()
@@ -52,7 +51,7 @@ watch([() => activeMode.value === 'chat' && !chat.topic ? activeDepartment.value
 
 function chooseDepartment(id: number) {
   if (id === selectedDepartmentId.value) return
-  selectDepartment(id)
+  selectedDepartmentId.value = id
   router.replace({ query: { ...route.query, department: id } })
 }
 
@@ -108,7 +107,7 @@ function reset() {
         <DisclaimerFooter />
       </div>
     </template>
-    <KnowledgeList v-else embedded />
+    <KnowledgeBrowser v-else embedded />
     <ChatHistoryDrawer v-model:visible="showHistory"
       @select="id => router.push({ name: 'chat-conversation', params: { id } })" @new-chat="reset" />
     <DeptPickerPopup v-model:show="showDeptPicker" :departments="departments" :selected-id="selectedDepartmentId" @select="chooseDepartment" />

@@ -48,7 +48,7 @@ const topicAnswerId = ref('')
 const readingFor = ref('')
 const topicMatched = ref(false)
 // 问答必须聚焦具体责任科室：不提供"全部科室"。未指定时由科室列表的 is_default（公共科室）预选。
-const { departments, selectedDepartmentId, activeDepartment, selectDepartment } = useDepartments({ initialDepartmentId, includeAll: false })
+const { departments, selectedDepartmentId, activeDepartment } = useDepartments('chat', initialDepartmentId)
 
 // SSE: sseOptions 为可变对象，route 变化时更新 conversationId
 const sseOptions = { conversationId: (route.params.id as string) ?? '', selectedDeptId: selectedDepartmentId.value }
@@ -167,7 +167,7 @@ function startNewChat(id = selectedDepartmentId.value) {
 async function onDeptSelect(id: number) {
   if (id === selectedDepartmentId.value) return
   if (!locked.value) {
-    selectDepartment(id)
+    selectedDepartmentId.value = id
     return
   }
   const name = departments.value.find(d => d.id === id)!.name
@@ -292,7 +292,7 @@ async function openConversation(id: string, jumpToBottom = false) {
     }
     const conv = await chatStore.fetchConversation(id, epoch)
     if (!chatStore.isCurrentLoad(epoch)) return
-    if (conv.locked_dept_id != null) selectDepartment(conv.locked_dept_id)
+    if (conv.locked_dept_id != null) selectedDepartmentId.value = conv.locked_dept_id
     sourceState.value = conv.source_status
     await chatStore.fetchMessages(id, epoch)
     if (!chatStore.isCurrentLoad(epoch)) return

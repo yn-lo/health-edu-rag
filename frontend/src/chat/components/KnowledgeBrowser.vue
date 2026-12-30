@@ -16,12 +16,12 @@ defineProps<{ embedded?: boolean }>()
 const route = useRoute()
 const chat = useChatStore()
 const { showFailToast } = useDsToast()
-const { departments, fetchDepartments, departmentError } = useDepartments({ autoFetch: false, filter: 'active' })
 
 const PAGE_SIZE = 20
 const SEARCH_DELAY = 300
 const saved = chat.browse
-const department = ref(saved.department)
+const { departments, selectedDepartmentId: department, fetchDepartments, departmentError } =
+  useDepartments('knowledge', saved.department)
 const query = ref(saved.query)
 const picker = ref(false)
 const container = ref<HTMLElement>()
@@ -100,14 +100,13 @@ watch([department, query], ([id], [prev]) => {
   } else timer = setTimeout(() => load('reset'), SEARCH_DELAY)
 })
 
-onMounted(async () => {
+watch(departments, revealTab, { flush: 'post' })
+
+onMounted(() => {
   observer = new IntersectionObserver(entries => {
     if (entries.some(e => e.isIntersecting) && more.value && !loading.value && !appending.value && !refreshing.value && !failed.value) void load('append')
   }, { root: container.value, rootMargin: '120px' })
   void load('restore')
-  await fetchDepartments()
-  if (!departmentError.value && !departments.value.some(item => item.id === department.value)) department.value = 0
-  await nextTick()
   revealTab()
 })
 

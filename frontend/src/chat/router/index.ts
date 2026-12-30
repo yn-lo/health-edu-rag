@@ -36,7 +36,7 @@ const routes = [
       },
     ],
   },
-  // ===== 知识库门户（独立顶级路由，复用 ChatLayout 底部导航） =====
+  // ===== 知识库门户（独立顶级路由，复用 ChatLayout） =====
   {
     path: '/wiki',
     component: ChatLayout,
@@ -47,7 +47,7 @@ const routes = [
       {
         path: '',
         name: 'wiki-list',
-        component: () => import('@/chat/views/KnowledgeList.vue'),
+        component: () => import('@/chat/components/KnowledgeBrowser.vue'),
       },
       {
         path: 'article/:id',

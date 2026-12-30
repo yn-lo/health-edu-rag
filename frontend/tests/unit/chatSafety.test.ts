@@ -17,7 +17,7 @@ vi.mock('@/shared/composables', async orig => ({
 vi.mock('@/chat/composables/useDepartments', () => ({
   useDepartments: () => ({
     departments: ref([]), selectedDepartmentId: ref(1),
-    activeDepartment: ref({ name: '甲科' }), selectDepartment: vi.fn(),
+    activeDepartment: ref({ name: '甲科' }),
   }),
 }))
 

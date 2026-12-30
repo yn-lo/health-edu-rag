@@ -154,3 +154,40 @@ test('默认首页保留简洁输入，关怀模式可切回并恢复独立字�
   await expect(button(page, '发送')).toHaveCount(0)
   await expect(field(page)).toHaveCSS('font-size', '17px')
 })
+
+test('聊天与知识库共享一次科室请求，保留各自的筛选和选中项', async ({ page }) => {
+  let requests = 0
+  await page.route('**/api/public/departments', route => {
+    requests++
+    return route.fulfill({ json: [
+      { id: 1, name: '公开科室', is_public: true, is_active: true },
+      { id: 2, name: '默认科室', is_public: true, is_active: true, is_default: true },
+      { id: 3, name: '仅供浏览', is_public: false, is_active: true },
+    ] })
+  })
+  await page.goto('/chat?mode=knowledge')
+  await expect(button(page, '全部科室')).toHaveAttribute('aria-pressed', 'true')
+  await button(page, '仅供浏览').click()
+  await button(page, '聊天').click()
+  await expect(button(page, '选择科室')).toContainText('默认科室')
+  await button(page, '选择科室').click()
+  const picker = page.getByRole('dialog', { name: '选择科室' })
+  await expect(picker.getByText('仅供浏览')).toHaveCount(0)
+  await picker.getByText('公开科室').click()
+  await button(page, '知识库').click()
+  await expect(button(page, '仅供浏览')).toHaveAttribute('aria-pressed', 'true')
+  await button(page, '聊天').click()
+  await expect(button(page, '选择科室')).toContainText('公开科室')
+  expect(requests).toBe(1)
+})
+
+test('科室请求失败后可以在知识库重试，聊天同步恢复', async ({ page }) => {
+  await page.route('**/api/public/departments', route => route.fulfill({ status: 400 }), { times: 1 })
+  await page.goto('/chat')
+  await expect(field(page)).toBeDisabled()
+  await button(page, '知识库').click()
+  await button(page, '重新加载科室').click()
+  await expect(button(page, '心血管内科')).toBeVisible()
+  await button(page, '聊天').click()
+  await expect(field(page)).toBeEnabled()
+})

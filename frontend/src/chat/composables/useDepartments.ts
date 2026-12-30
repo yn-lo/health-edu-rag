@@ -1,7 +1,6 @@
-import { computed, onMounted, ref } from 'vue'
-import { baseApi } from '@/shared'
+import { computed, inject, provide, ref, watch, type InjectionKey } from 'vue'
+import { baseApi, type Department } from '@/shared'
 import { isAuthenticated } from '@/shared/api/client'
-import type { Department } from '@/shared'
 
 const ALL_DEPARTMENTS: Department = {
   id: 0,
@@ -12,69 +11,52 @@ const ALL_DEPARTMENTS: Department = {
   created_at: '',
 }
 
-interface UseDepartmentsOptions {
-  /** 初始选中科室 id */
-  initialDepartmentId?: number
-  /** 是否在 onMounted 自动拉取（默认 true）；设为 false 时需手动调用 fetchDepartments */
-  autoFetch?: boolean
-  /** 过滤条件：'public' 仅 is_public（默认），'active' 仅 is_active，'all' 不过滤 */
-  filter?: 'public' | 'active' | 'all'
-  /**
-   * 是否在列表首项保留"全部科室"（id=0）。默认 true（用于知识库浏览的科室筛选）。
-   * 问答场景必须设 false：问答必须聚焦到某个具体责任科室，不能以"全部科室"进入审查，
-   * 否则"统一理解与审查"因无科室语境对常规宣教问题机械追问。
-   */
-  includeAll?: boolean
+const departmentSource: InjectionKey<ReturnType<typeof createDepartmentSource>> = Symbol('departments')
+
+function createDepartmentSource() {
+  const list = ref<Department[]>()
+  const failed = ref(false)
+  let sequence = 0
+
+  async function fetchDepartments() {
+    const request = ++sequence
+    list.value = undefined
+    failed.value = false
+    try {
+      const data = await (isAuthenticated.value ? baseApi.listDepartments() : baseApi.listPublicDepartments())
+      if (request === sequence) list.value = data
+    } catch {
+      if (request === sequence) failed.value = true
+    }
+  }
+
+  // 登录失效后立即清除原列表，忽略上一身份的迟到响应。
+  watch(isAuthenticated, fetchDepartments, { immediate: true, flush: 'sync' })
+  return { list, failed, fetchDepartments }
 }
 
-export function useDepartments(options: UseDepartmentsOptions = {}) {
-  const { initialDepartmentId = 0, autoFetch = true, filter = 'public', includeAll = true } = options
-  const departments = ref<Department[]>(includeAll ? [ALL_DEPARTMENTS] : [])
-  const departmentError = ref(false)
+export function useDepartments(mode: 'chat' | 'knowledge', initialDepartmentId: number) {
+  // 嵌入式知识库复用当前问答页的请求。独立 /wiki 页自行加载。
+  const source = inject(departmentSource, createDepartmentSource, true)
+  if (mode === 'chat') provide(departmentSource, source)
+  const { list, failed, fetchDepartments } = source
   const selectedDepartmentId = ref(initialDepartmentId)
-
-  const activeDepartment = computed(() => {
-    return departments.value.find((item) => item.id === selectedDepartmentId.value) ?? departments.value[0]
+  const departments = computed(() => {
+    const data = list.value ?? []
+    return mode === 'chat'
+      ? data.filter(d => d.is_public)
+      : [ALL_DEPARTMENTS, ...data.filter(d => d.is_active)]
   })
+  const departmentError = computed(() => failed.value || (list.value !== undefined && !departments.value.length))
 
-  async function fetchDepartments(): Promise<void> {
-    const apply = (data: Department[]) => {
-      const filtered = filter === 'public' ? data.filter((d) => d.is_public)
-        : filter === 'active' ? data.filter((d) => d.is_active)
-        : data
-      departments.value = includeAll ? [ALL_DEPARTMENTS, ...filtered] : filtered
-      // 无"全部科室"时，选中项必须落到一个具体科室：优先后端标记的默认责任科室（is_default），
-      // 否则首项；避免 UI 展示与后端实际锁定科室不一致。
-      if (!departments.value.some((d) => d.id === selectedDepartmentId.value)) {
-        const fallback = filtered.find((d) => d.is_default) ?? filtered[0]
-        selectedDepartmentId.value = fallback ? fallback.id : 0
-      }
-    }
-    departmentError.value = false
-    const authenticated = isAuthenticated.value
-    try {
-      apply(authenticated ? await baseApi.listDepartments() : await baseApi.listPublicDepartments())
-    } catch {
-      // 仅在登录状态已失效时重新请求公开科室。
-      if (authenticated && !isAuthenticated.value) return fetchDepartments()
-      departmentError.value = true
-      return
-    }
-    departmentError.value = !includeAll && !departments.value.length
-  }
+  watch(departments, items => {
+    if (!list.value || items.some(d => d.id === selectedDepartmentId.value)) return
+    // 问答优先使用默认责任科室，浏览允许回到全部科室。
+    const fallback = mode === 'chat' ? items.find(d => d.is_default) ?? items[0] : ALL_DEPARTMENTS
+    selectedDepartmentId.value = fallback?.id ?? 0
+  }, { immediate: true })
 
-  function selectDepartment(id: number) {
-    selectedDepartmentId.value = id
-  }
-
-  if (autoFetch) onMounted(fetchDepartments)
-
-  return {
-    departments,
-    departmentError,
-    selectedDepartmentId,
-    activeDepartment,
-    selectDepartment,
-    fetchDepartments,
-  }
+  const activeDepartment = computed(() =>
+    departments.value.find(d => d.id === selectedDepartmentId.value) ?? departments.value[0])
+  return { departments, departmentError, selectedDepartmentId, activeDepartment, fetchDepartments }
 }
