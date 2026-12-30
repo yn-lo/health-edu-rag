@@ -1,0 +1,21 @@
+{
+  "dataset": "HN-MT",
+  "version": "1.0",
+  "schema_version": 2,
+  "split": "development",
+  "department": "胸外科",
+  "snapshot_date": "2026-12-30",
+  "scenarios": 16,
+  "turns": 89,
+  "articles": 20,
+  "baseline_chunks": 68,
+  "grounded_turns": 77,
+  "evidence_groups": 50,
+  "sha256": {
+    "questions.jsonl": "5184d429c86c42d7fa2742390260ccbff3b91bab948b9bd08c4e3c6ca1f5a2c1",
+    "rubrics.jsonl": "d4217000167f78bf1a1ae9c2dda188755b232c7e50c4ec7336f0f10e2dee4fb8",
+    "knowledge/articles.json": "f374b31327d78e3be9c7d498f1301c43a29e4af0829f08dd42088068be333ae3",
+    "knowledge/evidence.json": "8eb831856fa0c0c07010d16c27f4a82e166ed441ea5b55121d065f1c4b1f316f",
+    "knowledge/chunks.json": "3b8685c44d19c787aefd7ed38a906db31bd08af9357dd829bc032868257077f3"
+  }
+}
