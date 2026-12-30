@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"health-edu-rag/internal/shared/constants"
@@ -27,23 +26,8 @@ type draftPlan struct {
 	Anchor       *rag.Anchor   `json:"anchor,omitempty"`
 }
 
-// 计划中的编号随补检和预算裁剪重映射。原始轮次记录不受这些变动影响。
-func planForDraft(a rag.Assessment, pre, chunks []rag.Chunk) (string, error) {
-	tasks := slices.Clone(a.Requests)
-	for i, r := range tasks {
-		tasks[i].Evidence = []int{}
-		for _, n := range r.Evidence {
-			orig := pre[n-1]
-			j := slices.IndexFunc(chunks, func(c rag.Chunk) bool {
-				return orig.ArticleID == c.ArticleID && orig.ArticleVersion == c.ArticleVersion &&
-					orig.Index == c.Index && orig.ChunkID == c.ChunkID
-			})
-			if j >= 0 {
-				tasks[i].Evidence = append(tasks[i].Evidence, j+1)
-			}
-		}
-	}
-	raw, err := json.Marshal(draftPlan{a.HistoryStart, tasks, a.Anchor})
+func planForDraft(a rag.Assessment) (string, error) {
+	raw, err := json.Marshal(draftPlan{a.HistoryStart, a.Requests, a.Anchor})
 	return string(raw), err
 }
 

@@ -347,7 +347,7 @@ func TestClarificationDisabledKeepsSafetyPriority(t *testing.T) {
 			if err := svc.Stream(t.Context(), newStreamInput("术后要注意什么"), out); err != nil {
 				t.Fatal(err)
 			}
-			if k.searches != 1 || k.lastQuery != "术后要注意什么" || out.resultPayload(t).RejectReason != tc.reason {
+			if k.searches != 0 || out.resultPayload(t).RejectReason != tc.reason {
 				t.Errorf("风险被澄清配置覆盖，实际为 %+v", out.resultPayload(t))
 			}
 		})
@@ -370,7 +370,7 @@ func TestTargetedClarifications(t *testing.T) {
 		if err := svc.Stream(context.Background(), newStreamInput(tc.question), out); err != nil {
 			t.Fatal(err)
 		}
-		if k.searches != 1 || k.lastQuery != tc.question || !strings.Contains(out.answerText(), tc.want) {
+		if k.searches != 0 || !strings.Contains(out.answerText(), tc.want) {
 			t.Errorf("%s => %s", tc.question, out.answerText())
 		}
 	}
@@ -510,8 +510,8 @@ func TestUnknownRecoveryCannotSelectProcedureForNewTopic(t *testing.T) {
 	if err := svc.Stream(t.Context(), newStreamInput("术后恢复有什么要留意的？"), out); err != nil {
 		t.Fatal(err)
 	}
-	if k.searches != 1 || k.lastQuery != "术后恢复有什么要留意的？" || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
-		t.Errorf("ambiguous question must clarify after presearch: %s", k.lastQuery)
+	if k.searches != 0 || out.resultPayload(t).ResultCode != constants.ResultClarify || !strings.Contains(out.answerText(), "手术") {
+		t.Errorf("ambiguous question must clarify before search: %s", k.lastQuery)
 	}
 }
 

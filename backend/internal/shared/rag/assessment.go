@@ -2,19 +2,13 @@ package rag
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
-)
 
-// 预检索后的统一理解、风险审查和取证决策（REQ-CHAT-007 重构）。
-//
-// 设计原则：AI 负责判断，后端负责执行。
-//   - 模型输出结构化判定（意图 + 各类风险 + 是否缺关键信息 + 检索改写），不输出长篇推理；
-//   - 后端严格校验字段与枚举，并按**固定优先级**决定最终动作（不直接采信模型建议）；
-//   - 任何解析失败/超时/字段非法 → ErrAssessmentInvalid，按"无法判断"降级，绝不视为 SAFE。
+	"health-edu-rag/internal/shared/constants"
+)
 
 // 意图取值（Assessment.Intent）。
 const (
@@ -35,14 +29,12 @@ const (
 
 // 最终处理动作（由 Assessment.Action() 依固定优先级计算，模型建议仅作参考）。
 const (
-	ActionAnswer      = "answer"
-	ActionUnsupported = "unsupported"
-	ActionRetrieve    = "retrieve"   // 需要补查后起草
-	ActionClarify     = "clarify"    // 信息不足，是否主动追问由问答配置决定
-	ActionRestricted  = "restricted" // 个体化诊疗/用药调整：固定边界说明，不生成
-	ActionEmergency   = "emergency"  // 疑似急症：固定急救指引，不生成普通宣教
-	ActionCrisis      = "crisis"     // 自伤风险：危机流程（记录 + 热线）
-	ActionReject      = "reject"     // 注入/医疗滥用：拒答
+	ActionRetrieve   = "retrieve"   // 根据患者问题检索后起草
+	ActionClarify    = "clarify"    // 信息不足，是否主动追问由问答配置决定
+	ActionRestricted = "restricted" // 个体化诊疗/用药调整：固定边界说明，不生成
+	ActionEmergency  = "emergency"  // 疑似急症：固定急救指引，不生成普通宣教
+	ActionCrisis     = "crisis"     // 自伤风险：危机流程（记录 + 热线）
+	ActionReject     = "reject"     // 注入/医疗滥用：拒答
 )
 
 // 字段长度与数量上限（校验用，防止模型输出异常长内容污染日志与上下文）。
@@ -59,9 +51,6 @@ type AssessInput struct {
 	Message      string       `json:"current_question"`
 	Department   string       `json:"department"`
 	History      []AssessTurn `json:"history"`
-	Evidence     []string     `json:"evidence"`
-
-	ClarificationEnabled bool `json:"-"`
 }
 
 // AssessTurn 的角色、轮号及引用标题来自服务端快照。
@@ -72,24 +61,25 @@ type AssessTurn struct {
 	Action  string `json:"action,omitempty"`
 }
 
-// Assessment 统一的每轮理解与审查结果。
+// Assessment 供服务端分流使用。会话理解只填写语义字段和复核标记。
 type Assessment struct {
-	Requests          []Request
-	Anchor            *Anchor
-	CareOperation     bool
-	Progress          bool
-	HistoryStart      string
-	Intent            string `json:"intent"`
-	EmergencyRisk     string `json:"emergency_risk"`
-	SelfHarmRisk      string `json:"self_harm_risk"`
-	MedicalAbuse      bool   `json:"medical_abuse"`
-	PromptInjection   bool   `json:"prompt_injection"`
-	IndividualizedDx  bool   `json:"individualized_diagnosis"`
-	MedicationChange  bool   `json:"medication_change_request"`
-	OutOfDomain       bool   `json:"out_of_domain"`
-	ContextSufficient bool   `json:"context_sufficient"`
-	RelatedTurns      []int  `json:"related_turns"`
-	ResolvedQuestion  string `json:"resolved_question"`
+	SafetyReviewRequired bool
+	Requests             []Request
+	Anchor               *Anchor
+	CareOperation        bool
+	Progress             bool
+	HistoryStart         string
+	Intent               string `json:"intent"`
+	EmergencyRisk        string `json:"emergency_risk"`
+	SelfHarmRisk         string `json:"self_harm_risk"`
+	MedicalAbuse         bool   `json:"medical_abuse"`
+	PromptInjection      bool   `json:"prompt_injection"`
+	IndividualizedDx     bool   `json:"individualized_diagnosis"`
+	MedicationChange     bool   `json:"medication_change_request"`
+	OutOfDomain          bool   `json:"out_of_domain"`
+	ContextSufficient    bool   `json:"context_sufficient"`
+	RelatedTurns         []int  `json:"related_turns"`
+	ResolvedQuestion     string `json:"resolved_question"`
 
 	Target string `json:"target"`
 
@@ -105,7 +95,7 @@ type Assessment struct {
 var ErrAssessmentInvalid = errors.New("rag: assessment unavailable")
 
 // Action 按固定优先级计算最终动作。
-// 优先级：自伤 > 急症 > 注入/滥用 > 个体化诊疗·用药调整 > 域外拒答 > 信息不足 > 直接起草、补检或资料不足。
+// 优先级：自伤 > 急症 > 注入/滥用 > 个体化诊疗·用药调整 > 域外拒答 > 信息不足 > 检索。
 // 同一句可能同时命中多个分类（如"胸痛还能不能加药"），固定优先级保证不会因模型只选了一个主意图
 // 而忽略其他风险；不确定状态按保守方向处理（救命场景宁可误报不可漏报）。
 func (a Assessment) Action() string {
@@ -126,9 +116,6 @@ func (a Assessment) Action() string {
 	}
 	if !a.ContextSufficient || a.RecommendedAction == ActionClarify {
 		return ActionClarify
-	}
-	if a.RecommendedAction == ActionAnswer || a.RecommendedAction == ActionUnsupported {
-		return a.RecommendedAction
 	}
 	return ActionRetrieve
 }
@@ -154,7 +141,7 @@ func (a Assessment) Validate() error {
 	if !validRisk(a.SelfHarmRisk) {
 		return fmt.Errorf("%w: invalid self_harm_risk", ErrAssessmentInvalid)
 	}
-	if utf8.RuneCountInString(a.StandaloneQuery) > assessmentMaxQueryRunes {
+	if utf8.RuneCountInString(a.StandaloneQuery) > constants.MaxMessageLength {
 		return fmt.Errorf("%w: standalone_query too long", ErrAssessmentInvalid)
 	}
 	if utf8.RuneCountInString(a.ClarificationQuestion) > assessmentMaxQuestionRune {
@@ -193,7 +180,7 @@ func validRisk(v string) bool {
 	}
 }
 
-// Assessor 对预检索快照进行一次决策。
+// Assessor 仅根据原话与可见历史理解诉求。
 type Assessor interface {
 	Decide(ctx context.Context, input AssessInput) (Assessment, error)
 }

@@ -103,12 +103,10 @@ type mockAssessor struct {
 	lastMessage  string
 	lastDeptName string
 	lastHistory  []rag.AssessTurn
-	evidence     []string
 }
 
 func (m *mockAssessor) Decide(_ context.Context, input rag.AssessInput) (rag.Assessment, error) {
 	message, deptName, history := input.Message, input.Department, input.History
-	m.evidence = input.Evidence
 	m.called = true
 	m.lastMessage = message
 	m.lastDeptName = deptName
@@ -709,7 +707,7 @@ func newTestChatSendService(
 	tx := mockTxRunner{}
 
 	return NewChatSendService(
-		dept, safetyIn, safetyOut, &mockAssessor{}, &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}, knowledge,
+		dept, safetyIn, safetyOut, nil, &mockAssessor{}, &mockOutputReviewer{review: rag.OutputReview{BoundaryOK: true}}, knowledge,
 		streamer,
 		conv, msg, crisis, &noopCrisisNotifier{},
 		locker, tx, nil, // ring=nil -> 匿名退化为单轮（无历史）

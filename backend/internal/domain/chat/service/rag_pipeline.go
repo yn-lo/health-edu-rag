@@ -35,9 +35,7 @@ func (s *ChatSendService) stageRAG(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 	assessment rag.Assessment, snapshot []*entity.Message,
 ) error {
-	// 阶段 1：用户消息 + assistant 占位在同一事务内落库（DB 实现含科室锁定；Redis 实现入环），
-	// 两者共享本轮 turn_id。本轮自创建起即为 user + assistant 一对：检索/改写/生成中途失败时
-	// 占位被 defer 清理或 finalizeRejection 写成终态，不留下孤立 user 消息。
+	// 检索前成对创建消息，任何终态都复用同一占位。
 	userMsg, aiMsgID, err := sess.store.SaveUserAndPlaceholder(ctx, TurnWrite{
 		Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID,
 	})
@@ -49,7 +47,11 @@ func (s *ChatSendService) stageRAG(
 
 	prompt, selection := s.buildSystemPrompt(ctx)
 	s.recordPromptSource(ctx, sess, st, selection)
-	chunks, err := s.answerEvidence(ctx, in, sess, out, st, assessment, snapshot, prompt)
+	plan, err := planForDraft(assessment)
+	if err != nil {
+		return err
+	}
+	chunks, err := s.answerEvidence(ctx, in, sess, out, st, assessment, snapshot, prompt+plan)
 	if err != nil {
 		slog.ErrorContext(ctx, "chat: answer evidence unavailable", "err", err)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
@@ -58,10 +60,6 @@ func (s *ChatSendService) stageRAG(
 	if len(chunks) == 0 {
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.NoKnowledgeMessage(),
 			constants.RejectReasonNoKnowledge)
-	}
-	plan, err := planForDraft(assessment, st.presearch, chunks)
-	if err != nil {
-		return err
 	}
 	slog.DebugContext(ctx, "chat: draft candidates", candidateLog(chunks))
 	work, cancel := context.WithTimeout(ctx, llmStreamTimeout)
@@ -102,6 +100,9 @@ func (s *ChatSendService) stageRAG(
 		slog.WarnContext(ctx, "chat: review unavailable", "err", err)
 		return s.finalizeRejection(ctx, sess, st, out, rag.AssessmentFailedMessage(),
 			constants.RejectReasonReviewUnavailable)
+	}
+	if verdict.Risk != nil {
+		return s.proceedAfterAssessment(ctx, in, sess, out, *verdict.Risk, nil, st)
 	}
 	if !verdict.Pass() {
 		slog.InfoContext(ctx, "chat: answer rejected by safety review", "issue", verdict.Issue)
@@ -209,21 +210,22 @@ func sendVerifiedAnswer(ctx context.Context, sess *Session, st *ragStreamState,
 // 改写命中优先，空补检不丢弃原话命中。指定文章不得扩大范围。
 func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	st *ragStreamState, a rag.Assessment, history []*entity.Message, prompt string) ([]rag.Chunk, error) {
-	var query string
-	chunks := slices.Clone(st.presearch)
-	matches := func(c rag.Chunk) bool {
-		selected := st.selectedSource
-		return selected == nil || c.ArticleID == selected.ArticleID && c.ArticleVersion == selected.ArticleVersion
+	s.writeStage(ctx, out, StageRetrieving)
+	started := time.Now()
+	chunks, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
+		Query: in.Message, DeptID: sess.DeptID, SummaryTitle: summaryTitle(in.Message)})
+	logStage(ctx, StageRetrieving, started, 1)
+	if err != nil {
+		return nil, err
 	}
-	// 旧回答能帮助还原问题，不能替代已核验且适用的本轮命中。
-	if a.Action() == rag.ActionRetrieve {
-		query = strings.TrimSpace(a.StandaloneQuery)
-	} else if !slices.ContainsFunc(chunks, matches) {
-		query = strings.TrimSpace(a.ResolvedQuestion)
+	query := strings.TrimSpace(a.StandaloneQuery)
+	// 单纯复述或改述时，用已核对的展示原文找回依据。历史文本本身不进入本轮证据。
+	if a.Anchor != nil && len(a.Requests) == 1 &&
+		(a.Requests[0].Purpose == "repeat" || a.Requests[0].Purpose == "rephrase") {
+		query = a.Anchor.Quote
 	}
 	if query != "" && query != strings.TrimSpace(in.Message) && summaryTitle(in.Message) == "" {
-		s.writeStage(ctx, out, StageRetrieving)
-		started := time.Now()
+		started = time.Now()
 		hits, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{Query: query, DeptID: sess.DeptID})
 		logStage(ctx, StageRetrieving, started, 2)
 		if err != nil {
@@ -231,18 +233,16 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 		}
 		chunks = append(hits, chunks...)
 	}
-	if st.selectedSource != nil {
-		chunks = slices.DeleteFunc(chunks, func(c rag.Chunk) bool { return !matches(c) })
+	if selected := st.selectedSource; selected != nil {
+		chunks = slices.DeleteFunc(chunks, func(c rag.Chunk) bool {
+			return c.ArticleID != selected.ArticleID || c.ArticleVersion != selected.ArticleVersion
+		})
 	}
-	chunks, err := prioritizeEvidence(a, st.presearch, chunks)
+	chunks, err = consistentEvidence(chunks)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := planForDraft(a, st.presearch, chunks)
-	if err != nil {
-		return nil, err
-	}
-	budget := generationBudget(prompt+plan, in.Message)
+	budget := generationBudget(prompt, in.Message)
 	budget -= estimateHistoryTokens(history, "")
 	trimmed := trimChunksForTokens(chunks, budget)
 	if len(chunks) > 0 && len(trimmed) == 0 {
@@ -350,7 +350,7 @@ func (s *ChatSendService) draftStopMessage(reason string, st *ragStreamState) st
 	return s.safetyIn.RejectionMessage()
 }
 
-func prioritizeEvidence(a rag.Assessment, pre, chunks []rag.Chunk) ([]rag.Chunk, error) {
+func consistentEvidence(chunks []rag.Chunk) ([]rag.Chunk, error) {
 	versions := make(map[string]int)
 	for _, c := range chunks {
 		if v, ok := versions[c.ArticleID]; ok && v != c.ArticleVersion {
@@ -358,22 +358,5 @@ func prioritizeEvidence(a rag.Assessment, pre, chunks []rag.Chunk) ([]rag.Chunk,
 		}
 		versions[c.ArticleID] = c.ArticleVersion
 	}
-	chunks = orderedEvidence(chunks)
-	// 优先保留已支持子问题的原始片段，补检不挤掉已选证据。
-	pinned := map[string]bool{}
-	for _, r := range a.Requests {
-		for _, n := range r.Evidence {
-			pinned[pre[n-1].ChunkID] = true
-		}
-	}
-	slices.SortStableFunc(chunks, func(x, y rag.Chunk) int {
-		if pinned[x.ChunkID] == pinned[y.ChunkID] {
-			return 0
-		}
-		if pinned[x.ChunkID] {
-			return -1
-		}
-		return 1
-	})
-	return chunks, nil
+	return orderedEvidence(chunks), nil
 }

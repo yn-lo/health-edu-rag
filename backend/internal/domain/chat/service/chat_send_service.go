@@ -45,7 +45,7 @@ const (
 
 // stage 事件的阶段取值（粗粒度、中性文案，前端映射为展示文字）。
 const (
-	StageUnderstanding = "understanding" // 理解问题（统一理解与审查）
+	StageUnderstanding = "understanding" // 理解问题
 	StageRetrieving    = "retrieving"    // 检索知识
 	StageComposing     = "composing"     // 组织回答（流式生成前）
 	StageReviewing     = "reviewing"     // 核对内容（生成后语义审核）
@@ -84,7 +84,8 @@ type ChatSendService struct {
 	dept           rag.DepartmentResolver
 	safetyIn       rag.InputSafetyFilter
 	safetyOut      rag.OutputSafetyFilter
-	assessor       rag.Assessor       // 预检索后的综合判定与可选首稿
+	safetyReviewer rag.SafetyReviewer
+	assessor       rag.Assessor       // 会话理解
 	outputReviewer rag.OutputReviewer // 所有生成正文均需审核
 	knowledge      rag.KnowledgeSearcher
 	llm            llm.Streamer
@@ -157,6 +158,7 @@ func NewChatSendService(
 	dept rag.DepartmentResolver,
 	safetyIn rag.InputSafetyFilter,
 	safetyOut rag.OutputSafetyFilter,
+	safetyReviewer rag.SafetyReviewer,
 	assessor rag.Assessor,
 	outputReviewer rag.OutputReviewer,
 	knowledge rag.KnowledgeSearcher,
@@ -174,7 +176,7 @@ func NewChatSendService(
 ) *ChatSendService {
 	return &ChatSendService{
 		dept: dept, safetyIn: safetyIn, safetyOut: safetyOut,
-		assessor: assessor, outputReviewer: outputReviewer, knowledge: knowledge,
+		safetyReviewer: safetyReviewer, assessor: assessor, outputReviewer: outputReviewer, knowledge: knowledge,
 		llm:  llmStreamer,
 		conv: conv, msg: msg, crisis: crisis, crisisNotifier: crisisNotifier,
 		locker: locker, tx: tx, ring: ring, turns: turns,
@@ -230,53 +232,57 @@ func (s *ChatSendService) Stream(ctx context.Context, in StreamInput, out SSEWri
 		return err
 	}
 
-	if handled, err := s.dispatchByRules(ctx, in, sess, out, st); handled {
-		return err
+	err = s.streamWithAssessment(ctx, in, sess, out, st)
+	if err != nil && !st.finalized {
+		s.clearTurnRegistrationDetached(in)
 	}
-
-	return s.streamWithAssessment(ctx, in, sess, out, st)
+	return err
 }
 
 func (s *ChatSendService) streamWithAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 ) error {
-	// (6) LLM 就绪性预检
-	if !s.llm.IsReady() {
+	signals := s.safetyIn.Screen(ctx, in.Message)
+	ready := s.llm.IsReady()
+	if signals.Immediate(in.Message) || !ready && signals.Detected() {
+		return s.localProtection(ctx, in, sess, out, st, signals)
+	}
+	if in.ConversationID != nil {
+		if err := s.verifyHistory(ctx, sess, st); err != nil {
+			if signals.Crisis != nil {
+				return s.localProtection(ctx, in, sess, out, st, signals)
+			}
+			return s.reportSessionError(ctx, in, out, err)
+		}
+	}
+	if !ready {
 		return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
 	}
-
-	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess, out, st)
+	history, assessment, aerr := s.loadSnapshotAndAssess(ctx, in, sess, out, st, signals.Detected())
 	if aerr != nil {
 		var appErr *apperrors.AppError
 		if errors.As(aerr, &appErr) && appErr.Code == "CHAT_SESSION_EXPIRED" {
-			return aerr
+			return s.reportSessionError(ctx, in, out, aerr)
 		}
-		// 审查不可用（历史读取失败 / 超时 / 解析失败 / 字段非法）：按"无法判断"降级，
-		// 绝不回退为"安全放行"，也不用空历史做风险判断（P1）。
-		slog.WarnContext(ctx, "chat: assessment unavailable, degrading to restricted reply", "err", aerr)
+		slog.WarnContext(ctx, "chat: assessment unavailable", "err", aerr)
+		if signals.Detected() && errors.Is(aerr, rag.ErrSafetyReview) {
+			return s.localProtection(ctx, in, sess, out, st, signals)
+		}
 		if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
 			return err
 		}
 		return s.handleFixedReply(ctx, in, sess, out, rag.AssessmentFailedMessage(),
 			constants.ResultRejected, constants.RejectReasonAssessmentUnavailable, st)
 	}
-
-	err := s.proceedAfterAssessment(ctx, in, sess, out, assessment, history, st)
-	if err != nil && !st.finalized {
-		// 已登记 turnRef 但本轮没有产生终态（落库失败/中断清理失败）：撤销登记，
-		// 允许客户端用同一 request_id 重试；否则会被回放逻辑判为"生成中"并锁 15 分钟（P2）。
-		// 终态已写入（st.finalized=true）时保留登记，重试应回放权威结果而不是重复生成。
-		s.clearTurnRegistrationDetached(in)
-	}
-	return err
+	return s.proceedAfterAssessment(ctx, in, sess, out, assessment, history, st)
 }
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v4")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v5")
 }
 
-// proceedAfterAssessment 在统一理解与审查之后执行动作分流：
+// proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
 // 规则层急症升级、固定话术、澄清追问或普通检索生成。
 func (s *ChatSendService) proceedAfterAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
@@ -289,23 +295,25 @@ func (s *ChatSendService) proceedAfterAssessment(
 			return err
 		}
 	}
-	if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
-		return err
+	if st.aiMsgID == uuid.Nil {
+		if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
+			return err
+		}
 	}
 	return s.dispatchByAssessment(ctx, in, sess, out, action, assessment, history, st)
 }
 
-// loadSnapshotAndAssess 读取本轮历史快照并执行统一理解与审查。
+// loadSnapshotAndAssess 读取本轮历史快照并执行按需审查和会话理解。
 // 历史在本轮用户消息落库之前一次性读取（无需排除当前轮），供审查 / 检索 / 生成三阶段复用。
 // 读取失败**必须**作为错误返回（调用方按"审查不可用"降级），不能静默降级为空历史——
 // 追问常依赖上文语境（上一轮已触发危机/急症，本轮只说"那现在呢"），
 // 用空历史做安全判断会丢失语境、误判为普通宣教放行（P1）。
 func (s *ChatSendService) loadSnapshotAndAssess(
-	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
+	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState, flagged bool,
 ) ([]*entity.Message, rag.Assessment, error) {
 	history, err := sess.store.History(ctx, constants.HistoryTurns+1, nil)
 	if err != nil {
-		return nil, rag.Assessment{}, fmt.Errorf("%w: load history: %w", rag.ErrAssessmentInvalid, err)
+		return nil, rag.Assessment{}, fmt.Errorf("%w: load history: %w", rag.ErrSafetyReview, err)
 	}
 	if in.Identity.Anon() && in.ConversationID != nil && len(history) == 0 {
 		return nil, rag.Assessment{}, errSessionExpired
@@ -315,7 +323,12 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	}
 	budget := generationBudget("", in.Message) - decisionOverhead
 	history, st.historyStart = boundHistory(history, budget/2)
-	assessment, err := s.presearchAndDecide(ctx, in, sess, out, st, history, budget)
+	input := rag.AssessInput{HistoryStart: st.historyStart, Message: in.Message,
+		Department: sess.DeptName, History: toAssessTurns(history)}
+	s.writeStage(ctx, out, StageUnderstanding)
+	started := time.Now()
+	assessment, err := rag.AssessQuestion(ctx, input, flagged, s.safetyReviewer, s.assessor)
+	logStage(ctx, StageUnderstanding, started, 1)
 	if err != nil {
 		return nil, rag.Assessment{}, err
 	}
@@ -454,14 +467,6 @@ func (s *ChatSendService) dispatchByAssessment(
 		return s.handleFixedReply(ctx, in, sess, out,
 			assessment.Restriction(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
 	}
-	if st.retrievalFailed {
-		return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.SystemErrorMessage(),
-			constants.ResultRejected, constants.RejectReasonRetrievalError, st)
-	}
-	if action == rag.ActionUnsupported {
-		return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.NoKnowledgeMessage(),
-			constants.ResultRejected, constants.RejectReasonNoKnowledge, st)
-	}
 	if action == rag.ActionClarify {
 		if !s.clarificationEnabled {
 			return s.handleFixedReply(ctx, in, sess, out, "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
@@ -501,44 +506,6 @@ func assessmentCrisisKeywords(a rag.Assessment) []string {
 // decisionOverhead 留出判定指令、风险字段和 JSON 封装的估算空间。
 const decisionOverhead = 4500
 
-func (s *ChatSendService) presearchAndDecide(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
-	st *ragStreamState, history []*entity.Message, budget int) (rag.Assessment, error) {
-	if s.assessor == nil {
-		return rag.Assessment{}, fmt.Errorf("%w: assessor not injected", rag.ErrAssessmentInvalid)
-	}
-	s.writeStage(ctx, out, StageRetrieving)
-	started := time.Now()
-	chunks, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
-		Query: in.Message, DeptID: sess.DeptID, SummaryTitle: summaryTitle(in.Message)})
-	logStage(ctx, StageRetrieving, started, 1)
-	if err != nil {
-		if ctx.Err() != nil {
-			return rag.Assessment{}, ctx.Err()
-		}
-		// 仍判定急症及危机，不允许把检索故障描述成缺乏资料。
-		slog.ErrorContext(ctx, "chat: presearch failed", "err", err)
-		st.retrievalFailed = true
-		chunks = nil
-	}
-	budget -= estimateHistoryTokens(history, "")
-	chunks = orderedEvidence(chunks)
-	st.presearch = trimChunksForTokens(chunks, budget)
-	if len(chunks) > 0 && len(st.presearch) == 0 {
-		return rag.Assessment{}, fmt.Errorf("%w: no room for evidence", rag.ErrAssessmentInvalid)
-	}
-	slog.DebugContext(ctx, "chat: initial candidates", candidateLog(st.presearch))
-	turns := toAssessTurns(history)
-	input := rag.AssessInput{HistoryStart: st.historyStart, Message: in.Message,
-		Department: sess.DeptName, History: turns,
-		Evidence:             numberedEvidence(chunkContents(st.presearch)),
-		ClarificationEnabled: s.clarificationEnabled}
-	s.writeStage(ctx, out, StageUnderstanding)
-	started = time.Now()
-	a, err := s.assessor.Decide(ctx, input)
-	logStage(ctx, StageUnderstanding, started, 1)
-	return a, err
-}
-
 func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
 	out := make([]rag.AssessTurn, 0, len(history))
 	turn := 0
@@ -551,7 +518,7 @@ func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
 	return out
 }
 
-// llmSelfHarmMarker 统一审查判定自伤风险但未给出原话依据时，写入危机事件的标记值
+// llmSelfHarmMarker 模型判定自伤风险但未给出原话依据时，写入危机事件的标记值
 // （供医护端区分判定来源）。
 const llmSelfHarmMarker = "llm_self_harm"
 
@@ -561,7 +528,7 @@ const turnReservedMarker = "__reserved__"
 
 // handleFixedReply 固定话术应答：落库用户消息 + assistant 终态，并把话术作为**本轮答案正文**下发
 // （answer_replaced），使前端展示与持久化内容一致；结果码经 result 事件回传。
-// 用于统一审查的各个非生成分支（拒答 / 受限说明 / 急症指引 / 澄清 / 审查不可用兜底）——
+// 用于各个非生成分支（拒答 / 受限说明 / 急症指引 / 澄清 / 审查不可用兜底）——
 // 这些分支一律使用代码内固定话术，不调用生成模型，避免与安全提示冲突的内容流出。
 // resultCode 区分：规则层拒答 ResultRejected，语义层拦截 ResultIntercepted。
 func (s *ChatSendService) handleFixedReply(
@@ -571,15 +538,18 @@ func (s *ChatSendService) handleFixedReply(
 	if err := s.checkPriorSources(ctx, sess, st); err != nil {
 		return err
 	}
-	// 用户消息 + 占位同一事务落库，再把占位写成固定终态——不产生孤立 user 消息。
-	userMsg, aiMsgID, err := sess.store.SaveUserAndPlaceholder(ctx, TurnWrite{
-		Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID,
-	})
-	if err != nil {
-		return err
+	// 事后审查升级时复用本轮占位，不能再次写入患者消息。
+	if st.aiMsgID == uuid.Nil {
+		// 用户消息 + 占位同一事务落库，再把占位写成固定终态——不产生孤立 user 消息。
+		userMsg, aiMsgID, err := sess.store.SaveUserAndPlaceholder(ctx, TurnWrite{
+			Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID,
+		})
+		if err != nil {
+			return err
+		}
+		st.userMsgID, st.aiMsgID = userMsg.ID, aiMsgID
 	}
-	st.userMsgID, st.aiMsgID = userMsg.ID, aiMsgID
-	if err := sess.store.FinalizeAssistant(ctx, aiMsgID, st.turnID, reply, resultCode,
+	if err := sess.store.FinalizeAssistant(ctx, st.aiMsgID, st.turnID, reply, resultCode,
 		rejectReason, nil); err != nil {
 		return err
 	}
@@ -609,8 +579,9 @@ var citeMarkerRe = regexp.MustCompile(`\[资料\s*(\d+)\]`)
 
 func (s *ChatSendService) reportSessionError(ctx context.Context, in StreamInput, out SSEWriter, err error) error {
 	// 无法恢复科室或会话时仍保留本地红旗指引，不检索、不生成。
-	emergency := len(s.safetyIn.EmergencyCheck(ctx, in.Message)) > 0
-	if _, crisis := s.safetyIn.CheckRules(ctx, in.Message); crisis != nil {
+	signals := s.safetyIn.Screen(ctx, in.Message)
+	emergency := len(signals.Emergency) > 0
+	if signals.Crisis != nil {
 		return errors.Join(err, out.Write(EventCrisis, map[string]any{"answer": s.crisisGuidance(in,
 			emergency)}))
 	}
@@ -621,37 +592,30 @@ func (s *ChatSendService) reportSessionError(ctx context.Context, in StreamInput
 	return err
 }
 
-func (s *ChatSendService) dispatchByRules(
-	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
-) (bool, error) {
-	// 本地危机和急症指引不依赖模型可用性。
-	emergency := len(s.safetyIn.EmergencyCheck(ctx, in.Message)) > 0
-	if emergency {
+// 明确即时危险或专项审查不可用时，不依赖模型和知识库提供固定指引。
+func (s *ChatSendService) localProtection(ctx context.Context, in StreamInput, sess *Session,
+	out SSEWriter, st *ragStreamState, signals rag.SafetySignals) error {
+	if len(signals.Emergency) > 0 {
 		notice := noticePayload{Kind: NoticeEmergency, Text: s.safetyIn.EmergencyMessage(in.Message)}
 		if err := out.Write(EventNotice, notice); err != nil {
-			return true, err
+			return err
 		}
 	}
-	decision, crisis := s.safetyIn.CheckRules(ctx, in.Message)
-	if in.ConversationID != nil && crisis == nil {
+	if in.ConversationID != nil && signals.Crisis == nil {
 		if err := s.verifyHistory(ctx, sess, st); err != nil {
-			return true, err
+			return err
 		}
 	}
-	if crisis != nil || emergency || decision == rag.DecisionBlock {
-		if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
-			return true, err
-		}
-		if crisis != nil {
-			return true, s.handleCrisis(ctx, in, sess, crisis, out, st, emergency)
-		}
-		if emergency {
-			return true, s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(in.Message),
-				constants.ResultRejected, constants.RejectReasonEmergencyRule, st)
-		}
-		return true, s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
-			constants.ResultRejected, constants.RejectReasonInjection, st)
+	if err := s.registerTurn(ctx, in, sess, st.turnID); err != nil {
+		return err
 	}
-
-	return false, nil
+	if signals.Crisis != nil {
+		return s.handleCrisis(ctx, in, sess, signals.Crisis, out, st, len(signals.Emergency) > 0)
+	}
+	if len(signals.Emergency) > 0 {
+		return s.handleFixedReply(ctx, in, sess, out, rag.EmergencyGuidance(in.Message),
+			constants.ResultRejected, constants.RejectReasonEmergencyRule, st)
+	}
+	return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
+		constants.ResultRejected, constants.RejectReasonInjection, st)
 }

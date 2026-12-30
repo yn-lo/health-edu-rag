@@ -217,8 +217,8 @@ func TestStream_OutputSafetyReplacedBeforeEmit(t *testing.T) {
 	}
 }
 
-// 判定前预检索不写入半轮消息。处理结束后用户消息与终态必须成对出现。
-func TestStream_PresearchBeforeTurnCreation(t *testing.T) {
+// 通过理解后，成对写入用户消息与占位再检索。处理结束后用户消息与终态必须成对出现。
+func TestStream_SearchAfterTurnCreation(t *testing.T) {
 	streamer := &mockStreamer{ready: true, tokens: []string{"回答"}}
 	conv := &mockConversationPort{}
 	msg := &mockMessagePort{}
@@ -239,8 +239,8 @@ func TestStream_PresearchBeforeTurnCreation(t *testing.T) {
 		t.Fatalf("Stream 返回错误: %v", err)
 	}
 
-	if msgsAtSearch != 0 || knowledge.searches != 1 {
-		t.Errorf("检索时本轮消息数 = %d，want 0（预检索和判定共享写入前快照）", msgsAtSearch)
+	if msgsAtSearch != 2 || knowledge.searches != 1 {
+		t.Errorf("检索时本轮消息数 = %d，want 2（用户消息及占位）", msgsAtSearch)
 	}
 	msg.mu.Lock()
 	defer msg.mu.Unlock()

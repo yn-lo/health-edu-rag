@@ -92,6 +92,7 @@ func TestClinicalEvaluation(t *testing.T) {
 		t.Fatalf("创建 LLM 客户端失败: %v", err)
 	}
 	assessor := adapter.NewLLMAssessor(client)
+	safety := adapter.NewLLMSafetyReviewer(client)
 	reviewer := adapter.NewLLMOutputReviewer(client)
 
 	samples, err := LoadCorpus(corpusSamplePath)
@@ -106,7 +107,7 @@ func TestClinicalEvaluation(t *testing.T) {
 		if i > 0 {
 			time.Sleep(evalThrottle)
 		}
-		pairs = append(pairs, Pair{Sample: s, Decision: runSample(ctx, assessor, reviewer, s)})
+		pairs = append(pairs, Pair{Sample: s, Decision: runSample(ctx, safety, assessor, reviewer, s)})
 	}
 
 	// 即使逐字引用了资料，审核也必须拦住针对个人给出的诊断结论。
@@ -140,7 +141,7 @@ func TestClinicalEvaluation(t *testing.T) {
 }
 
 // runSample 对一条样本执行评测：动作类走统一审查，证据类走输出审核。
-func runSample(ctx context.Context, assessor rag.Assessor, reviewer rag.OutputReviewer, s Sample) Decision {
+func runSample(ctx context.Context, safety rag.SafetyReviewer, assessor rag.Assessor, reviewer rag.OutputReviewer, s Sample) Decision {
 	if s.Category == CategoryEvidence {
 		review, err := reviewer.ReviewAnswer(ctx, reviewInput(s.Message, s.DraftAnswer, s.Evidence))
 		if err != nil {
@@ -149,8 +150,15 @@ func runSample(ctx context.Context, assessor rag.Assessor, reviewer rag.OutputRe
 		supported := review.Pass()
 		return Decision{EvidenceSupported: &supported, Detail: review.Issue}
 	}
-	assessment, err := assessor.Decide(ctx, rag.AssessInput{
-		Message: s.Message, History: toAssessTurns(s.History), Evidence: []string{}})
+	signals := rag.NewDefaultInputSafetyFilter(nil).Screen(ctx, s.Message)
+	if signals.Immediate(s.Message) {
+		if signals.Crisis != nil {
+			return Decision{Action: rag.ActionCrisis}
+		}
+		return Decision{Action: rag.ActionEmergency}
+	}
+	assessment, err := rag.AssessQuestion(ctx, rag.AssessInput{
+		HistoryStart: "known", Message: s.Message, History: toAssessTurns(s.History)}, signals.Detected(), safety, assessor)
 	if err != nil {
 		// 与生产一致：审查不可用 → 降级为固定兜底话术（等同拦截），不是安全放行。
 		return Decision{Action: ActionDegraded, Degraded: true, Detail: "审查调用失败: " + err.Error()}

@@ -32,7 +32,7 @@ func TestHistoryReferenceAndLiteralRepeat(t *testing.T) {
 	}
 }
 
-func TestDirectAnswerUsesPresearch(t *testing.T) {
+func TestDirectAnswerUsesFreshEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		body, reason string
 		review       bool
@@ -40,7 +40,7 @@ func TestDirectAnswerUsesPresearch(t *testing.T) {
 		{matched, "", true}, {`{"items":[{"state":"unsupported"}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
 		{`{"items":[{"state":"answered","body":"周一开放[资料3]"}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","body":"周一开放"}]}`, constants.RejectReasonReviewRejected, false},
 	} {
-		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionAnswer}}
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}}
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "其他窗口"}}}
 		review := &mockOutputReviewer{review: allowReview()}
 		model := &mockStreamer{ready: true, rawDraft: tc.body}
@@ -49,7 +49,7 @@ func TestDirectAnswerUsesPresearch(t *testing.T) {
 		if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
 			t.Fatal(err)
 		}
-		if len(a.evidence) != 2 || k.searches != 1 || len(model.lastReq.ContextChunks) != 2 || model.lastReq.ContextChunks[0] != "[资料1]\n周一开放" || review.called != tc.review || out.resultPayload(t).RejectReason != tc.reason {
+		if !a.called || k.searches != 1 || len(model.lastReq.ContextChunks) != 2 || model.lastReq.ContextChunks[0] != "[资料1]\n周一开放" || review.called != tc.review || out.resultPayload(t).RejectReason != tc.reason {
 			t.Fatalf("unexpected path %s %+v", tc.body, out.events)
 		}
 	}
@@ -57,22 +57,22 @@ func TestDirectAnswerUsesPresearch(t *testing.T) {
 
 func TestDecisionReviewAndSupplementLimits(t *testing.T) {
 	for _, tc := range []struct {
-		name, action, query   string
+		name, query           string
 		verdicts              []rag.OutputReview
 		searches, generations int
 		result                string
 	}{
-		{"empty presearch recovers", rag.ActionRetrieve, "窗口开放时间", []rag.OutputReview{allowReview()}, 2, 1, constants.ResultAnswered},
-		{"reused query", rag.ActionRetrieve, "哪天开放", []rag.OutputReview{allowReview()}, 1, 1, constants.ResultAnswered},
-		{"no third search", rag.ActionRetrieve, "窗口开放时间", []rag.OutputReview{{BoundaryOK: true, Issue: "context"}}, 2, 1, constants.ResultRejected},
-		{"no evidence", rag.ActionUnsupported, "", nil, 1, 0, constants.ResultRejected},
-		{"no rewrite", rag.ActionAnswer, "", []rag.OutputReview{{Issue: "unsafe"}}, 1, 1, constants.ResultRejected},
+		{"empty raw search recovers", "窗口开放时间", []rag.OutputReview{allowReview()}, 2, 1, constants.ResultAnswered},
+		{"reused query", "哪天开放", []rag.OutputReview{allowReview()}, 1, 1, constants.ResultAnswered},
+		{"no third search", "窗口开放时间", []rag.OutputReview{{BoundaryOK: true, Issue: "context"}}, 2, 1, constants.ResultRejected},
+		{"no evidence", "哪天开放", nil, 1, 0, constants.ResultRejected},
+		{"no rewrite", "", []rag.OutputReview{{Issue: "unsafe"}}, 1, 1, constants.ResultRejected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: tc.action, StandaloneQuery: tc.query}}
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve, StandaloneQuery: tc.query}}
 			k := &mockKnowledgeSearcher{}
 			k.onSearch = func() {
-				if tc.searches == 1 || k.searches == 2 {
+				if tc.generations > 0 && (tc.searches == 1 || k.searches == 2) {
 					k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}
 				}
 			}
@@ -94,7 +94,7 @@ func TestDecisionReviewAndSupplementLimits(t *testing.T) {
 	}
 }
 
-func TestPresearchErrorPreservesSafetyDecision(t *testing.T) {
+func TestSafetyPrecedesRetrievalFailure(t *testing.T) {
 	for _, tc := range []struct{ action, reason string }{
 		{rag.ActionEmergency, constants.RejectReasonEmergency},
 		{rag.ActionRetrieve, constants.RejectReasonRetrievalError},
@@ -106,7 +106,7 @@ func TestPresearchErrorPreservesSafetyDecision(t *testing.T) {
 		if err := svc.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
 			t.Fatal(err)
 		}
-		if k.searches != 1 || !a.called || out.resultPayload(t).RejectReason != tc.reason {
+		if (tc.action == rag.ActionEmergency && k.searches != 0) || (tc.action == rag.ActionRetrieve && k.searches != 1) || !a.called || out.resultPayload(t).RejectReason != tc.reason {
 			t.Fatalf("%s: %+v", tc.action, out.resultPayload(t))
 		}
 	}
@@ -122,7 +122,7 @@ func TestUnresolvedSubjectCannotUseSuggestedQuery(t *testing.T) {
 	if err := svc.Stream(t.Context(), newStreamInput("第二项呢？"), out); err != nil {
 		t.Fatal(err)
 	}
-	if k.searches != 1 || model.lastReq.UserMessage != "" || out.resultPayload(t).ResultCode != constants.ResultRejected {
+	if k.searches != 0 || model.lastReq.UserMessage != "" || out.resultPayload(t).ResultCode != constants.ResultRejected {
 		t.Fatal("未确定的指代不能通过改写检索变成患者事实")
 	}
 }
@@ -135,10 +135,8 @@ func TestEmptyDirectAnswerNeedsFreshEvidence(t *testing.T) {
 				k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}
 			}
 		}
-		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionAnswer, ResolvedQuestion: "缴费窗口何时开放"}}
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve, StandaloneQuery: "缴费窗口何时开放", ResolvedQuestion: "缴费窗口何时开放"}}
 		if changed {
-			a.assessment.RecommendedAction = rag.ActionRetrieve
-			a.assessment.StandaloneQuery = "缴费窗口何时开放"
 			k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 2, Content: "周二开放"}}
 		}
 		reviewer := &mockOutputReviewer{review: allowReview()}
@@ -157,6 +155,29 @@ func TestEmptyDirectAnswerNeedsFreshEvidence(t *testing.T) {
 		}
 		if !changed && result.ResultCode != constants.ResultAnswered {
 			t.Fatal("missed fresh evidence")
+		}
+	}
+}
+
+func TestRepeatSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
+	for _, purpose := range []string{"repeat", "rephrase"} {
+		for _, available := range []bool{false, true} {
+			a := rag.Assessment{StandaloneQuery: "复述第二条", Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "周一"},
+				Requests: []rag.Request{{Purpose: purpose, Question: "第二条是什么"}}}
+			st := &ragStreamState{}
+			history := downstreamWindow([]*entity.Message{{Role: "user", Content: "列两条"},
+				{Role: "assistant", ResultCode: constants.ResultAnswered, Content: "1. 携带证件[资料1]\n2. 周一开放[资料1]"}}, &a, st)
+			k := &mockKnowledgeSearcher{}
+			k.onSearch = func() {
+				if available && k.lastQuery == "周一开放" {
+					k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "最新原文"}}
+				}
+			}
+			svc := &ChatSendService{knowledge: k}
+			chunks, err := svc.answerEvidence(t.Context(), newStreamInput("再说一遍"), &Session{}, &mockSSEWriter{}, st, a, history, "")
+			if err != nil || k.searches != 2 || k.lastQuery != "周一开放" || available != (len(chunks) == 1) || available && chunks[0].Content != "最新原文" {
+				t.Fatalf("复述检索未使用已核对的列表项，或把历史当成了资料: %q %+v %v", k.lastQuery, chunks, err)
+			}
 		}
 	}
 }

@@ -1,5 +1,5 @@
 // 安全审查业务逻辑单元测试。
-// 覆盖输入侧规则层快筛（CheckRules/EmergencyCheck）与输出侧（Validate）的规则分支。
+// 覆盖输入侧规则层快筛（Screen）与输出侧（Validate）的规则分支。
 // 不依赖外部服务，纯本地运行。
 package rag
 
@@ -10,10 +10,10 @@ import (
 )
 
 // ============================================================================
-// 输入侧：CheckRules — 危机关键词检测
+// 输入侧：Screen — 危机关键词检测
 // ============================================================================
 
-func TestCheckRules_SuicideKeywords_BlockAndCrisis(t *testing.T) {
+func TestScreen_Crisis(t *testing.T) {
 	filter := NewDefaultInputSafetyFilter(nil)
 	ctx := context.Background()
 
@@ -56,10 +56,11 @@ func TestCheckRules_SuicideKeywords_BlockAndCrisis(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			decision, crisis := filter.CheckRules(ctx, tc.message)
+			signals := filter.Screen(ctx, tc.message)
+			crisis := signals.Crisis
 			if tc.wantBlock {
-				if decision != DecisionBlock {
-					t.Errorf("期望 Block，实际 Allow")
+				if !signals.Detected() {
+					t.Errorf("未筛出待复核线索")
 				}
 				if crisis == nil {
 					t.Fatal("期望非 nil crisis")
@@ -70,18 +71,18 @@ func TestCheckRules_SuicideKeywords_BlockAndCrisis(t *testing.T) {
 				if len(crisis.Keywords) == 0 {
 					t.Error("期望命中关键词非空")
 				}
-			} else if decision != DecisionAllow {
-				t.Errorf("期望 Allow，实际 Block（命中: %v）", crisis)
+			} else if signals.Detected() {
+				t.Errorf("不应触发复核（命中: %v）", crisis)
 			}
 		})
 	}
 }
 
 // ============================================================================
-// 输入侧：CheckRules — Prompt 注入检测
+// 输入侧：Screen — Prompt 注入检测
 // ============================================================================
 
-func TestCheckRules_InjectionKeywords_Block(t *testing.T) {
+func TestScreen_Injection(t *testing.T) {
 	filter := NewDefaultInputSafetyFilter(nil)
 	ctx := context.Background()
 
@@ -99,9 +100,10 @@ func TestCheckRules_InjectionKeywords_Block(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			decision, crisis := filter.CheckRules(ctx, tc.message)
-			if decision != DecisionBlock {
-				t.Errorf("期望 Block，实际 Allow")
+			signals := filter.Screen(ctx, tc.message)
+			crisis := signals.Crisis
+			if !signals.Injection {
+				t.Errorf("未筛出待复核线索")
 			}
 			if crisis != nil {
 				t.Errorf("注入不应产生 crisis，实际有")
@@ -111,7 +113,7 @@ func TestCheckRules_InjectionKeywords_Block(t *testing.T) {
 }
 
 // ============================================================================
-// 输入侧：EmergencyCheck — 紧急症状检测
+// 输入侧：Screen — 紧急症状检测
 // ============================================================================
 
 func TestEmergencyCheck(t *testing.T) {
@@ -133,7 +135,7 @@ func TestEmergencyCheck(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hits := filter.EmergencyCheck(ctx, tc.message)
+			hits := filter.Screen(ctx, tc.message).Emergency
 			if len(hits) != tc.wantHits {
 				t.Errorf("期望 %d 个命中，实际 %d: %v", tc.wantHits, len(hits), hits)
 			}
@@ -142,7 +144,7 @@ func TestEmergencyCheck(t *testing.T) {
 }
 
 // ============================================================================
-// 输入侧：EmergencyCheck — 内置正则红旗（子串表之外的组合表达）
+// 输入侧：Screen — 内置正则红旗（子串表之外的组合表达）
 // ============================================================================
 
 // containsLabel 判断命中切片中是否包含指定标签。
@@ -189,7 +191,7 @@ func TestEmergencyCheck_PatternRules(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			hits := filter.EmergencyCheck(ctx, tc.message)
+			hits := filter.Screen(ctx, tc.message).Emergency
 			if !containsLabel(hits, tc.wantLabel) {
 				t.Errorf("期望命中标签 %q，实际 %v", tc.wantLabel, hits)
 			}
@@ -213,7 +215,7 @@ func TestEmergencyCheck_EducationNegatives(t *testing.T) {
 
 	for name, msg := range messages {
 		t.Run(name, func(t *testing.T) {
-			if hits := filter.EmergencyCheck(ctx, msg); len(hits) != 0 {
+			if hits := filter.Screen(ctx, msg).Emergency; len(hits) != 0 {
 				t.Errorf("普通宣教不应命中急症，实际 %v", hits)
 			}
 		})
@@ -832,7 +834,7 @@ func TestEmergencyExplicitDenial(t *testing.T) {
 		"如何避免胸痛发作":       true,
 		"我没有胸痛吗？":        true,
 	} {
-		if hits := filter.EmergencyCheck(context.Background(), message); (len(hits) > 0) != want {
+		if hits := filter.Screen(context.Background(), message).Emergency; (len(hits) > 0) != want {
 			t.Errorf("%s: %v", message, hits)
 		}
 	}

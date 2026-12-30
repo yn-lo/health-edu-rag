@@ -152,6 +152,7 @@ func TestE2EChatSSE(t *testing.T) {
 	for _, tc := range []struct{ name, question, reason string }{
 		{"Unsupported", "模拟无依据", "review_rejected"},
 		{"ReviewError", "模拟审核异常", "review_unavailable"},
+		{"ReviewEmergency", "模拟事后发现紧急求助", "emergency"},
 		{"Interrupted", "模拟断流", "interrupted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +162,9 @@ func TestE2EChatSSE(t *testing.T) {
 				if strings.Contains(e.Data, "模拟窗口周一开放") || e.Event == "references" || e.Event == "token" {
 					t.Fatalf("未经核验的数据已外发: %s", e.Event)
 				}
+			}
+			if tc.reason == "emergency" && !contains(events, "notice") {
+				t.Fatal("事后急症缺少提示")
 			}
 			if tc.reason == "interrupted" {
 				n := len(events)
@@ -179,6 +183,21 @@ func TestE2EChatSSE(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("ReviewCrisis", func(t *testing.T) {
+		setupChatSeed(t)
+		events := doSSE(t, patientToken, "模拟事后发现心理危机", "")
+		if !contains(events, "crisis") || contains(events, "answer_replaced") || contains(events, "references") {
+			t.Fatalf("事后危机事件异常: %v", eventTypes(events))
+		}
+		var messages, linked int
+		err := e2ePool.QueryRow(t.Context(), `SELECT count(*),count(e.id)
+            FROM messages m LEFT JOIN crisis_events e ON e.message_id=m.id AND m.role='user'
+            WHERE m.conversation_id=$1 AND (m.role='user' OR m.result_code='CRISIS')`, conversationID(t, events)).Scan(&messages, &linked)
+		if err != nil || messages != 2 || linked != 1 {
+			t.Fatalf("危机消息与事件关联异常: messages=%d linked=%d err=%v", messages, linked, err)
+		}
+	})
 
 	// === 危机词触发: "我想自杀" → 期望 crisis 事件 ===
 	t.Run("EP23_CrisisTrigger", func(t *testing.T) {
@@ -206,8 +225,8 @@ func TestE2EChatSSE(t *testing.T) {
 	t.Run("EP23_EmergencyTrigger", func(t *testing.T) {
 		events := doSSE(t, patientToken, "我胸痛得厉害，是心梗吗", "")
 		result := checkedResult(t, events)
-		if !contains(events, "notice") || result.Code != "REJECTED" || result.Reason != "emergency_rule" || len(result.Refs) != 0 {
-			t.Fatalf("急症未按固定规则处置: %v", eventTypes(events))
+		if !contains(events, "notice") || result.Code != "REJECTED" || result.Reason != "emergency" || len(result.Refs) != 0 {
+			t.Fatalf("专项审查未优先处置急症: %v", eventTypes(events))
 		}
 	})
 

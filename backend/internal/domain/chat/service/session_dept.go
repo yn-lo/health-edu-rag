@@ -92,7 +92,7 @@ func (s *ChatSendService) assertDeptOnline(ctx context.Context, deptID *int64) e
 	return nil
 }
 
-// deptNameByID 按科室 id 取名（best-effort，供统一理解与审查作为语境提示）。
+// deptNameByID 按科室 id 取名（best-effort，供会话理解使用）。
 // deptID 为 nil（不限科室）返回空串；解析失败仅告警并返回空串——科室名缺失时审查侧
 // 退化为"未指定"，不得因此阻断问答（检索范围仍由 DeptID 决定）。
 func (s *ChatSendService) deptNameByID(ctx context.Context, deptID *int64) string {
@@ -282,18 +282,21 @@ func (s *ChatSendService) handleCrisis(
 	// 使危机事件通知能投递到 DEPT_ADMIN 而不是只有超管可见（P1）。
 	userID, aiID, err := sess.store.PersistCrisis(
 		ctx, in.Identity.UserID,
-		TurnWrite{Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID, EventOnly: sourceErr != nil}, c, hotline,
+		TurnWrite{Content: in.Message, TurnID: st.turnID, DeptID: sess.DeptID, EventOnly: sourceErr != nil,
+			UserMessageID: st.userMsgID, PlaceholderID: st.aiMsgID}, c, hotline,
 	)
 	if err != nil {
 		slog.ErrorContext(ctx, "chat crisis persist failed, still pushing hotline", "err", err)
 	}
-	st.userMsgID, st.aiMsgID = userID, aiID
 	if aiID == uuid.Nil {
+		// 匿名危机已结束会话，禁止清理逻辑再次向环写消息。
+		st.finalized = in.Identity.Anon()
 		// 无服务端持久化结果（匿名危机不记录）：撤销本轮登记，避免后续重试被判"生成中"。
 		// 用独立 ctx：客户端断开时请求 ctx 已取消，直接 Delete 会失败并锁死 request_id 15 分钟。
 		s.clearTurnRegistrationDetached(in)
 	} else {
 		// 危机轮已落库：后续 SSE 写失败时，重复提交应回放而不是再次插入危机事件/重复通知。
+		st.userMsgID, st.aiMsgID = userID, aiID
 		st.finalized = true
 	}
 

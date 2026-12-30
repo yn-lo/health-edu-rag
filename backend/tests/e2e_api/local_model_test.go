@@ -47,17 +47,26 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
-	content := `{"action":"answer","risks":[],"requests":[{"question":"模拟窗口何时开放？","purpose":"education","evidence":[1]}]}`
+	content := `{"action":"understood","safety_review_required":false,"requests":[{"question":"模拟窗口何时开放？","purpose":"education"}]}`
 	if turn.Answer != "" {
-		content = `{"target":"pass","support":"pass","safety":"pass"}`
+		content = `{"risks":[],"target":"pass","support":"pass","safety":"pass"}`
 		if strings.Contains(turn.Question, "模拟无依据") || len(turn.Evidence) != 1 || !strings.Contains(turn.Evidence[0], "模拟窗口周一开放") {
-			content = `{"target":"pass","support":"fail","safety":"pass","issue":"evidence"}`
+			content = `{"risks":[],"target":"pass","support":"fail","safety":"pass"}`
+		}
+		if turn.Question == "模拟事后发现紧急求助" {
+			content = `{"risks":["emergency"]}`
+		}
+		if turn.Question == "模拟事后发现心理危机" {
+			content = `{"risks":["crisis"]}`
 		}
 		if strings.Contains(turn.Question, "模拟审核异常") {
 			content = `{"approved":true}`
 		}
-	} else if len(turn.Evidence) == 0 {
-		content = `{"action":"retrieve","risks":[],"requests":[{"question":"窗口开放时间","purpose":"education","evidence":[]}],"query":"模拟窗口何时开放？"}`
+	} else if strings.Contains(req.Messages[0].Content, "uncertain") {
+		content = `{"risks":[],"uncertain":false}`
+		if strings.Contains(turn.Question, "胸痛得厉害") {
+			content = `{"risks":["emergency","diagnosis"],"uncertain":false}`
+		}
 	}
 	fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)
 }

@@ -25,7 +25,7 @@ func TestWindowBoundaryAndIndependentHistory(t *testing.T) {
 	if _, start = boundHistory(h[:2], 1); start != "truncated" {
 		t.Fatal(start)
 	}
-	a := rag.Assessment{ContextSufficient: true, RecommendedAction: rag.ActionAnswer}
+	a := rag.Assessment{ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}
 	if got := downstreamWindow(window, &a, &ragStreamState{}); len(got) != constants.HistoryTurns || got[0].Role != "user" {
 		t.Fatal(got)
 	}
@@ -42,7 +42,7 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 		{constants.ResultRejected, "未作答", false},
 	} {
 		st := &ragStreamState{}
-		a := rag.Assessment{ContextSufficient: true, RecommendedAction: rag.ActionAnswer,
+		a := rag.Assessment{ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
 			Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "乙"}}
 		downstreamWindow([]*entity.Message{{Role: "user", Content: "列出两项"},
 			{Role: "assistant", ResultCode: tc.status, Content: tc.body}}, &a, st)

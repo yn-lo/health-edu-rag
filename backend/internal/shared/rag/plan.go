@@ -6,16 +6,13 @@ import (
 	"unicode/utf8"
 )
 
-// Request 只在本轮存在。Evidence 是预检索片段号，不能当作历史资料号。
+// Request 描述一个独立诉求及其患者原话依据。
 type Request struct {
-	Question  string `json:"question"`
-	Purpose   string `json:"purpose"`
-	Subject   string `json:"subject,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	Facts     []Fact `json:"facts,omitempty"`
-	Evidence  []int  `json:"evidence"`
-	Condition string `json:"condition,omitempty"`
-	Gap       string `json:"gap,omitempty"`
+	Question string `json:"question"`
+	Purpose  string `json:"purpose"`
+	Subject  string `json:"subject,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+	Facts    []Fact `json:"facts,omitempty"`
 }
 
 // Fact 只引用患者原话。第零轮表示本轮。
@@ -33,8 +30,8 @@ type Anchor struct {
 
 func (r *Request) UnmarshalJSON(data []byte) error {
 	type wire Request
-	return DecodeDecision(string(data), (*wire)(r), []string{"question", "purpose", "evidence"},
-		"subject", "scope", "facts", "condition", "gap")
+	return DecodeDecision(string(data), (*wire)(r), []string{"question", "purpose"},
+		"subject", "scope", "facts")
 }
 
 func (f *Fact) UnmarshalJSON(data []byte) error {
@@ -49,15 +46,9 @@ func (a *Anchor) UnmarshalJSON(data []byte) error {
 
 func (r Request) Valid(in AssessInput) bool {
 	if strings.TrimSpace(r.Question) == "" ||
-		utf8.RuneCountInString(r.Question+r.Scope+r.Subject+r.Condition) > assessmentMaxQueryRunes ||
-		!slices.Contains([]string{"education", "permission", "repeat", "rephrase", "followup"}, r.Purpose) ||
-		!slices.Contains([]string{"", "none", "condition", "knowledge", "conflict"}, r.Gap) {
+		utf8.RuneCountInString(r.Question+r.Scope+r.Subject) > assessmentMaxQueryRunes ||
+		!slices.Contains([]string{"education", "permission", "repeat", "rephrase", "followup"}, r.Purpose) {
 		return false
-	}
-	for _, id := range r.Evidence {
-		if id < 1 || id > len(in.Evidence) {
-			return false
-		}
 	}
 	for _, f := range r.Facts {
 		if strings.TrimSpace(f.Quote) == "" || !in.containsFact(f) {
@@ -76,4 +67,4 @@ func (in AssessInput) containsFact(f Fact) bool {
 	})
 }
 
-func (r Request) Conditional() bool { return r.Purpose == "permission" || r.Gap == "condition" }
+func (r Request) Conditional() bool { return r.Purpose == "permission" }

@@ -288,8 +288,9 @@ func buildChatRouter(
 
 	inputSafety := rag.NewDefaultInputSafetyFilter(safetyRuleProvider)
 	outputSafety := rag.NewDefaultOutputSafetyFilter(safetyRuleProvider)
-	// 统一理解与审查 + 生成后语义审核：均通过 swappable.Chat 调用（原子取当前 client），
+	// 专项安全审查、会话理解、生成后语义审核：均通过 swappable.Chat 调用（原子取当前 client），
 	// 管理员切换模型后自动跟随，无需重启；启动未配置时按"审查不可用"降级（不会放行为安全）。
+	safetyReviewer := adapter.NewLLMSafetyReviewer(llmClient)
 	assessor := adapter.NewLLMAssessor(llmClient)
 	outputReviewer := adapter.NewLLMOutputReviewer(llmClient)
 	ragConfigProvider := adapter.NewConfigRAGConfigProvider(configSvc)
@@ -305,7 +306,7 @@ func buildChatRouter(
 		turnRegistry = redis.NewTurnRegistry(infra.Redis)
 	}
 	chatSvc := chatservice.NewChatSendService(
-		deptResolver, inputSafety, outputSafety, assessor, outputReviewer, knowledgeSearcher,
+		deptResolver, inputSafety, outputSafety, safetyReviewer, assessor, outputReviewer, knowledgeSearcher,
 		llmClient,
 		conversationRepo, messageRepo, crisisRepo, crisisNotifier,
 		infra.Locker, infra.TxMgr, ring, turnRegistry, promptProvider, chatCfg.ClarificationEnabled,

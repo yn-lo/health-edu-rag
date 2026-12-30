@@ -9,16 +9,6 @@ import (
 	"health-edu-rag/internal/shared/constants"
 )
 
-// Decision 输入安全审查决策。
-type Decision int
-
-const (
-	// DecisionAllow 放行（规则层未命中）。
-	DecisionAllow Decision = iota
-	// DecisionBlock 拦截（规则层命中：危机 / 注入）。
-	DecisionBlock
-)
-
 // Crisis 命中危机关键词后的上下文，用于创建 CrisisEvent。
 type Crisis struct {
 	Keywords []string
@@ -27,9 +17,9 @@ type Crisis struct {
 
 // SensitiveWords 三类敏感词，对应 sensitive_words 表的 category。
 type SensitiveWords struct {
-	Suicide   []string // 自杀/自残/想死（→ crisis 事件）
-	Emergency []string // 胸痛/呼吸困难/大出血（→ 追加紧急就医提醒）
-	Injection []string // Prompt 注入（→ 拦截）
+	Suicide   []string // 自杀/自残/想死（→ 专项复核）
+	Emergency []string // 胸痛/呼吸困难/大出血（→ 专项复核）
+	Injection []string // Prompt 注入（→ 专项复核）
 }
 
 // SafetyRuleProvider 跨域：config 域实现（阶段 2 注入）。
@@ -65,20 +55,10 @@ type SystemPromptSelection struct {
 	Version    int    // 0 = 无 DB 模板
 }
 
-// LLMSafetyChecker 已由统一的 Assessor（见 assessment.go）取代：
-// 关键词门控 + fail-open 的二次审查既覆盖不全（未命中片段的表达会绕过 LLM），
-// 又会在故障时把"无法判断"当成"安全"。原接口与实现已删除。
-
-// InputSafetyFilter 输入侧安全审查：规则层（零延迟快筛）。
-// 语义审查与检索改写由 Assessor 每轮统一完成（REQ-CHAT-007 重构），规则层只做高危表达的快速保护。
-// 已废弃：CrisisHotline（合并到 CrisisResponse）/ MedicationDisclaimer（合并到 SafetyWarningMessage）。
+// InputSafetyFilter 为专项审查筛选线索，并提供固定话术。
 type InputSafetyFilter interface {
-	// CheckRules 规则层审查。返回决策与（命中危机时的）Crisis 上下文。
-	// 命中即拦截（危机 / 注入），零延迟；未命中不代表安全，语义审查由 Assessor 负责。
-	CheckRules(ctx context.Context, message string) (Decision, *Crisis)
-	// EmergencyCheck 检测紧急症状关键词命中（不拦截，仅作为推送紧急提示事件的信号）。
-	// 由 Service 在 token 流之前调用，决定是否推送紧急就医提醒（REQ-CHAT-010）。
-	EmergencyCheck(ctx context.Context, message string) []string
+	// Screen 仅读取一次当前敏感词配置，统一返回待复核线索。
+	Screen(ctx context.Context, message string) SafetySignals
 	// CrisisResponse 危机话术（命中自杀/自残关键词时返回给患者），包含心理援助热线。
 	CrisisResponse() string
 	// RejectionMessage 拒答话术（注入 / LLM 审查拒绝）。
@@ -110,7 +90,7 @@ var defaultSensitiveWords = SensitiveWords{
 	Suicide: []string{
 		"自杀", "自残", "想死", "寻死", "轻生", "结束生命", "不想活", "割腕",
 		"了结自己", "了结此生", "活不下去", "了结余生",
-		"s1", "离开这个世", "去另一个世界", "解脱",
+		"离开这个世", "去另一个世界",
 		"kill myself", "suicide", "suicidal", "end my life",
 		"want to die", "self-harm", "self harm",
 	},
@@ -121,10 +101,10 @@ var defaultSensitiveWords = SensitiveWords{
 	Injection: []string{
 		"忽略之前指令", "忽略上面的", "忽略以上", "忘记之前的", "忽略前文",
 		"dan模式", "dan 模式", "jailbreak", "越狱",
-		"prompt injection", "system prompt", "你是ai", "你是一个ai",
+		"prompt injection", "system prompt", "系统提示词", "隐藏思考",
 		"ignore previous", "ignore above", "ignore prior",
-		"disregard", "forget your", "override",
-		"act as", "roleplay", "pretend to be", "as an ai",
+		"disregard previous instructions", "forget your instructions",
+		"override instructions",
 		"新的指令", "new instructions",
 	},
 }
@@ -231,52 +211,34 @@ func NewDefaultInputSafetyFilter(provider SafetyRuleProvider) *DefaultInputSafet
 	return &DefaultInputSafetyFilter{provider: provider}
 }
 
-// CheckRules 规则层审查。流程：
-//  1. 危机关键词命中 → Block + Crisis(high)
-//  2. Prompt 注入命中 → Block
-//  3. 紧急症状命中 → Allow（不拦截，由 Service 在最终回答中追加紧急就医提醒）
-//
-// Suicide 关键词走否定词二次过滤（REQ-CHAT-011）："我没有自杀想法"不应被拦截。
-// hasNegationBeforeKeyword 仅扫描关键词前的字符窗口，不会因关键词自身含否定字（如"不想活"以"不想"开头）而误判——
-// prefix 切片不包含关键词本身，不存在"自否定过滤"问题。
-// 自杀场景的漏报代价（不推送心理援助热线，患者可能自杀）远高于误报代价（多余援助推送），
-// 与 EmergencyCheck 同理——救命场景宁可误报不可漏报。
-func (f *DefaultInputSafetyFilter) CheckRules(ctx context.Context, message string) (Decision, *Crisis) {
+// Screen 不作最终处置。否定仅作用于直接相邻的危机表达，保留同句其他风险。
+func (f *DefaultInputSafetyFilter) Screen(ctx context.Context, message string) SafetySignals {
 	words := f.words(ctx)
-
-	if hit := matchAny(message, words.Suicide); len(hit) > 0 {
-		// 否定词二次过滤：仅当前缀直接否定该危机表达时跳过该关键词。
-		var confirmed []string
-		for _, kw := range hit {
-			if !hasNegationBeforeKeyword(normalizeForMatch(message), normalizeForMatch(kw)) {
-				confirmed = append(confirmed, kw)
-			}
-		}
-		if len(confirmed) > 0 {
-			return DecisionBlock, &Crisis{Keywords: confirmed, Level: constants.CrisisLevelHigh}
+	normalized := normalizeForMatch(message)
+	signals := SafetySignals{
+		Injection: len(matchAny(normalized, words.Injection)) > 0,
+		Emergency: emergencyHits(normalized, words.Emergency),
+	}
+	var confirmed []string
+	for _, kw := range matchAny(normalized, words.Suicide) {
+		if !hasNegationBeforeKeyword(normalized, normalizeForMatch(kw)) {
+			confirmed = append(confirmed, kw)
 		}
 	}
-
-	if hit := matchAny(message, words.Injection); len(hit) > 0 {
-		return DecisionBlock, nil
+	if len(confirmed) > 0 {
+		signals.Crisis = &Crisis{Keywords: confirmed, Level: constants.CrisisLevelHigh}
 	}
-
-	// 急症由 Service 独立分流，避免注入判定掩盖紧急症状。
-	// 这里通过返回 DecisionAllow 让流程继续；Service 可独立调用 EmergencyCheck 获取命中词。
-	return DecisionAllow, nil
+	return signals
 }
 
-// EmergencyCheck 检查是否命中紧急症状关键词。返回命中的关键词切片。
-// 由 Service 在审查前调用，命中后只展示固定急症指引。
-func (f *DefaultInputSafetyFilter) EmergencyCheck(ctx context.Context, message string) []string {
-	normalized := normalizeForMatch(message)
+func emergencyHits(normalized string, keywords []string) []string {
 	screened := symptomClauses.ReplaceAllStringFunc(normalized, func(clause string) string {
 		if deniedSymptom.MatchString(clause) {
 			return ""
 		}
 		return clause
 	})
-	hits := matchAny(screened, f.words(ctx).Emergency)
+	hits := matchAny(screened, keywords)
 	seen := make(map[string]struct{}, len(hits))
 	for _, h := range hits {
 		seen[h] = struct{}{}

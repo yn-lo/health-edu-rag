@@ -39,8 +39,6 @@ type ragStreamState struct {
 	previousClarification      string
 	historyStart               string
 	display                    *rag.AssessTurn
-	presearch                  []rag.Chunk
-	retrievalFailed            bool
 	selectedSource             *entity.Reference
 	historySources             []entity.Reference
 	turnID, userMsgID, aiMsgID uuid.UUID

@@ -39,10 +39,11 @@ type TurnMessages struct {
 // TurnWrite 本轮写入参数：本轮用户消息 + 轮次标识（+ DB 场景的科室锁定）。
 // 同一轮的 user / assistant 消息共享同 TurnID，用于幂等重放与按轮聚合。
 type TurnWrite struct {
-	EventOnly bool // 资料失效时仅创建危机事件，不向会话写入消息。
-	Content   string
-	TurnID    uuid.UUID
-	DeptID    *int64
+	UserMessageID, PlaceholderID uuid.UUID // 事后发现危机时复用本轮已有消息 ID。
+	EventOnly                    bool      // 资料失效时仅创建危机事件，不向会话写入消息。
+	Content                      string
+	TurnID                       uuid.UUID
+	DeptID                       *int64
 }
 
 // SessionStore 统一会话持久化能力。认证会话由 DB 实现，匿名会话由 Redis 瞬态环实现。
@@ -79,7 +80,7 @@ type SessionStore interface {
 type Session struct {
 	SID      string // 会话标识：DB 场景为 conversation.ID；匿名场景为 device 派生 uuid。
 	DeptID   *int64 // 检索科室范围；nil 表示不限科室。
-	DeptName string // 科室名（统一理解与审查的语境提示）；空表示不限科室/未知。
+	DeptName string // 科室名（会话理解的语境提示）；空表示不限科室/未知。
 	store    SessionStore
 }
 
@@ -239,13 +240,15 @@ func (d *dbSessionStore) PersistCrisis(
 				Level:            c.Level,
 			}
 			if !in.EventOnly {
-				userMsg, err := d.saveUserInTx(ctx, in.Content, in.TurnID, lockDept)
-				if err != nil {
-					return err
+				userMsgID = in.UserMessageID
+				if userMsgID == uuid.Nil {
+					userMsg, err := d.saveUserInTx(ctx, in.Content, in.TurnID, lockDept)
+					if err != nil {
+						return err
+					}
+					userMsgID = userMsg.ID
 				}
-				mid := userMsg.ID
-				e.MessageID = &mid
-				userMsgID = mid
+				e.MessageID = &userMsgID
 			}
 			ceID, cerr := d.crisis.Create(ctx, e)
 			if cerr != nil {
@@ -255,13 +258,15 @@ func (d *dbSessionStore) PersistCrisis(
 			if in.EventOnly {
 				return nil
 			}
+			if in.PlaceholderID != uuid.Nil {
+				assistantMsgID = in.PlaceholderID
+				return d.msg.FinalizeAssistant(ctx, assistantMsgID, reply, constants.ResultCrisis, "", nil)
+			}
 			aiMsg, serr := d.msg.SaveAssistant(ctx, d.convEntity.ID, reply, constants.ResultCrisis, nil, in.TurnID)
 			if serr != nil {
 				return serr
 			}
-			if aiMsg != nil {
-				assistantMsgID = aiMsg.ID
-			}
+			assistantMsgID = aiMsg.ID
 			return nil
 		})
 	}

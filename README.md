@@ -37,8 +37,8 @@ backend/                   DDD 限界上下文 + 三层分离
 
 ## 核心功能
 
-- **AI 问答（RAG）** 支持多轮查询改写、向量检索、可选重排、引用核验和 SSE 返回。双向历史与 BM25 评测方案见[多轮 RAG 架构规格](backend/.harness/specs/architecture/conversational-rag.md)。
-- **安全防护**：双层审查（规则层关键词 + LLM 深度审查）、危机关键词零延迟拦截、Prompt 注入拦截、输出侧越权检测
+- **AI 问答（RAG）** 支持多轮会话理解、向量检索、可选重排、引用核验和 SSE 返回。流程见[多轮 RAG 架构规格](backend/.harness/specs/architecture/conversational-rag.md)。
+- **安全防护** 本地筛查风险线索，按需调用专项审查。事后审核独立核对患者风险、答案与引用，明确紧迫危险保留即时指引。
 - **危机事件闭环**：自伤/自杀关键词触发记录 → 医护处理 → 闭环
 - **知识库管理**：文章全生命周期（draft → pending → published → archived → deleted）、审核流程、自动切片向量化、180 天复审机制、跨科室引用授权
 - **系统配置**：AI Provider 统一管理、API Key 加密存储、敏感词/安全规则/RAG 参数/Prompt 模板管理

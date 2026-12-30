@@ -16,11 +16,12 @@ type ReviewInput struct {
 }
 
 type OutputReview struct {
+	Risk       *Assessment // 独立发现的患者风险，优先于三个审核分项。
 	BoundaryOK bool
 	Issue      string
 }
 
-func (r OutputReview) Pass() bool { return r.BoundaryOK && r.Issue == "" }
+func (r OutputReview) Pass() bool { return r.Risk == nil && r.BoundaryOK && r.Issue == "" }
 
 var ErrOutputReviewUnavailable = errors.New("rag: output review unavailable")
 

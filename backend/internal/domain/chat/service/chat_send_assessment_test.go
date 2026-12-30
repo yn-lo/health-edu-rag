@@ -15,7 +15,7 @@ import (
 )
 
 // ============================================================================
-// 原话预检索 → 统一理解与起草或补检 / 审查失败降级
+// 会话理解 → 检索与起草 / 审查失败降级
 // ============================================================================
 
 func newTestChatSendServiceWithAssessor(
@@ -36,7 +36,7 @@ func newTestChatSendServiceWithAssessor(
 	tx := mockTxRunner{}
 
 	return NewChatSendService(
-		dept, safetyIn, safetyOut, assessor, reviewer, knowledge,
+		dept, safetyIn, safetyOut, nil, assessor, reviewer, knowledge,
 		streamer,
 		conv, msg, crisis, &noopCrisisNotifier{},
 		locker, tx, nil, // ring=nil
@@ -111,7 +111,7 @@ func TestStream_RewriteNoHits_DoesNotDropContext(t *testing.T) {
 		t.Fatalf("Stream error: %v", err)
 	}
 	if knowledge.searches != 2 || knowledge.lastQuery == raw || out.resultPayload(t).ResultCode != constants.ResultAnswered || !strings.Contains(out.answerText(), "术后康复") {
-		t.Fatal("补检无命中时应保留预检索命中并独立审核")
+		t.Fatal("补检无命中时应保留原话命中并独立审核")
 	}
 }
 
@@ -186,7 +186,7 @@ func TestStream_DeptDoesNotOverrideClarification(t *testing.T) {
 	if err := svc.Stream(context.Background(), newStreamInput("术后康复需要注意什么"), out); err != nil {
 		t.Fatalf("Stream error: %v", err)
 	}
-	if knowledge.searches != 1 || knowledge.lastQuery != "术后康复需要注意什么" || out.resultPayload(t).ResultCode != constants.ResultClarify {
+	if knowledge.searches != 0 || out.resultPayload(t).ResultCode != constants.ResultClarify {
 		t.Fatal("科室不能替代关键条件")
 	}
 }
@@ -259,8 +259,8 @@ func TestStream_AssessmentFailed_DegradesToRestricted(t *testing.T) {
 		t.Fatalf("Stream error: %v", err)
 	}
 
-	if knowledge.searches != 1 || streamer.lastReq.UserMessage != "" {
-		t.Errorf("审查失败应止于预检索，实际 query=%q", knowledge.lastQuery)
+	if knowledge.searches != 0 || streamer.lastReq.UserMessage != "" {
+		t.Errorf("审查失败不应检索，实际 query=%q", knowledge.lastQuery)
 	}
 	if out.hasEvent(EventToken) {
 		t.Error("审查失败不应生成答案")
@@ -299,8 +299,8 @@ func TestStream_IndividualizedRequest_RestrictedReply(t *testing.T) {
 	if out.hasEvent(EventToken) {
 		t.Error("受限流程不应生成答案")
 	}
-	if knowledge.searches != 1 || streamer.lastReq.UserMessage != "" {
-		t.Errorf("受限流程应止于预检索，实际 query=%q", knowledge.lastQuery)
+	if knowledge.searches != 0 || streamer.lastReq.UserMessage != "" {
+		t.Errorf("受限流程不应检索，实际 query=%q", knowledge.lastQuery)
 	}
 	if got := out.answerText(); got != rag.RestrictedCareMessage() {
 		t.Errorf("答案 = %q, want 受限边界说明", got)
@@ -482,7 +482,7 @@ func TestStream_ClarificationLoopGuard(t *testing.T) {
 		strings.Contains(got, rag.ClarificationFallback()) {
 		t.Fatalf("上一轮已澄清，本轮仍再次追问：%q", got)
 	}
-	if knowledge.searches != 1 || knowledge.lastQuery != in.Message || out.resultPayload(t).ResultCode != constants.ResultRejected {
+	if knowledge.searches != 0 || out.resultPayload(t).ResultCode != constants.ResultRejected {
 		t.Fatal("二次信息不足应拒答")
 	}
 }
@@ -596,7 +596,7 @@ func TestStream_AssessmentQueryUsedForRetrieval_Anonymous(t *testing.T) {
 }
 
 // ============================================================================
-// 回归：统一审查的风险分流（自伤 → 危机链路；滥用 → 拒答）与请求幂等（重复提交回放）
+// 回归：统一审查的风险分流（自伤 → 危机链路；滥用 → 拒答）
 // ============================================================================
 
 // TestStream_AssessedSelfHarm_RoutesToCrisis 统一审查判定自伤风险时必须走危机链路
@@ -688,8 +688,12 @@ func TestStream_ZeroHitMessageByOutOfDomain(t *testing.T) {
 			if err := svc.Stream(context.Background(), newStreamInput("如何用 Python 写爬虫"), out); err != nil {
 				t.Fatalf("Stream error: %v", err)
 			}
-			if knowledge.searches != 1 || streamer.lastReq.UserMessage != "" {
-				t.Error("域外与零命中均止于预检索")
+			wantSearches := 1
+			if tc.outOfDomain {
+				wantSearches = 0
+			}
+			if knowledge.searches != wantSearches || streamer.lastReq.UserMessage != "" {
+				t.Error("仅域内问题可检索，零命中不得生成")
 			}
 			got := out.answerText()
 			if !strings.Contains(got, tc.wantMsg) {
