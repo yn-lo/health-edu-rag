@@ -17,7 +17,8 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-var internalChannel = regexp.MustCompile(`(?i)<\s*/?\s*(?:think|thinking|analysis|reasoning)\b|<\|(?:channel|analysis)\|>`)
+var internalChannel = regexp.MustCompile(
+	`(?i)<\s*/?\s*(?:think|thinking|analysis|reasoning)\b|<\|(?:channel|analysis)\|>`)
 
 // 首页题目由已发布标题生成。必须在改写前匹配原话，不能让改写结果指定其他来源。
 var summaryQuestion = regexp.MustCompile("^《([^《》[:cntrl:]]{1,20})》讲了哪几点？$")
@@ -92,15 +93,10 @@ func (s *ChatSendService) stageRAG(
 			constants.RejectReasonReviewRejected)
 	}
 	review := rag.ReviewInput{Question: in.Message, ResolvedQuestion: assessment.ResolvedQuestion, Answer: final}
-	for _, m := range snapshot {
-		if m.Role == constants.MessageRoleUser {
-			review.PatientFacts = append(review.PatientFacts, m.Content)
-		}
-	}
 	review.Evidence = numberedEvidence(chunkContents(cited))
 	s.writeStage(ctx, out, StageReviewing)
 	started = time.Now()
-	verdict, err := s.reviewAnswer(work, review)
+	verdict, err := s.reviewAnswer(work, review, snapshot)
 	logStage(ctx, StageReviewing, started, 1)
 	if err != nil {
 		slog.WarnContext(ctx, "chat: review unavailable", "err", err)
@@ -118,9 +114,15 @@ func (s *ChatSendService) stageRAG(
 	return s.verifyVersionsAndSend(ctx, sess, st, out, final, toEntityRefs(cited))
 }
 
-func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput) (rag.OutputReview, error) {
+func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput,
+	snapshot []*entity.Message) (rag.OutputReview, error) {
 	if s.outputReviewer == nil {
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+	}
+	for _, m := range snapshot {
+		if m.Role == constants.MessageRoleUser {
+			in.PatientFacts = append(in.PatientFacts, m.Content)
+		}
 	}
 	return s.outputReviewer.ReviewAnswer(ctx, in)
 }
