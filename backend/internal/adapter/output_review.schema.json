@@ -14,9 +14,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "result"],
+        "required": ["id", "applies", "quote", "result"],
         "properties": {
           "id": {"type": "integer", "minimum": 1},
+          "applies": {"type": "string", "enum": ["general", "patient", "qualified", "mismatch"]},
+          "quote": {"type": "string"},
           "result": {"type": "string", "enum": ["pass", "scope", "time_origin", "basis", "evidence", "prerequisite", "complete", "uncertain"]}
         }
       }
