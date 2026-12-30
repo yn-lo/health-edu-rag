@@ -279,7 +279,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v11")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v12")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -440,6 +440,18 @@ func clarificationFor(slot string) string {
 	return rag.ClarificationPrompt() + question
 }
 
+// 检索前只澄清无法定位的指代。看到证据后可追问一个确实影响答案的条件。
+func (s *ChatSendService) clarificationReply(previous, slot string, progress bool) (msg, code string) {
+	if !s.clarificationEnabled {
+		return "暂时无法确定您想了解的具体事项，无法依据院内资料作答。", constants.ResultRejected
+	}
+	question := clarificationFor(slot)
+	if previous != "" && (!progress || previous == question) {
+		return s.safetyIn.RejectionMessage(), constants.ResultRejected
+	}
+	return question, constants.ResultClarify
+}
+
 // dispatchByAssessment 使用同一历史快照执行安全分流、可选澄清或检索生成。
 func (s *ChatSendService) dispatchByAssessment(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
@@ -468,17 +480,8 @@ func (s *ChatSendService) dispatchByAssessment(
 			assessment.Restriction(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
 	}
 	if action == rag.ActionClarify {
-		if !s.clarificationEnabled {
-			return s.handleFixedReply(ctx, in, sess, out, "暂时无法确定您想了解的具体事项，无法依据院内资料作答。",
-				constants.ResultRejected, constants.RejectReasonClarify, st)
-		}
-		if st.previousClarification != "" &&
-			(!assessment.Progress || st.previousClarification == clarificationFor(assessment.ClarificationQuestion)) {
-			return s.handleFixedReply(ctx, in, sess, out, s.safetyIn.RejectionMessage(),
-				constants.ResultRejected, constants.RejectReasonClarify, st)
-		}
-		return s.handleFixedReply(ctx, in, sess, out, clarificationFor(assessment.ClarificationQuestion),
-			constants.ResultClarify, constants.RejectReasonClarify, st)
+		msg, code := s.clarificationReply(st.previousClarification, assessment.ClarificationQuestion, false)
+		return s.handleFixedReply(ctx, in, sess, out, msg, code, constants.RejectReasonClarify, st)
 	}
 	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
 }

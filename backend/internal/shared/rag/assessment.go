@@ -67,7 +67,6 @@ type Assessment struct {
 	Requests             []Request
 	Anchor               *Anchor
 	CareOperation        bool
-	Progress             bool
 	HistoryStart         string
 	Intent               string `json:"intent"`
 	EmergencyRisk        string `json:"emergency_risk"`

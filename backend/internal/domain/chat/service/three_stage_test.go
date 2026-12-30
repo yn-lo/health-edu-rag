@@ -58,7 +58,9 @@ func TestStructuredDraftGuard(t *testing.T) {
 		{"permission", `{"items":[{"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","text":"需先满足条件。","refs":[1]}]}]}`, ""},
 		{"education", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[{"kind":"fact","text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"needs_context","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonClarify},
+		{"education", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.RejectReasonClarify},
+		{"education", `{"items":[{"state":"needs_context","missing":"患者原话","progress":false}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"state":"needs_context","missing":"stage","progress":false,"claims":[]}]}`, constants.RejectReasonReviewRejected},
 		{"repeat", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
 		{"repeat", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项","refs":[3]}]}]}`, ""},
 		{"education", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"<think>泄漏","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
@@ -107,6 +109,50 @@ func TestDraftPrerequisite(t *testing.T) {
 	} {
 		if out, stop := assembleDraft(bad, a, chunks); stop != constants.RejectReasonReviewRejected || out.body != "" {
 			t.Fatal(bad, out, stop)
+		}
+	}
+}
+
+func TestClarifyAfterEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, code, reason string
+		enabled                 bool
+	}{
+		{"missing stage", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultClarify, constants.RejectReasonClarify, true},
+		{"no evidence", `{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.ResultRejected, constants.RejectReasonNoKnowledge, true},
+		{"disabled", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultRejected, constants.RejectReasonClarify, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "不同阶段的要求不同"}}}
+			model := &mockStreamer{ready: true, rawDraft: tc.raw}
+			reviewer := &mockOutputReviewer{review: allowReview()}
+			svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+			svc.clarificationEnabled = tc.enabled
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), newStreamInput("办理的时间呢"), out); err != nil {
+				t.Fatal(err)
+			}
+			r := out.resultPayload(t)
+			if k.searches != 1 || model.lastReq.UserMessage == "" || reviewer.called || r.ResultCode != tc.code || r.RejectReason != tc.reason || out.hasEvent(EventReferences) {
+				t.Fatal(k.searches, r)
+			}
+			if (out.answerText() == clarificationFor("stage")) != (tc.code == constants.ResultClarify) {
+				t.Fatal(out.answerText())
+			}
+		})
+	}
+}
+
+func TestClarificationProgressAfterRetrieval(t *testing.T) {
+	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, &mockOutputReviewer{}, &mockStreamer{}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+	svc.clarificationEnabled = true
+	for _, tc := range []struct {
+		slot           string
+		progress, want bool
+	}{{"stage", true, true}, {"procedure", true, false}, {"stage", false, false}} {
+		answer, code := svc.clarificationReply(clarificationFor("procedure"), tc.slot, tc.progress)
+		if (code == constants.ResultClarify) != tc.want || rag.IsClarificationReply(answer) != tc.want {
+			t.Fatal(tc, code, answer)
 		}
 	}
 }

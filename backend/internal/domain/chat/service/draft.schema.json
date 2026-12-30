@@ -8,26 +8,40 @@
       "minItems": 1,
       "maxItems": 10,
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["state", "patient_status", "claims"],
-        "properties": {
-          "state": {"type": "string", "enum": ["answered", "conditional", "needs_context", "unsupported"]},
-          "patient_status": {"type": "string", "enum": ["not_applicable", "unknown", "met", "unmet"]},
-          "claims": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "refs", "text"],
-              "properties": {
-                "kind": {"type": "string", "enum": ["fact", "prerequisite"]},
-                "refs": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}},
-                "text": {"type": "string", "minLength": 1}
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["state", "patient_status", "claims"],
+            "properties": {
+              "state": {"type": "string", "enum": ["answered", "conditional", "unsupported"]},
+              "patient_status": {"type": "string", "enum": ["not_applicable", "unknown", "met", "unmet"]},
+              "claims": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "refs", "text"],
+                  "properties": {
+                    "kind": {"type": "string", "enum": ["fact", "prerequisite"]},
+                    "refs": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}},
+                    "text": {"type": "string", "minLength": 1}
+                  }
+                }
               }
             }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["state", "missing", "progress"],
+            "properties": {
+              "state": {"type": "string", "enum": ["needs_context"]},
+              "missing": {"type": "string", "enum": ["subject", "procedure", "stage", "time", "department", "condition"]},
+              "progress": {"type": "boolean"}
+            }
           }
-        }
+        ]
       }
     }
   }

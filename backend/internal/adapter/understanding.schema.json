@@ -38,12 +38,8 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["action", "missing", "progress"],
-          "properties": {
-            "action": {"type": "string", "enum": ["clarify"]},
-            "missing": {"type": "string", "enum": ["subject", "procedure", "stage", "time", "department", "condition"]},
-            "progress": {"type": "boolean"}
-          }
+          "required": ["action"],
+          "properties": {"action": {"type": "string", "enum": ["unresolved_reference"]}}
         },
         {
           "type": "object",

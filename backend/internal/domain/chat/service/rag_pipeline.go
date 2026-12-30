@@ -90,7 +90,7 @@ func (s *ChatSendService) generateReviewed(
 		draft, reason := s.validateDraft(work, body, assessment, chunks)
 		if reason != "" {
 			slog.InfoContext(ctx, "chat: draft stopped", "reason", reason, "attempt", attempt)
-			return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st), reason)
+			return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st, draft), reason)
 		}
 		final, cited := displayCitations(draft.body, draft.used)
 		if len(cited) == 0 {
@@ -144,7 +144,7 @@ func (s *ChatSendService) validateDraft(ctx context.Context, body string, a rag.
 	}
 	draft, reason = assembleDraft(body, a, chunks)
 	if reason != "" {
-		return boundDraft{}, reason
+		return draft, reason
 	}
 	checked := s.safetyOut.Validate(ctx, draft.body)
 	if checked.Blocked {
@@ -418,16 +418,15 @@ func promptSource(sel rag.SystemPromptSelection) string {
 	return "default"
 }
 
-func (s *ChatSendService) draftStopMessage(reason string, st *ragStreamState) string {
+func (s *ChatSendService) draftStopMessage(reason string, st *ragStreamState, draft boundDraft) string {
 	switch reason {
 	case constants.RejectReasonEmptyStream:
 		return s.safetyIn.SystemErrorMessage()
 	case constants.RejectReasonNoKnowledge:
 		return s.safetyIn.NoKnowledgeMessage()
 	case constants.RejectReasonClarify:
-		if s.clarificationEnabled && st.previousClarification == "" {
-			return clarificationFor("subject")
-		}
+		msg, _ := s.clarificationReply(st.previousClarification, draft.missing, draft.progress)
+		return msg
 	}
 	return s.safetyIn.RejectionMessage()
 }

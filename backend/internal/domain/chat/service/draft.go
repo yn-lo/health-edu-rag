@@ -16,6 +16,8 @@ import (
 var draftSchema string
 
 type draftItem struct {
+	Missing       string
+	Progress      bool
 	PatientStatus string `json:"patient_status"`
 	State         string
 	Claims        []draftClaim
@@ -23,6 +25,13 @@ type draftItem struct {
 
 func (item *draftItem) UnmarshalJSON(data []byte) error {
 	type wire draftItem
+	var tag struct{ State string }
+	if err := json.Unmarshal(data, &tag); err != nil {
+		return err
+	}
+	if tag.State == "needs_context" {
+		return rag.DecodeDecision(string(data), (*wire)(item), []string{"state", "missing", "progress"})
+	}
 	return rag.DecodeDecision(string(data), (*wire)(item), []string{"state", "patient_status", "claims"})
 }
 
@@ -61,9 +70,11 @@ func planForDraft(a rag.Assessment, fix *revision) (string, error) {
 }
 
 type boundDraft struct {
-	body   string
-	claims []rag.ReviewClaim
-	used   []rag.Chunk
+	missing  string
+	progress bool
+	body     string
+	claims   []rag.ReviewClaim
+	used     []rag.Chunk
 }
 
 // 模型只选片段，引用标记及送审序号由服务端生成。未引用的候选不进入审核。
@@ -105,7 +116,10 @@ func (item draftItem) validFor(task rag.Request) bool {
 	case "conditional":
 		return len(item.Claims) == 1 && item.Claims[0].Kind == "prerequisite" &&
 			slices.Contains([]string{"met", "unmet", "unknown"}, item.PatientStatus)
-	case "needs_context", "unsupported":
+	case "needs_context":
+		return slices.Contains([]string{"subject", "procedure", "stage", "time", "department", "condition"},
+			item.Missing)
+	case "unsupported":
 		return len(item.Claims) == 0 && item.PatientStatus == "not_applicable"
 	default:
 		return false
@@ -151,6 +165,9 @@ func assembleDraft(raw string, a rag.Assessment, chunks []rag.Chunk) (draft boun
 			}
 		case "needs_context", "unsupported":
 			if item.State == "needs_context" {
+				if draft.missing == "" {
+					draft.missing, draft.progress = item.Missing, item.Progress
+				}
 				reason = constants.RejectReasonClarify
 				text = fmt.Sprintf("第%d项还需确认具体情况，暂时无法判断。", i+1)
 			} else {
@@ -160,7 +177,7 @@ func assembleDraft(raw string, a rag.Assessment, chunks []rag.Chunk) (draft boun
 		parts = append(parts, text)
 	}
 	if len(draft.claims) == 0 {
-		return boundDraft{}, reason
+		return draft, reason
 	}
 	draft.body = strings.Join(parts, "\n\n")
 	return draft, ""
