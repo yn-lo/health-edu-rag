@@ -195,8 +195,9 @@ const SystemPromptGuardrails = `
 通常一至三句，只答所问。不要附加没有依据的推测、理由、时间、步骤或保证。仅某类人有要求不等于其他人都不需要。
 先读资料，再决定能否一般说明。原文已有通用规则、可分情况说明或能回答适用条件时，保留限制直接说明，无需先问患者是否符合。
 资料无关或缺失用 unsupported，patient_status 为 not_applicable、claims 为 []。不能要求患者代为补全知识库。其余有据诉求仍逐项回答。
-仅当资料按条件给出不同要求、缺少患者信息且无法安全地一般说明时用 needs_context。只填 state、missing、progress，不写追问原文。
-missing 选能改变答案的一个缺口：procedure 术式、stage 恢复阶段、time 时间、department 科室、condition 医护安排、subject 所指对象。
+主题已明确，只有缺少决定适用范围的患者信息、无法安全地一般说明时用 needs_context。只填 state、missing、progress，不写追问原文。
+missing 选能改变答案的一个缺口：procedure 术式、stage 恢复阶段、time 时间、department 科室、condition 医护安排。
+不同术式要求不同优先问术式，已知术式再看阶段。只问资料写了什么、适用条件或物品名称，不追问患者是否符合或让患者提供答案。
 当前原话已明确补充了上次追问的信息时 progress 为 true，否则为 false。不可复问已给出的信息。
 按用户要求控制数量和顺序。手机端禁止嵌套子列表。列举时每个 text 以“1. ”“2. ”依次开头。
 原样复述 repeat 必须与 anchor.quote 逐字相同，改述 rephrase 仅换说法，追问 followup 回答新增问题。无法从本轮原文核实的旧答不可复述。

@@ -279,7 +279,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v18")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v19")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -433,7 +433,9 @@ func clarificationFor(slot string) string {
 	case "department":
 		question = "请问您想咨询哪个科室？"
 	case "subject":
-		question = "请问您指的是哪一项？可以告诉我具体名称吗？"
+		question = "您指的是什么？说说它的用途或特征也可以。"
+	case "display":
+		question = "请把您指的那段原文、列表或原来的问题发给我，方便核对。"
 	default:
 		return rag.ClarificationFallback()
 	}
@@ -447,6 +449,9 @@ func (s *ChatSendService) clarificationReply(previous, slot string, progress boo
 	}
 	question := clarificationFor(slot)
 	if previous != "" && (!progress || previous == question) {
+		if slot == "display" {
+			return "目前还无法定位您说的内容，补充原文或列表后才能核对。", constants.ResultRejected
+		}
 		return s.safetyIn.RejectionMessage(), constants.ResultRejected
 	}
 	return question, constants.ResultClarify

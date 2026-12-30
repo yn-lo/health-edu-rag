@@ -358,7 +358,8 @@ func TestTargetedClarifications(t *testing.T) {
 	for _, tc := range []struct{ question, slot, want string }{
 		{"术后康复要注意什么", "procedure", "手术"},
 		{"那我回家以后呢", "stage", "出院"},
-		{"第二项呢", "subject", "哪一项"},
+		{"这个呢", "subject", "特征"},
+		{"第二项呢", "display", "原文"},
 		{"复诊要带什么", "department", "科室"},
 		{"需要多久", "time", "时间段"},
 	} {

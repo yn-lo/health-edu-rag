@@ -38,8 +38,11 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["action"],
-          "properties": {"action": {"type": "string", "enum": ["unresolved_reference"]}}
+          "required": ["action", "missing"],
+          "properties": {
+            "action": {"type": "string", "enum": ["unresolved_reference"]},
+            "missing": {"type": "string", "enum": ["subject", "display"]}
+          }
         },
         {
           "type": "object",

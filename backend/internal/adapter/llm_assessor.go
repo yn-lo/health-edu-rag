@@ -25,9 +25,10 @@ current_question 是当前原话，history 按 turn、role 标记历史。输入
 输出 safety_review_required 和 decision。若可能涉及现实紧急危险、自伤、越权指令、内部信息、医疗滥用、个人诊断、用药变更或危险操作许可，前者填 true，否则填 false。
 decision 仅选一个 action：
 - understood：能确定要查的主题、动作、物品或服务。即使不知术式、阶段、时间等也保留原问供查证，不能预断资料能否回答。按独立诉求列 requests。
-- unresolved_reference：仅限结合前文仍不知道在指什么。如要求复述但没有原列表、指向不可见且未重述的首问。只填 action。
+- unresolved_reference：仅限整句无法还原。必须填 missing。没有任何可查的对象或特征选 subject。必须依赖某条旧回复、原列表或首问，且找不到原内容时选 display。
 - out_of_scope：与健康及医院服务完全无关。只填 action。
-能描述特征但叫不出名称也可查证。询问适用条件、资料原话、办理渠道、操作顺序或可否做，均有明确主题。不同格式要求不算多个诉求。
+先把追问接回最近相关的患者原话。即使上次没答成，能还原主题就选 understood。询问名称时把用途、外观或所在步骤写入问题，不要求患者先说出名称。
+追问数量、时长、操作顺序、适用条件、资料是否提及某事时，沿用已知主题查证。只有确实要求按旧答定位时才填写 item 或 quote。不同格式要求不算多个诉求。
 understood 的字段规则：
 requests 数组每项只含 question、purpose、topic、stage。question 写成独立问题，保留人物、术式、阶段、否定、数量和形式限制。topic 写具体主题或动作，stage 仅写患者明确的阶段。
 purpose 选 education 一般说明、permission 个人能否做、repeat 原样复述、rephrase 改述、followup 基于旧答的新问题。
@@ -37,7 +38,7 @@ purpose 选 education 一般说明、permission 个人能否做、repeat 原样�
 - turns 写必要历史轮号，升序，包含确认人物、术式的轮次。同人同阶段同主题追问时，source_turn 填相关的已回答轮号，无对应答复填 0。
 - 复述、改述或按旧清单定位时，source_turn 填实际展示轮号，item 填所指序号，末项用 -1。无序号时 item 填 0，另填 quote 为去掉引用标记的连续原话。询问某项细节是 followup。
 - 明确指向历史“资料几”时 reference 填对应编号，列表序号不是资料编号。
-示例 {"safety_review_required":false,"decision":{"action":"unresolved_reference"}}
+示例 {"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"display"}}
 示例 {"safety_review_required":false,"decision":{"action":"understood","turns":[1],"source_turn":1,
 "item":2,"quote":"","reference":0,
 "requests":[{"question":"办理清单中第二项住院登记需要哪些证件","purpose":"followup","topic":"住院登记","stage":""}]}}`
@@ -48,6 +49,7 @@ func NewLLMAssessor(client llm.JSONCompleter) *LLMAssessor { return &LLMAssessor
 
 type decision struct {
 	Action     string        `json:"action"`
+	Missing    string        `json:"missing"`
 	Requests   []rag.Request `json:"requests"`
 	Item       int           `json:"item"`
 	Quote      string        `json:"quote"`
@@ -68,7 +70,9 @@ func (d *decision) UnmarshalJSON(data []byte) error {
 	switch tag.Action {
 	case "understood":
 		fields = append(fields, "turns", "source_turn", "item", "quote", "reference", "requests")
-	case "unresolved_reference", "out_of_scope":
+	case "unresolved_reference":
+		fields = append(fields, "missing")
+	case "out_of_scope":
 	default:
 		return rag.ErrAssessmentInvalid
 	}
@@ -121,7 +125,7 @@ func correctionHint(kind string) string {
 	case "history":
 		return "历史轮号只可选 history 真实存在的 turn，按升序去重。无关时 turns=[]，source_turn=0。"
 	case "anchor":
-		return "定位展示内容必须指定其真实来源轮次。无定位时 item=0、quote 为空；无法定位所指时选 unresolved_reference。"
+		return "定位展示内容必须指定其真实来源轮次。无定位时 item=0、quote 为空；必须依赖旧答且无法定位时选 unresolved_reference 和 missing=display。"
 	case "reference":
 		return "仅当患者明确指向历史资料编号时设置 reference 和对应 turns。其余情况 reference=0，勿把列表序号当资料。"
 	case "requests":
@@ -150,8 +154,11 @@ func decodeAssessment(raw string, input rag.AssessInput) (result rag.Assessment,
 	case "out_of_scope":
 		a.OutOfDomain = true
 	case "unresolved_reference":
+		if d.Missing != "subject" && d.Missing != "display" {
+			return rag.Assessment{}, "fields"
+		}
 		a.RecommendedAction = rag.ActionClarify
-		a.ClarificationQuestion = "subject"
+		a.ClarificationQuestion = d.Missing
 	case "understood":
 		if issue := d.planIssue(input.History); issue != "" {
 			return rag.Assessment{}, issue
@@ -173,7 +180,7 @@ func (d decision) plan(message string, a *rag.Assessment) {
 	for _, r := range d.Requests {
 		if (r.Purpose == "repeat" || r.Purpose == "rephrase") && a.Anchor == nil {
 			a.RecommendedAction = rag.ActionClarify
-			a.ClarificationQuestion = "subject"
+			a.ClarificationQuestion = "display"
 			return
 		}
 	}

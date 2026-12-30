@@ -46,6 +46,9 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 			Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "乙"}}
 		downstreamWindow([]*entity.Message{{Role: "user", Content: "列出两项"},
 			{Role: "assistant", ResultCode: tc.status, Content: tc.body}}, &a, st)
+		if !tc.valid && a.ClarificationQuestion != "display" {
+			t.Fatal(a)
+		}
 		if (st.display != nil) != tc.valid || (a.Action() == rag.ActionClarify) == tc.valid {
 			t.Fatalf("unverified target %+v", tc)
 		}
@@ -59,6 +62,7 @@ func TestStructuredDraftGuard(t *testing.T) {
 		{"education", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[{"kind":"fact","text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.RejectReasonClarify},
+		{"education", `{"items":[{"state":"needs_context","missing":"subject","progress":false}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"needs_context","missing":"患者原话","progress":false}]}`, constants.RejectReasonReviewRejected},
 		{"education", `{"items":[{"state":"needs_context","missing":"stage","progress":false,"claims":[]}]}`, constants.RejectReasonReviewRejected},
 		{"repeat", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
@@ -146,6 +150,10 @@ func TestClarifyAfterEvidence(t *testing.T) {
 func TestClarificationProgressAfterRetrieval(t *testing.T) {
 	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, &mockOutputReviewer{}, &mockStreamer{}, &mockKnowledgeSearcher{}, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
 	svc.clarificationEnabled = true
+	answer, code := svc.clarificationReply(clarificationFor("display"), "display", false)
+	if code != constants.ResultRejected || rag.IsClarificationReply(answer) || !strings.Contains(answer, "原文") {
+		t.Fatal(code, answer)
+	}
 	for _, tc := range []struct {
 		slot           string
 		progress, want bool

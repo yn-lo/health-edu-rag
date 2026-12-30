@@ -77,7 +77,7 @@ func downstreamWindow(history []*entity.Message, a *rag.Assessment, st *ragStrea
 	}
 	if (a.Anchor != nil && st.display == nil) || (a.Target != "" && st.selectedSource == nil) {
 		a.RecommendedAction = rag.ActionClarify
-		a.ClarificationQuestion = "subject"
+		a.ClarificationQuestion = "display"
 	}
 	return window
 }

@@ -118,7 +118,7 @@ func (item draftItem) validFor(task rag.Request) bool {
 		return len(item.Claims) == 1 && item.Claims[0].Kind == "prerequisite" &&
 			slices.Contains([]string{"met", "unmet", "unknown"}, item.PatientStatus)
 	case "needs_context":
-		return slices.Contains([]string{"subject", "procedure", "stage", "time", "department", "condition"},
+		return slices.Contains([]string{"procedure", "stage", "time", "department", "condition"},
 			item.Missing)
 	case "unsupported":
 		return len(item.Claims) == 0 && item.PatientStatus == "not_applicable"

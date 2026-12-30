@@ -37,7 +37,7 @@
             "required": ["state", "missing", "progress"],
             "properties": {
               "state": {"type": "string", "enum": ["needs_context"]},
-              "missing": {"type": "string", "enum": ["subject", "procedure", "stage", "time", "department", "condition"]},
+              "missing": {"type": "string", "enum": ["procedure", "stage", "time", "department", "condition"]},
               "progress": {"type": "boolean"}
             }
           }
