@@ -61,6 +61,9 @@
   overscroll-behavior: contain;
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+.ds-popup:has(.staff-editor-fields) {
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - var(--spacer-16));
+}
 .ds-popup--hidden { visibility: hidden; transition: transform var(--duration-normal) var(--ease-out), visibility 0s var(--duration-normal); }
 body:has(.ds-popup-backdrop) { overflow: hidden; }
 

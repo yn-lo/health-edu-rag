@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { ChevronRight, FileClock, ShieldAlert } from '@lucide/vue'
 import { useDsToast, useDsDialog, usePagedList } from '@/shared/composables'
 import { AppHeader } from '@/shared/components'
@@ -9,7 +9,7 @@ import { errmsg } from '@/shared/api/client'
 import ArticleReader from '@/staff/components/ArticleReader.vue'
 import StaffQueue from '@/staff/components/StaffQueue.vue'
 
-const router = useRouter()
+const { goBack } = usePageBack('/staff/articles')
 const { showSuccessToast, showFailToast } = useDsToast()
 const { showConfirmDialog } = useDsDialog()
 const legacyReviewCount = ref(0)
@@ -33,7 +33,7 @@ function changePage(next: number) {
 
 function back() {
   if (busy.value) return
-  if (!draft.value) return router.back()
+  if (!draft.value) return goBack()
   draft.value = undefined
   rejecting.value = false
   reason.value = ''

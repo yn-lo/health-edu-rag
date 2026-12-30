@@ -27,7 +27,7 @@ const { brand } = storeToRefs(useBrandStore())
       {{ brand.org_name }}
     </p>
 
-    <div class="mt-[var(--spacer-28)] flex flex-col gap-[var(--spacer-12)]">
+    <div class="mt-[var(--spacer-16)] flex flex-col gap-[var(--spacer-12)]">
       <h1 class="auth-title font-heading font-semibold leading-[1.15] tracking-[-0.02em] text-text">
         <slot name="title" />
       </h1>

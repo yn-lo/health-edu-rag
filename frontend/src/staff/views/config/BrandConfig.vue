@@ -185,10 +185,10 @@ onMounted(load)
             <img v-if="form.favicon_url" :src="form.favicon_url" alt="浏览器图标预览" class="h-8 w-8 object-contain">
             <label class="ds-btn ds-btn--secondary">
               上传图片
-              <input type="file" accept="image/png,image/x-icon" class="hidden" :disabled="uploading" @change="onPick('favicon_url', $event)">
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" :disabled="uploading" @change="onPick('favicon_url', $event)">
             </label>
           </div>
-          <input id="favicon-url" v-model="form.favicon_url" class="ds-input" placeholder="图标地址，留空使用浏览器默认图标">
+          <input id="favicon-url" v-model="form.favicon_url" class="ds-input" placeholder="图标地址，留空使用品牌 Logo">
           <p v-if="errors.favicon_url" class="ds-field-error">{{ errors.favicon_url }}</p>
         </div>
       </div>

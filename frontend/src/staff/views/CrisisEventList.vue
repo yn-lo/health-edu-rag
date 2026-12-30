@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { AlarmClock, ShieldAlert, ShieldCheck, Search } from '@lucide/vue'
 import { AppHeader } from '@/shared/components'
 import { useDsDialog, useDsToast, usePagedList } from '@/shared/composables'
@@ -9,7 +9,7 @@ import { errmsg } from '@/shared/api/client'
 import type { CrisisEventItem, CrisisLevel } from '@/shared'
 import StaffQueue from '@/staff/components/StaffQueue.vue'
 
-const router = useRouter()
+const { goBack } = usePageBack('/staff')
 const { showSuccessToast, showFailToast } = useDsToast()
 const { showConfirmDialog } = useDsDialog()
 const levels = { high: '高风险', medium: '中风险', low: '低风险' }
@@ -65,7 +65,7 @@ onMounted(load)
 
 <template>
   <main class="staff-page">
-    <AppHeader title="危机事件" @back="router.back" />
+    <AppHeader title="危机事件" @back="goBack" />
     <div class="staff-content">
       <form class="staff-event-search" role="search" @submit.prevent="filter">
         <div class="flex gap-2">

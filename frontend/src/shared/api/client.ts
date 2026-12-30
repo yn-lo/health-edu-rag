@@ -19,7 +19,7 @@ const TOKEN_KEY = 'hn_access_token';
 /** refresh token 存储 key */
 const REFRESH_KEY = 'hn_refresh_token';
 /** 用户信息存储 key（与 token 同生命周期；route-guard 读取以避免刷新页面后丢失角色） */
-const USER_KEY = 'hn_user';
+export const USER_KEY = 'hn_user';
 /** 匿名设备标识存储 key */
 const DEVICE_ID_KEY = 'hn_device_id';
 
@@ -274,6 +274,9 @@ export async function apiClient<T>(request: string, options?: FetchOptions<'json
     return await baseClient<T>(request, options);
   } catch (err) {
     if (!isUnauthorizedError(err)) throw err;
+    // 凭据错误不是会话过期。刷新后重放会重复提交错误密码。
+    const code = (err as { data?: { code?: string } }).data?.code;
+    if (code === 'AUTH_INVALID_CREDENTIALS' || code === 'AUTH_OLD_PASSWORD_WRONG') throw err;
     // 仅在原本持有 token（会话过期）时才尝试刷新并跳转 login。
     // 匿名请求（无 token）的 401 由调用方自行处理，避免匿名页面被强制跳转 login。
     if (!getAccessToken() && !getRefreshToken()) throw err;

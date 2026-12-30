@@ -15,10 +15,11 @@ import { useDsToast } from '@/shared/composables/useDsToast'
 import { PageShell, AppHeader, PasswordStrength, DsPasswordField, DsSubmitButton, DsErrorAlert } from '@/shared/components'
 import { useAuthStore } from '@/stores/auth'
 import { errmsg } from '@/shared/api/client'
+import { usePageBack } from '@/shared/composables/usePageBack'
 
 const router = useRouter()
 const authStore = useAuthStore()
-const { showFailToast, showSuccessToast } = useDsToast()
+const { showSuccessToast } = useDsToast()
 
 const oldPassword = ref('')
 const newPassword = ref('')
@@ -35,30 +36,24 @@ const sameAsOld = computed(
  () => oldPassword.value.length > 0 && newPassword.value.length > 0 && oldPassword.value === newPassword.value,
 )
 
-function goBack() {
- router.back()
-}
+const { goBack } = usePageBack(router.hasRoute('staff-profile') ? '/staff/profile' : '/chat/profile')
 
 async function handleChange() {
  errorMsg.value = ''
  if (!oldPassword.value) {
  errorMsg.value = '请输入原密码'
- showFailToast(errorMsg.value)
  return
  }
  if (!newPassword.value) {
  errorMsg.value = '请输入新密码'
- showFailToast(errorMsg.value)
  return
  }
  if (sameAsOld.value) {
  errorMsg.value = '新密码不能与原密码相同'
- showFailToast(errorMsg.value)
  return
  }
  if (newPassword.value !== confirmPassword.value) {
  errorMsg.value = '两次输入的密码不一致'
- showFailToast(errorMsg.value)
  return
  }
  loading.value = true
@@ -72,7 +67,6 @@ async function handleChange() {
   window.location.href = '/login' // ponytail:allow-location 跨 MPA 跳转（chat/staff 共用统一登录页）
  } catch (e) {
   errorMsg.value = errmsg(e, '修改失败，请稍后重试')
-  showFailToast(errorMsg.value)
  } finally {
   loading.value = false
  }
@@ -107,17 +101,16 @@ async function handleChange() {
 
    <!-- 表单（无卡片，下划线输入框） -->
    <div class="auth-form-area mt-[var(--spacer-24)] flex flex-1 flex-col">
-    <form class="auth-form flex flex-col gap-[var(--spacer-16)]" @submit.prevent="handleChange">
+    <form class="auth-form flex flex-col gap-[var(--spacer-16)]" @input="errorMsg = ''" @submit.prevent="handleChange">
      <!-- 原密码 -->
      <div class="auth-field">
-      <label class="auth-label">原密码</label>
-      <DsPasswordField v-model="oldPassword" placeholder="请输入原密码" autocomplete="current-password" aria-label="原密码" tone="brand" />
+      <DsPasswordField v-model="oldPassword" placeholder="请输入原密码" autocomplete="current-password" label="原密码" tone="brand" />
      </div>
 
      <!-- 新密码 -->
      <div class="auth-field">
-      <label class="auth-label">新密码</label>
-      <DsPasswordField v-model="newPassword" placeholder="设置新密码(8-20位)" autocomplete="new-password" aria-label="新密码" tone="brand">
+      <DsPasswordField v-model="newPassword" placeholder="设置新密码" autocomplete="new-password" label="新密码" tone="brand">
+       <p class="text-body-sm text-text-secondary">至少 8 位，含字母和数字</p>
        <PasswordStrength :password="newPassword" :segments="4" />
        <p
         v-if="sameAsOld"
@@ -130,8 +123,7 @@ async function handleChange() {
 
      <!-- 确认新密码 -->
      <div class="auth-field">
-      <label class="auth-label">确认新密码</label>
-      <DsPasswordField v-model="confirmPassword" placeholder="请再次输入新密码" autocomplete="new-password" aria-label="确认新密码" :error="passwordMismatch" tone="brand">
+      <DsPasswordField v-model="confirmPassword" placeholder="请再次输入新密码" autocomplete="new-password" label="确认新密码" :error="passwordMismatch" tone="brand">
        <p
         v-if="passwordMismatch"
         class="text-body-sm text-[var(--status-error-default)]"

@@ -168,15 +168,6 @@
   flex-shrink: 0;
 }
 
-.ds-toast-icon--success {
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--status-success-surface-l2);
-  border-top-color: var(--status-success-default);
-  border-radius: 50%;
-  animation: ds-spin 600ms linear infinite;
-}
-
 .ds-toast-icon--fail {
   color: var(--status-error-default);
 }
@@ -191,7 +182,7 @@
 .ds-toast-enter-from,
 .ds-toast-leave-to {
   opacity: 0;
-  transform: translateX(-50%) translateY(calc(-50% - 8px));
+  transform: translateY(calc(-1 * var(--spacer-8)));
 }
 
 .ds-dialog-enter-active,

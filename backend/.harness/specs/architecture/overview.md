@@ -81,7 +81,7 @@ internal/di/schema.sql        数据模型唯一真源（幂等，启动自动�
 ### 第二轮边缘测试修复（2026-07-31）
 - **安全关键词归一化**（`safety_filter.go`）：新增 `normalizeForMatch` 函数，剥离空格/零宽字符/全角空格后再做子串匹配，防止"自 杀"等插入字符绕过。
 - **英文危机关键词**（`safety_filter.go`）：`defaultSensitiveWords.Suicide` 补充 kill myself/suicide/suicidal/end my life/want to die/self-harm。
-- **文章输入校验收紧**（`article_service.go`）：content/title 改用 `strings.TrimSpace` 判空；新增 `titleMaxRunes=255` 前置长度校验，将 DB VARCHAR(255) 约束冲突从 500 收敛为 422。
+- **文章输入校验**（`article_service.go`）在创建和编辑时用 `strings.TrimSpace` 判断标题、正文是否为空。标题、知识来源或适用人群超过 255 个字符时，写入前返回 HTTP 422。
 - **注册验证状态码统一**（`auth_service.go`）：`validateUsername`/`validatePasswordStrength` 从 BadRequest(400) 改为 Validation(422)。
 - **并发锁释放日志**（`chat_send_service.go`）：unlock 失败从静默吞错改为 `slog.WarnContext` 记录。
 - **数据修复**：`sensitive_words` 表"自杀"误分类为 emergency → 删除，使 emergency 分类回退默认症状列表。

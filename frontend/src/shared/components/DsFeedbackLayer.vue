@@ -9,10 +9,11 @@ const { dialogState, confirm, cancel } = useDsDialog()
   <Teleport to="body">
     <Transition name="ds-toast">
       <div
-        v-if="toastState.visible"
-        class="fixed left-1/2 top-1/2 z-[var(--z-toast)] flex -translate-x-1/2 -translate-y-1/2 items-center gap-[var(--spacer-8)] rounded-[var(--radius-8)] bg-black/70 px-[var(--spacer-16)] py-[var(--spacer-10)] text-white shadow-[var(--shadow-lg)] text-body-sm font-medium"
+        v-if="toastState.visible && !dialogState.visible"
+        role="status"
+        class="pointer-events-none fixed left-1/2 top-1/2 z-[var(--z-toast)] flex w-max max-w-[90vw] -translate-x-1/2 -translate-y-1/2 items-center gap-[var(--spacer-8)] rounded-[var(--radius-8)] bg-black/70 px-[var(--spacer-16)] py-[var(--spacer-10)] text-white shadow-[var(--shadow-lg)] text-body-sm font-medium"
       >
-        <span v-if="toastState.type === 'success'" class="ds-toast-icon ds-toast-icon--success" />
+        <span v-if="toastState.type === 'success'" class="ds-toast-icon" aria-hidden="true">✓</span>
         <span v-else-if="toastState.type === 'fail'" class="ds-toast-icon ds-toast-icon--fail">✕</span>
         {{ toastState.message }}
       </div>

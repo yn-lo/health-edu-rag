@@ -19,9 +19,8 @@
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter, useRoute } from 'vue-router'
-import { CircleAlert, MessageCircle, User } from '@lucide/vue'
-import { useDsToast } from '@/shared/composables/useDsToast'
-import { PageShell, AuthHero, DsPasswordField, DsSubmitButton } from '@/shared/components'
+import { MessageCircle, User } from '@lucide/vue'
+import { PageShell, AuthHero, DsErrorAlert, DsPasswordField, DsSubmitButton } from '@/shared/components'
 import { splitSlogan } from '@/shared'
 import { useAuthStore } from '@/stores/auth'
 import { useBrandStore } from '@/stores/brand'
@@ -34,7 +33,6 @@ const authStore = useAuthStore()
 const { brand } = storeToRefs(useBrandStore())
 /** 大标题：品牌配置的 slogan（支持 `\n` 换行）；未配置回退默认两行 */
 const sloganLines = computed(() => splitSlogan(brand.value.slogan, ['智能健康', '宣教平台']))
-const { showFailToast } = useDsToast()
 
 const username = ref('')
 const password = ref('')
@@ -54,7 +52,7 @@ async function handleLogin() {
  errorMsg.value = ''
  loading.value = true
  try {
-  const res = await authStore.login(username.value, password.value)
+  const res = await authStore.login(username.value.trim(), password.value)
   const raw = typeof route.query.redirect === 'string' ? route.query.redirect : ''
   const isSafeRedirect = raw.startsWith('/')
   && !raw.startsWith('//')
@@ -62,15 +60,14 @@ async function handleLogin() {
   && !raw.includes('..')
   && (raw.startsWith('/chat') || raw.startsWith('/staff'))
   const target = isSafeRedirect ? raw : homeByRole(res.user.role)
-  // 跨 MPA 跳转必须用 location.href（vue-router 无法跨 SPA）
+  // 替换登录页，深链接登录后返回时不再回到密码表单。
   if (target.startsWith('/staff')) {
-   window.location.href = target // ponytail:allow-location 跨 MPA 跳转
+   window.location.replace(target) // ponytail:allow-location 跨 MPA 跳转
   } else {
-   router.push(target)
+   await router.replace(target)
   }
  } catch (e) {
   errorMsg.value = errmsg(e, '登录失败，请稍后重试')
-  showFailToast(errorMsg.value)
  } finally {
   loading.value = false
  }
@@ -106,7 +103,7 @@ function goForgotPassword() {
 
       <!-- 下半屏：登录表单区（功能） -->
       <section class="auth-form-area flex flex-1 flex-col justify-center pb-[var(--spacer-16)]">
-        <form class="auth-form flex flex-col gap-[var(--spacer-16)]" @submit.prevent="handleLogin">
+        <form class="auth-form flex flex-col gap-[var(--spacer-16)]" @input="errorMsg = ''" @submit.prevent="handleLogin">
           <div class="auth-field">
             <label class="auth-label" for="auth-username">用户名</label>
             <div class="ds-field-wrap">
@@ -114,7 +111,7 @@ function goForgotPassword() {
               <input
                 id="auth-username"
                 v-model="username"
-                placeholder="请输入用户名或手机号"
+                placeholder="请输入用户名"
                 autocomplete="username"
                 aria-label="用户名"
               >
@@ -122,12 +119,11 @@ function goForgotPassword() {
           </div>
 
           <div class="auth-field">
-            <label class="auth-label" for="auth-password">密码</label>
             <DsPasswordField
               v-model="password"
               placeholder="请输入密码"
               autocomplete="current-password"
-              aria-label="密码"
+              label="密码"
               tone="brand"
             />
           </div>
@@ -138,10 +134,7 @@ function goForgotPassword() {
             </button>
           </div>
 
-          <div v-if="errorMsg" class="ds-alert ds-alert--error" role="alert">
-            <CircleAlert class="icon" />
-            <span>{{ errorMsg }}</span>
-          </div>
+          <DsErrorAlert v-if="errorMsg" :message="errorMsg" />
 
           <DsSubmitButton :loading="loading" text="登 录" class="auth-submit-btn" />
         </form>

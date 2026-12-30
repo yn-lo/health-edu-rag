@@ -6,7 +6,7 @@
  * 范围：SUPER_ADMIN 看全树；DEPT_ADMIN 仅看主科室子树（由后端裁剪）。
  */
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import StaffRowActions from '@/staff/components/StaffRowActions.vue'
 import { Eye, EyeOff, Building2, ChevronDown, CornerDownRight } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
@@ -17,7 +17,7 @@ import type { DepartmentTreeNode, DepartmentCreateRequest, DepartmentUpdateReque
 import { buildChildMap } from '@/shared/utils/departmentTree'
 
 const { showFailToast } = useDsToast()
-const router = useRouter()
+const { goBack } = usePageBack('/staff/profile/config')
 
 const tree = ref<DepartmentTreeNode[]>([])
 const loading = ref(true)
@@ -197,7 +197,7 @@ onMounted(load)
   :editor-title="editing ? '编辑科室' : '新建科室'"
   @update:editor-show="showEditor = $event"
   @create="openCreate"
-  @back="router.back"
+  @back="goBack"
   @save="submit"
   @cancel="showEditor = false"
  >
@@ -243,7 +243,7 @@ onMounted(load)
       </select>
       <ChevronDown class="pointer-events-none absolute right-[var(--spacer-12)] top-1/2 h-4 w-4 -translate-y-1/2 text-icon-tertiary" />
      </div>
-     <span v-if="editing && form.parent_id === null" class="text-body-xs text-text-tertiary">
+     <span v-if="editing?.parent_id && form.parent_id === null" class="text-body-xs text-text-tertiary">
       注意：保存后此科室将变为根科室
      </span>
     </div>

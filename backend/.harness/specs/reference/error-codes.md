@@ -75,6 +75,9 @@ owner: backend-team
 |--------|------|------|
 | `WIKI_ARTICLE_NOT_FOUND` | 404 | 文章不存在或未发布 |
 | `WIKI_TITLE_REQUIRED` | 422 | title 不能为空 |
+| `WIKI_TITLE_TOO_LONG` | 422 | 文章标题不能超过 255 字 |
+| `WIKI_SOURCE_TOO_LONG` | 422 | 知识来源不能超过 255 字 |
+| `WIKI_APPLICABLE_POPULATION_TOO_LONG` | 422 | 适用人群不能超过 255 字 |
 | `WIKI_CONTENT_REQUIRED` | 422 | content 不能为空 |
 | `WIKI_DEPT_REQUIRED` | 422 | department_id 不能为空 |
 | `WIKI_DEPT_FORBIDDEN` | 403 | 只能在本科室创建文章 |

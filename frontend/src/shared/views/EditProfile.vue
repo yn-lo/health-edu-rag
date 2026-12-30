@@ -12,10 +12,11 @@ import { useDsToast } from '@/shared/composables/useDsToast'
 import { PageShell, AppHeader, DsErrorAlert } from '@/shared/components'
 import { useAuthStore } from '@/stores/auth'
 import { errmsg } from '@/shared/api/client'
+import { usePageBack } from '@/shared/composables/usePageBack'
 
 const router = useRouter()
 const authStore = useAuthStore()
-const { showFailToast, showSuccessToast } = useDsToast()
+const { showSuccessToast } = useDsToast()
 
 const GENDER_OPTIONS = [
   { value: '', label: '未设置' },
@@ -26,6 +27,8 @@ const GENDER_OPTIONS = [
 
 const phone = ref('')
 const dateOfBirth = ref('')
+const birthInputKey = ref(0)
+const dateInvalid = ref(false)
 const gender = ref('')
 const emergencyContact = ref('')
 const emergencyPhone = ref('')
@@ -41,6 +44,14 @@ const touched = reactive({
   emergencyContact: false,
   emergencyPhone: false,
 })
+
+function clearBirthDate() {
+  // WebKit 会保留日期分段的校验状态。清空时重建原生控件，避免空日期仍阻止提交。
+  birthInputKey.value++
+  dateOfBirth.value = ''
+  touched.dateOfBirth = true
+  dateInvalid.value = false
+}
 
 /** 仅填充未触碰且仍为空的字段：首载/重试期间用户可能已手动输入或清空，不得覆盖。 */
 function fillMissingFromUser() {
@@ -79,9 +90,7 @@ onMounted(async () => {
   }
 })
 
-function goBack() {
-  router.back()
-}
+const { goBack } = usePageBack(router.hasRoute('staff-profile') ? '/staff/profile' : '/chat/profile')
 
 async function handleSubmit() {
   errorMsg.value = ''
@@ -91,7 +100,6 @@ async function handleSubmit() {
     if (!(await loadProfile())) {
       loading.value = false
       errorMsg.value = '无法加载当前资料，暂不能保存。请检查网络后重试'
-      showFailToast(errorMsg.value)
       return
     }
     fillMissingFromUser()
@@ -107,10 +115,9 @@ async function handleSubmit() {
       emergency_phone: emergencyPhone.value,
     })
     showSuccessToast('个人资料已更新')
-    router.back()
+    goBack()
   } catch (e) {
     errorMsg.value = errmsg(e, '保存失败，请稍后重试')
-    showFailToast(errorMsg.value)
   } finally {
     loading.value = false
   }
@@ -136,7 +143,7 @@ async function handleSubmit() {
         <form class="flex flex-col gap-[var(--spacer-16)]" @submit.prevent="handleSubmit">
           <!-- 手机号 -->
           <div class="flex flex-col gap-[var(--spacer-8)]">
-            <label class="text-body-sm font-medium text-text-secondary">手机号</label>
+            <label for="profile-phone" class="text-body-sm font-medium text-text-secondary">手机号</label>
             <div class="ds-field-wrap ds-field-wrap--secondary">
               <Phone class="h-4 w-4 shrink-0 text-icon-tertiary" />
               <input
@@ -146,34 +153,40 @@ async function handleSubmit() {
                 maxlength="20"
                 @input="touched.phone = true"
                 autocomplete="tel"
-                aria-label="手机号"
+                id="profile-phone"
               />
             </div>
           </div>
 
           <!-- 出生日期 -->
           <div class="flex flex-col gap-[var(--spacer-8)]">
-            <label class="text-body-sm font-medium text-text-secondary">出生日期</label>
+            <div class="flex items-center justify-between">
+              <label for="profile-dateOfBirth" class="text-body-sm font-medium text-text-secondary">出生日期</label>
+              <button type="button" class="ds-link-btn -my-[var(--spacer-12)]" aria-label="清空出生日期" @click="clearBirthDate">清空</button>
+            </div>
             <div class="ds-field-wrap ds-field-wrap--secondary">
               <Calendar class="h-4 w-4 shrink-0 text-icon-tertiary" />
               <input
+                :key="birthInputKey"
                 v-model="dateOfBirth"
                 type="date"
-                aria-label="出生日期"
-                @input="touched.dateOfBirth = true"
+                id="profile-dateOfBirth"
+                @input="touched.dateOfBirth = true; dateInvalid = false"
+                @invalid.prevent="dateInvalid = true"
               />
             </div>
+            <DsErrorAlert v-if="dateInvalid" message="请填写完整的出生日期，或点击清空" />
           </div>
 
           <!-- 性别 -->
           <div class="flex flex-col gap-[var(--spacer-8)]">
-            <label class="text-body-sm font-medium text-text-secondary">性别</label>
+            <label for="profile-gender" class="text-body-sm font-medium text-text-secondary">性别</label>
             <div class="ds-field-wrap ds-field-wrap--secondary relative">
               <User class="h-4 w-4 shrink-0 text-icon-tertiary" />
               <select
                 v-model="gender"
                 class="w-full bg-transparent text-body-base text-text appearance-none outline-none"
-                aria-label="性别"
+                id="profile-gender"
                 @change="touched.gender = true"
               >
                 <option
@@ -188,7 +201,7 @@ async function handleSubmit() {
 
           <!-- 紧急联系人 -->
           <div class="flex flex-col gap-[var(--spacer-8)]">
-            <label class="text-body-sm font-medium text-text-secondary">紧急联系人</label>
+            <label for="profile-emergencyContact" class="text-body-sm font-medium text-text-secondary">紧急联系人</label>
             <div class="ds-field-wrap ds-field-wrap--secondary">
               <Heart class="h-4 w-4 shrink-0 text-icon-tertiary" />
               <input
@@ -197,14 +210,14 @@ async function handleSubmit() {
                 placeholder="请输入紧急联系人姓名"
                 maxlength="64"
                 @input="touched.emergencyContact = true"
-                aria-label="紧急联系人"
+                id="profile-emergencyContact"
               />
             </div>
           </div>
 
           <!-- 紧急联系电话 -->
           <div class="flex flex-col gap-[var(--spacer-8)]">
-            <label class="text-body-sm font-medium text-text-secondary">紧急联系电话</label>
+            <label for="profile-emergencyPhone" class="text-body-sm font-medium text-text-secondary">紧急联系电话</label>
             <div class="ds-field-wrap ds-field-wrap--secondary">
               <PhoneCall class="h-4 w-4 shrink-0 text-icon-tertiary" />
               <input
@@ -214,7 +227,7 @@ async function handleSubmit() {
                 maxlength="20"
                 @input="touched.emergencyPhone = true"
                 autocomplete="tel"
-                aria-label="紧急联系电话"
+                id="profile-emergencyPhone"
               />
             </div>
           </div>

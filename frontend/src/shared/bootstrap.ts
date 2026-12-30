@@ -7,6 +7,8 @@ import { createPinia } from 'pinia'
 import type { Router } from 'vue-router'
 import { setupAuthGuards } from '@/shared/utils/route-guard'
 import { useBrandStore } from '@/stores/brand'
+import { useAuthStore } from '@/stores/auth'
+import { getUserStored, USER_KEY } from '@/shared/api/client'
 
 interface BootstrapOptions {
   /** 登录路由名。chat 端传 'login'（站内跳转）；staff 端不传（跨 MPA 跳转 /login） */
@@ -25,6 +27,16 @@ export function bootstrapApp(app: App, router: Router, opts: BootstrapOptions = 
   app.use(createPinia())
   app.use(router)
   setupAuthGuards(router, opts.loginRouteName)
+  // 其他标签页退出或换号后，重新执行页面鉴权，清除旧账号的资料、表单及收藏。
+  const auth = useAuthStore()
+  function onStorage(event: StorageEvent) {
+    if (event.storageArea !== localStorage || (event.key && event.key !== USER_KEY)) return
+    const { path, meta } = router.currentRoute.value
+    if (!meta.requiresAuth && !path.startsWith('/wiki') && !path.startsWith('/staff/')) return
+    if (auth.user?.id !== getUserStored()?.id) window.location.reload()
+  }
+  window.addEventListener('storage', onStorage)
+  app.onUnmount(() => window.removeEventListener('storage', onStorage))
   // 品牌标识：拉取公开配置并覆盖浏览器标题/favicon（失败静默回退默认值，不阻塞渲染）
   const brandStore = useBrandStore()
   brandStore.setTitlePrefix(opts.titlePrefix ?? '')

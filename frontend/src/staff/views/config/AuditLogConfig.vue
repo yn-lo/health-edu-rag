@@ -4,7 +4,7 @@
  * API: configApi.listAuditLogs
  */
 import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { ROLE_LABEL, type UserRole } from '@/shared/constants/roles'
 import { ClipboardList, Plus, Pencil, Trash2 } from '@lucide/vue'
 import StaffPager from '@/staff/components/StaffPager.vue'
@@ -12,7 +12,7 @@ import { AppHeader } from '@/shared/components'
 import { configApi, usePagedList } from '@/shared'
 import type { ConfigAuditLog, ConfigAuditEntityType } from '@/shared'
 
-const router = useRouter()
+const { goBack } = usePageBack('/staff/profile/config')
 
 // entity_id 筛选：空字符串=不过滤；数字=按 ID 过滤；0=单例配置（RAG/安全话术）审计记录
 const filterEntityId = ref('')
@@ -54,7 +54,7 @@ onMounted(load)
 
 <template>
   <main class="staff-page">
-    <AppHeader title="审计日志" @back="router.back" />
+    <AppHeader title="审计日志" @back="goBack" />
     <div class="staff-content">
       <form class="staff-panel staff-audit-filter" @submit.prevent="onFilterChange">
         <div class="staff-search">

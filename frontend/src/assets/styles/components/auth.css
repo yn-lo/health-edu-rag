@@ -34,7 +34,8 @@
 
 /* auth-hero — 上半屏品牌叙事区（视觉重心，靠下对齐） */
 .auth-hero {
-  padding-top: var(--spacer-16);
+  padding-top: calc(var(--spacer-16) + env(safe-area-inset-top, 0px));
+  overflow-wrap: anywhere;
 }
 
 /* auth-brand-row — 顶部品牌行（小 Logo + 品牌名） */

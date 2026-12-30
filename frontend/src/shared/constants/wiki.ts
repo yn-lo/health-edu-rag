@@ -8,7 +8,7 @@ import type { ArticleStatus, ContentRisk } from '../types/wiki'
 /** 内容风险等级下拉选项（值对齐后端 ContentRiskNormal / ContentRiskHigh） */
 export const CONTENT_RISK_OPTIONS: { value: ContentRisk; label: string }[] = [
   { value: 'normal', label: '普通宣教' },
-  { value: 'high', label: '高风险（用药、检查准备、高风险护理）' },
+  { value: 'high', label: '高风险' },
 ]
 
 /** 内容风险默认值 — 未设置时按普通宣教处理 */

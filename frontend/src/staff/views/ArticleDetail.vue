@@ -54,7 +54,7 @@ onMounted(load)
     <AppHeader title="文章详情" @back="back">
       <template #right>
         <button v-if="showChunks" class="staff-link px-2" @click="goToChunks">切片</button>
-        <button v-if="article && !readOnly" class="staff-link" @click="router.push({ name: 'staff-article-edit', params: { id: articleId } })">
+        <button v-if="article && !readOnly && article.status !== 'archived'" class="staff-link" @click="router.push({ name: 'staff-article-edit', params: { id: articleId } })">
           编辑文章
         </button>
       </template>

@@ -36,7 +36,7 @@ describe('useProfileSummary', () => {
 
   it('按 phone/gender/date_of_birth 生成摘要行（gender 映射中文）', () => {
     const store = useAuthStore()
-    store.user = makeUser({ phone: '13800000000', gender: 'male', date_of_birth: '1990-01-01' })
+    store.user = makeUser({ phone: '13800000000', gender: 'male', date_of_birth: '1990-01-01T00:00:00Z' })
 
     const { profileSummary } = useProfileSummary()
     const lines = profileSummary.value

@@ -24,6 +24,7 @@ defineProps<{ article: ArticleStaff }>()
         <div><dt>适用人群</dt><dd>{{ article.applicable_population || '未填写' }}</dd></div>
         <div><dt>资料来源</dt><dd>{{ article.source || '未填写' }}</dd></div>
         <div><dt>有效期至</dt><dd>{{ article.valid_until ? new Date(article.valid_until).toLocaleDateString('zh-CN') : '未设置' }}</dd></div>
+        <div><dt>跨科引用</dt><dd>{{ article.allow_reference ? '允许申请，需审批' : '未开放申请' }}</dd></div>
       </dl>
       <details v-if="article.content && article.published_content && article.published_content !== article.content">
         <summary>对照已发布正文</summary>

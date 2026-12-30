@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { onScopeDispose, ref } from 'vue'
 import { getUserStored } from '@/shared/api/client'
 import { useDsToast } from '@/shared/composables'
 import type { ArticleDetail } from '@/shared'
@@ -14,18 +14,30 @@ export function useReadingList() {
   const owner = getUserStored()?.id
   const key = 'hn_reading_list:' + (owner ?? 'guest')
   const { showFailToast, showToast } = useDsToast()
-  const list = ref<ReadingList>({ bookmarks: [], likes: [] })
   const storage = () => owner ? localStorage : sessionStorage
-  try {
-    const raw = storage().getItem(key)
-    if (raw) {
-      const saved = JSON.parse(raw)
-      if (!Array.isArray(saved?.bookmarks) || !Array.isArray(saved.likes)) throw new TypeError('阅读记录格式错误')
-      list.value = saved
+
+  function read(): ReadingList {
+    try {
+      const raw = storage().getItem(key)
+      if (raw) {
+        const saved = JSON.parse(raw)
+        if (!Array.isArray(saved?.bookmarks) || !Array.isArray(saved.likes)) throw new TypeError('阅读记录格式错误')
+        return saved
+      }
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof DOMException)) throw error
+      showFailToast('无法读取本机收藏和点赞')
     }
-  } catch (error) {
-    if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof DOMException)) throw error
-    showFailToast('无法读取本机收藏和点赞')
+    return { bookmarks: [], likes: [] }
+  }
+
+  const list = ref(read())
+  if (owner) {
+    const sync = (event: StorageEvent) => {
+      if (event.key === key || event.key === null) list.value = read()
+    }
+    window.addEventListener('storage', sync)
+    onScopeDispose(() => window.removeEventListener('storage', sync))
   }
 
   function save(next: ReadingList, message: string) {

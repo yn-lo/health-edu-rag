@@ -1,13 +1,13 @@
 import { computed } from 'vue'
 
 type StrengthLevel = 'weak' | 'medium' | 'strong'
+const MIN_PASSWORD_LENGTH = 8
 
 export function usePasswordStrength(password: () => string) {
   const score = computed(() => {
     const pwd = password()
-    if (!pwd) return 0
-    let s = 0
-    if (pwd.length >= 8) s++
+    if (pwd.length < MIN_PASSWORD_LENGTH || !/\p{L}/u.test(pwd) || !/\p{Nd}/u.test(pwd)) return 0
+    let s = 1
     if (/[A-Z]/.test(pwd)) s++
     if (/[a-z]/.test(pwd)) s++
     if (/\d/.test(pwd)) s++

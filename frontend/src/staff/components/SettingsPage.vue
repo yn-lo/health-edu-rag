@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { AppHeader } from '@/shared/components'
 
 defineProps<{ title: string, loading: boolean, loaded: boolean, saving: boolean, disabled?: boolean, updatedAt: string }>()
 defineEmits<{ retry: [], save: [] }>()
-const router = useRouter()
+const { goBack } = usePageBack('/staff/profile/config')
 </script>
 
 <template>
   <main class="staff-page">
-    <AppHeader :title="title" @back="router.back" />
+    <AppHeader :title="title" @back="goBack" />
     <div v-if="loading" class="staff-state" role="status">读取设置中…</div>
     <div v-else-if="!loaded" role="alert" class="staff-state">
       设置加载失败

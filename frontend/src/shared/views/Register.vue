@@ -2,7 +2,7 @@
 /**
  * Register 注册页 — 「极简编辑风」上下分屏设计（对齐 Login）
  *
- * 后端契约：POST /api/auth/register { username, password }（DisallowUnknownFields）
+ * 后端契约：POST /api/auth/register { username, password, invite_code }
  * 上半屏品牌叙事（视觉重心），下半屏注册表单（功能）
  * 无卡片容器 + 下划线输入框 + 胶囊按钮，与 Login 统一设计语言
  * 不写组件级 scoped 样式（遵循 styling.md 规则 1）
@@ -11,15 +11,17 @@
  */
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { CircleAlert, KeyRound, User } from '@lucide/vue'
+import { KeyRound, User } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables/useDsToast'
-import { PageShell, AuthHero, PasswordStrength, DsPasswordField, DsSubmitButton } from '@/shared/components'
+import { PageShell, AuthHero, DsErrorAlert, PasswordStrength, DsPasswordField, DsSubmitButton } from '@/shared/components'
 import { useAuthStore } from '@/stores/auth'
 import { errmsg } from '@/shared/api/client'
+import TermsOfService from './TermsOfService.vue'
+import PrivacyPolicy from './PrivacyPolicy.vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
-const { showFailToast, showSuccessToast } = useDsToast()
+const { showSuccessToast } = useDsToast()
 
 const username = ref('')
 const password = ref('')
@@ -38,34 +40,29 @@ async function handleRegister() {
 
  if (!username.value.trim()) {
  errorMsg.value = '请输入用户名'
- showFailToast(errorMsg.value)
  return
  }
  if (!password.value) {
  errorMsg.value = '请输入密码'
- showFailToast(errorMsg.value)
  return
  }
  if (password.value !== confirmPassword.value) {
   errorMsg.value = '两次输入的密码不一致'
-  showFailToast(errorMsg.value)
   return
  }
  if (!inviteCode.value.trim()) {
   errorMsg.value = '请输入邀请码'
-  showFailToast(errorMsg.value)
   return
  }
  if (!agreed.value) {
   errorMsg.value = '请阅读并同意用户协议和隐私政策'
-  showFailToast(errorMsg.value)
   return
  }
 
  loading.value = true
  try {
  await authStore.register({
-  username: username.value,
+  username: username.value.trim(),
   password: password.value,
   invite_code: inviteCode.value.trim(),
  })
@@ -74,7 +71,6 @@ async function handleRegister() {
  else window.location.href = '/chat' // ponytail:allow-location — 注册页从医护入口跳转到患者端
  } catch (e) {
  errorMsg.value = errmsg(e, '注册失败，请稍后重试')
- showFailToast(errorMsg.value)
  } finally {
  loading.value = false
  }
@@ -87,7 +83,11 @@ function goLogin() {
 </script>
 
 <template>
+ <!-- 同一注册页内切换文档，表单只保留在组件内存中，离开注册页即释放。 -->
+ <TermsOfService v-if="$route.query.doc === 'terms'" />
+ <PrivacyPolicy v-else-if="$route.query.doc === 'privacy'" />
  <PageShell
+  v-else
   :bottom-nav="false"
   :padded="false"
   background="var(--auth-bg)"
@@ -104,7 +104,7 @@ function goLogin() {
 
    <!-- 下半屏：注册表单区（功能） -->
    <section class="auth-form-area flex flex-1 flex-col justify-center pb-[var(--spacer-16)]">
-    <form class="auth-form flex flex-col gap-[var(--spacer-16)]" @submit.prevent="handleRegister">
+    <form class="auth-form flex flex-col gap-[var(--spacer-16)]" @input="errorMsg = ''" @submit.prevent="handleRegister">
      <!-- 用户名 -->
      <div class="auth-field">
       <label class="auth-label" for="reg-username">用户名</label>
@@ -116,16 +116,15 @@ function goLogin() {
 
      <!-- 密码 -->
      <div class="auth-field">
-      <label class="auth-label">密码</label>
-      <DsPasswordField v-model="password" placeholder="设置密码(8-20位)" autocomplete="new-password" aria-label="密码" tone="brand">
+      <DsPasswordField v-model="password" placeholder="设置密码" autocomplete="new-password" label="密码" tone="brand">
+       <p class="text-body-sm text-text-secondary">至少 8 位，含字母和数字</p>
        <PasswordStrength :password="password" :segments="4" />
       </DsPasswordField>
      </div>
 
      <!-- 确认密码 -->
      <div class="auth-field">
-      <label class="auth-label">确认密码</label>
-      <DsPasswordField v-model="confirmPassword" placeholder="确认密码" autocomplete="new-password" aria-label="确认密码" :error="passwordMismatch" tone="brand">
+      <DsPasswordField v-model="confirmPassword" placeholder="确认密码" autocomplete="new-password" label="确认密码" :error="passwordMismatch" tone="brand">
        <p
         v-if="passwordMismatch"
         class="text-body-sm text-[var(--status-error-default)]"
@@ -146,26 +145,19 @@ function goLogin() {
      </div>
 
      <!-- 错误提示 -->
-     <div
-      v-if="errorMsg"
-      class="ds-alert ds-alert--error"
-      role="alert"
-     >
-      <CircleAlert class="icon" />
-      <span>{{ errorMsg }}</span>
-     </div>
+     <DsErrorAlert v-if="errorMsg" :message="errorMsg" />
 
      <!-- 协议 -->
-     <label class="flex cursor-pointer items-center gap-[var(--spacer-8)]">
+     <label class="flex min-h-[var(--touch-target-min)] cursor-pointer items-center gap-[var(--spacer-8)]">
       <span class="ds-checkbox">
        <input v-model="agreed" type="checkbox" class="ds-checkbox__input">
        <span class="ds-checkbox__box" />
       </span>
       <span class="text-body-md text-text-secondary">
        我已阅读并同意
-       <a href="/terms" class="text-text-brand hover:text-text-brand-hover">《用户协议》</a>
+       <RouterLink :to="{ query: { doc: 'terms' } }" class="whitespace-nowrap text-text-brand hover:text-text-brand-hover">《用户协议》</RouterLink>
        和
-       <a href="/privacy" class="text-text-brand hover:text-text-brand-hover">《隐私政策》</a>
+       <RouterLink :to="{ query: { doc: 'privacy' } }" class="whitespace-nowrap text-text-brand hover:text-text-brand-hover">《隐私政策》</RouterLink>
       </span>
      </label>
 

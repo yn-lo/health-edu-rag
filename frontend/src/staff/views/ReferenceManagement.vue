@@ -1,11 +1,11 @@
 ﻿<script setup lang="ts">
 /**
- * 跨科室引用管理 — 公开文章直接引用版
+ * 跨科室引用管理
  * API: wikiApi.applyReference/listReferences/revokeReference
  * 设计原则：移动优先、引用申请需源科室管理员审批、源文章变动提示
  */
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import {
   Plus, ChevronRight, ArrowRight,
   FileText, Building2,
@@ -21,7 +21,7 @@ import { useAuthStore } from '@/stores/auth'
 import { ADMIN_ROLES, SUPER_ADMIN_ROLE } from '@/shared/constants/roles'
 import type { ArticleReference, ReferenceStatus, ArticlePublic } from '@/shared'
 
-const router = useRouter()
+const { goBack } = usePageBack('/staff/articles')
 const authStore = useAuthStore()
 const { showSuccessToast, showFailToast } = useDsToast()
 const { showConfirmDialog } = useDsDialog()
@@ -49,7 +49,7 @@ watch(search, () => {
     page.value = 1
     void load()
   }, 300)
-})
+}, { flush: 'sync' })
 onUnmounted(() => window.clearTimeout(searchTimer))
 
 const failed = ref(false)
@@ -132,7 +132,7 @@ function onStatusChange(status: 'pending' | 'approved' | 'rejected' | 'revoked' 
   load()
 }
 
-// ===== 引用文章（点击即引用） =====
+// ===== 申请引用文章 =====
 const showArticlePicker = ref(false)
 const articleSearch = ref('')
 const {
@@ -153,7 +153,6 @@ function openArticlePicker() {
   loadPublicArticles()
 }
 
-/** 选择文章后直接引用 */
 async function selectAndApply(a: ArticlePublic) {
   const deptId = authStore.user?.dept_id
   if (!deptId) {
@@ -162,9 +161,9 @@ async function selectAndApply(a: ArticlePublic) {
   }
   try {
     await showConfirmDialog({
-      title: '引用文章',
-      message: `将「${a.title}」引用到本科室知识库？`,
-      confirmButtonText: '引用',
+      title: '申请引用文章',
+      message: `申请将「${a.title}」引用到本科室知识库？源科室审批通过后生效。`,
+      confirmButtonText: '申请引用',
       cancelButtonText: '取消',
     })
   } catch (e) {
@@ -179,6 +178,11 @@ async function selectAndApply(a: ArticlePublic) {
     })
     showSuccessToast('引用申请已提交，等待源科室审批')
     showArticlePicker.value = false
+    search.value = ''
+    window.clearTimeout(searchTimer)
+    filterDirection.value = 'incoming'
+    filterStatus.value = 'pending'
+    page.value = 1
     await load()
   } catch (e) {
     showFailToast(errmsg(e, '引用失败'))
@@ -279,7 +283,7 @@ onMounted(() => {
 
 <template>
   <main class="staff-page">
-    <AppHeader title="跨科室引用" @back="router.back">
+    <AppHeader title="跨科室引用" @back="goBack">
       <template #right>
         <button v-if="!isSuperAdmin" class="ds-icon-btn ds-icon-btn--sm ds-icon-btn--brand" aria-label="引用文章" @click="openArticlePicker">
           <Plus :size="17" />引用
@@ -335,7 +339,7 @@ onMounted(() => {
           <div><dt>源科室</dt><dd>{{ detailRef.source_dept_name }}</dd></div>
           <div><dt>目标科室</dt><dd>{{ detailRef.target_dept_name }}</dd></div>
           <div><dt>申请人</dt><dd>{{ detailRef.applicant_name }}</dd></div>
-          <div><dt>引用时间</dt><dd>{{ fmtDateTime(detailRef.created_at) }}</dd></div>
+          <div><dt>申请时间</dt><dd>{{ fmtDateTime(detailRef.created_at) }}</dd></div>
         </dl>
         <div class="staff-commit">
           <template v-if="canReview && detailRef.status === 'pending' && (isSuperAdmin || filterDirection === 'outgoing')">

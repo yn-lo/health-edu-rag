@@ -1,18 +1,7 @@
-<script lang="ts">
-import MarkdownIt from 'markdown-it'
-
-const md = new MarkdownIt({ html: false })
-</script>
-
 <script setup lang="ts">
-import { computed } from 'vue'
 import { fmtShortDate, type ArticlePublic } from '@/shared'
 
-const props = defineProps<{ article: ArticlePublic }>()
-const summary = computed(() => {
-  if (!props.article.summary) return ''
-  return md.render(props.article.summary).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-})
+defineProps<{ article: ArticlePublic }>()
 </script>
 
 <template>
@@ -20,7 +9,7 @@ const summary = computed(() => {
     <div class="care-entry-line">
       <div class="grow min-w-0">
         <h3>{{ article.title }}</h3>
-        <p v-if="summary">{{ summary }}</p>
+        <p v-if="article.summary">{{ article.summary }}</p>
       </div>
       <img v-if="article.cover_url" :src="article.cover_url" alt="" loading="lazy">
     </div>

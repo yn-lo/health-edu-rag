@@ -44,7 +44,7 @@ function goLogin() {
         <div v-else class="ds-alert ds-alert--warning">
           <ShieldCheck class="icon" />
           <p class="text-body-sm">
-            为保障账户安全，本平台不提供自助重置密码，请通过以下方式联系我们：
+            请向医院管理员提供登录用户名，核验身份后申请重置密码。
           </p>
         </div>
 

@@ -42,7 +42,7 @@ const showingList = computed(() => route.name === 'staff-articles')
 const failed = ref(false)
 const moreFailed = ref(false)
 
-const canManageFeatured = computed(() => Boolean(authStore.user && ADMIN_ROLES.includes(authStore.user.role)))
+const isAdmin = computed(() => Boolean(authStore.user && ADMIN_ROLES.includes(authStore.user.role)))
 const isSuperAdmin = computed(() => authStore.user?.role === SUPER_ADMIN_ROLE)
 
 /** 与后端 assertCanAuthorOrAdmin 对齐：超管 / 本科室管理员 / 作者本人可编辑、归档、删除。 */
@@ -211,12 +211,19 @@ const plainArticles = computed(() => {
   return articles.value.filter((a) => a.featured_rank === 0)
 })
 
-/** 本科室下一个置顶位（末位 + 1，置顶不限数量） */
-function nextFeaturedRank(article: ArticleStaff): number {
-  const ranks = articles.value
-    .filter((a) => a.department_id === article.department_id && a.featured_rank > 0)
-    .map((a) => a.featured_rank)
-  return ranks.length ? Math.max(...ranks) + 1 : 1
+/** 科室内置顶优先排序。搜索、状态、仅看我的都会隐藏已占用的位次，须按科室完整读取置顶组。 */
+async function nextFeaturedRank(article: ArticleStaff) {
+  let rank = 1
+  for (let page = 1; ; page++) {
+    const { items, total } = await wikiApi.listMyArticles({
+      department_id: article.department_id ?? undefined, page, page_size: PAGE_SIZE,
+    })
+    for (const item of items) {
+      if (!item.featured_rank) return rank
+      rank = item.featured_rank + 1
+    }
+    if (page * PAGE_SIZE >= total) return rank
+  }
 }
 
 /** 同科室置顶文章，按顺序排列（用于上下移的边界判断与交换对象定位） */
@@ -232,19 +239,19 @@ function canMove(article: ArticleStaff, direction: 'up' | 'down'): boolean {
   return direction === 'up' ? index > 0 : index >= 0 && index < siblings.length - 1
 }
 
-async function handleFeatured(article: ArticleStaff, rank: number) {
+async function toggleFeatured(article: ArticleStaff) {
+  if (moving.value) return
+  moving.value = true
   try {
+    const rank = article.featured_rank ? 0 : await nextFeaturedRank(article)
     await wikiApi.setArticleFeatured(article.id, rank)
     article.featured_rank = rank
     showSuccessToast(rank ? '已置顶' : '已取消置顶')
   } catch (e) {
-    showFailToast(errmsg(e, rank ? '设置置顶失败' : '取消置顶失败'))
+    showFailToast(errmsg(e, article.featured_rank ? '取消置顶失败' : '设置置顶失败'))
+  } finally {
+    moving.value = false
   }
-}
-
-/** 置顶开关：已置顶→取消；未置顶→排到本科室置顶序列末尾 */
-async function toggleFeatured(article: ArticleStaff) {
-  await handleFeatured(article, article.featured_rank > 0 ? 0 : nextFeaturedRank(article))
 }
 
 /** 上移/下移：服务端在事务内交换顺序，成功后本地同步交换，避免整表重载打断滚动位置 */
@@ -311,8 +318,7 @@ async function handleDelete(article: ArticleStaff) {
   }
   try {
     await wikiApi.deleteArticle(article.id)
-    articles.value = articles.value.filter((a) => a.id !== article.id)
-    total.value = Math.max(0, total.value - 1)
+    await reload()
     showSuccessToast('已删除')
   } catch (e) {
     showFailToast(errmsg(e, '删除失败'))
@@ -333,7 +339,7 @@ async function handleArchive(article: ArticleStaff) {
   }
   try {
     await wikiApi.archiveArticle(article.id)
-    article.status = 'archived'
+    await reload()
     showSuccessToast('已归档')
   } catch (e) {
     showFailToast(errmsg(e, '归档失败'))
@@ -344,7 +350,7 @@ async function handleArchive(article: ArticleStaff) {
 async function handleUnarchive(article: ArticleStaff) {
   try {
     await wikiApi.unarchiveArticle(article.id)
-    article.status = 'published'
+    await reload()
     showSuccessToast('已取消归档')
   } catch (e) {
     showFailToast(errmsg(e, '取消归档失败'))
@@ -415,7 +421,7 @@ onUnmounted(() => window.clearTimeout(searchTimer))
       <label class="staff-link">
         <input type="checkbox" :checked="onlyMine" @change="router.replace({ query: { ...route.query, only_mine: onlyMine ? undefined : 'true' } })">仅看我的
       </label>
-      <RouterLink v-if="canManageFeatured" class="staff-link" :to="{ name: 'staff-article-review' }"><ClipboardCheck :size="16" />文章审核</RouterLink>
+      <RouterLink v-if="isAdmin" class="staff-link" :to="{ name: 'staff-article-review' }"><ClipboardCheck :size="16" />文章审核</RouterLink>
       <RouterLink class="staff-link" :to="{ name: 'staff-references' }"><Link2 :size="16" />跨科引用</RouterLink>
     </div>
     <section class="px-[var(--spacer-16)]">
@@ -440,7 +446,7 @@ onUnmounted(() => window.clearTimeout(searchTimer))
         <div v-if="featuredGroup.length" class="mb-[var(--spacer-16)]">
           <p class="m-0 mb-[var(--spacer-8)] text-body-xs font-medium text-text-tertiary">
             置顶 · {{ featuredGroup.length }}
-            <span class="font-normal">（患者端按此顺序展示）</span>
+            <span class="font-normal">（患者端仅展示已公开内容）</span>
           </p>
           <ul class="ds-list">
             <li
@@ -455,10 +461,10 @@ onUnmounted(() => window.clearTimeout(searchTimer))
               <div class="min-w-0 flex-1">
                 <p class="ds-list-item__title">{{ article.title }}</p>
                 <p class="m-0 mt-[var(--spacer-2)] truncate text-body-xs text-text-tertiary">
-                  {{ article.department_name }}
+                  {{ article.department_name }} · {{ ARTICLE_STATUS_LABELS[article.status] }}
                 </p>
               </div>
-              <div v-if="canManageFeatured" class="flex shrink-0 items-center gap-[var(--spacer-2)]" @click.stop>
+              <div v-if="isAdmin" class="flex shrink-0 items-center gap-[var(--spacer-2)]" @click.stop>
                 <button
                   type="button"
                   class="ds-list-item__action-btn disabled:opacity-30"
@@ -479,8 +485,9 @@ onUnmounted(() => window.clearTimeout(searchTimer))
                 </button>
                 <button
                   type="button"
-                  class="ds-list-item__action-btn text-text-brand"
+                  class="ds-list-item__action-btn text-text-brand disabled:opacity-30"
                   aria-label="取消置顶"
+                  :disabled="moving || article.status !== 'published'"
                   @click="toggleFeatured(article)"
                 >
                   <Pin :size="16" fill="currentColor" />
@@ -576,7 +583,7 @@ onUnmounted(() => window.clearTimeout(searchTimer))
         </header>
         <div class="flex flex-col">
           <button
-            v-if="actionArticle && canManage(actionArticle)"
+            v-if="actionArticle && canManage(actionArticle) && actionArticle.status !== 'archived'"
             type="button"
             class="ds-menu-row"
             @click="runSheetAction((a) => goEdit(a.id))"
@@ -585,7 +592,8 @@ onUnmounted(() => window.clearTimeout(searchTimer))
             <span class="flex-1 truncate text-left text-body-base text-text">编辑</span>
           </button>
           <button
-            v-if="actionArticle && canManageFeatured && actionArticle.status === 'published'"
+            v-if="actionArticle && isAdmin && actionArticle.status === 'published'"
+            :disabled="moving"
             type="button"
             class="ds-menu-row"
             @click="runSheetAction(toggleFeatured)"
@@ -605,7 +613,7 @@ onUnmounted(() => window.clearTimeout(searchTimer))
             <span class="flex-1 truncate text-left text-body-base text-text">归档</span>
           </button>
           <button
-            v-if="actionArticle && canManage(actionArticle) && actionArticle.status === 'archived'"
+            v-if="actionArticle && isAdmin && actionArticle.status === 'archived'"
             type="button"
             class="ds-menu-row"
             @click="runSheetAction(handleUnarchive)"

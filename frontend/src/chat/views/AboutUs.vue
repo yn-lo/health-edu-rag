@@ -5,18 +5,14 @@
  * 其余部分推倒重来：大字号分区标题 + 编号特性 + 精致留白节奏
  */
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { storeToRefs } from 'pinia'
 import { AppHeader, BrandLogo } from '@/shared/components'
 import { splitSlogan } from '@/shared'
 import { useBrandStore } from '@/stores/brand'
 
-const router = useRouter()
+const { goBack } = usePageBack()
 const { brand } = storeToRefs(useBrandStore())
-
-function goBack() {
- router.back()
-}
 
 const appTagline = '健康宣教系统'
 const version = 'v1.0.0'

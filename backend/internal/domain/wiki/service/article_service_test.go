@@ -795,12 +795,44 @@ func TestArticleService_Create_BlankTitle_Rejected(t *testing.T) {
 func TestArticleService_Create_TitleTooLong_Rejected(t *testing.T) {
 	svc, _, _, _, _ := buildSvc(nil)
 	_, err := svc.Create(context.Background(), CreateInput{
-		Title:        strings.Repeat("T", titleMaxRunes+1),
+		Title:        strings.Repeat("T", articleFieldMaxRunes+1),
 		Content:      "有效内容",
 		DepartmentID: 4,
 		Actor:        Actor{UserID: 1, Role: constants.RoleDoctor, DeptID: 4},
 	})
 	assertValidationCode(t, err, "WIKI_TITLE_TOO_LONG")
+}
+
+func TestArticleService_MetadataLength(t *testing.T) {
+	limit := strings.Repeat("测", 254) + "📚"
+	for _, tc := range []struct{ source, population, code string }{
+		{limit, limit, ""},
+		{limit + "字", limit, "WIKI_SOURCE_TOO_LONG"},
+		{limit, limit + "字", "WIKI_APPLICABLE_POPULATION_TOO_LONG"},
+	} {
+		actor := Actor{UserID: 1, Role: constants.RoleDoctor, DeptID: 4}
+		svc, _, _, _, tx := buildSvc(&entity.Article{
+			ID: 42, AuthorID: actor.UserID, DepartmentID: &actor.DeptID, Status: constants.ArticleStatusDraft,
+		})
+		_, createErr := svc.Create(t.Context(), CreateInput{
+			Title: "标题", Content: "正文", Actor: actor, DepartmentID: actor.DeptID,
+			Source: tc.source, ApplicablePopulation: tc.population,
+		})
+		_, updateErr := svc.Update(t.Context(), UpdateInput{
+			ArticleID: 42, Actor: actor, Source: &tc.source, ApplicablePopulation: &tc.population,
+		})
+		if tc.code == "" {
+			if createErr != nil || updateErr != nil {
+				t.Fatalf("255 字应允许写入，创建 %v，更新 %v", createErr, updateErr)
+			}
+			continue
+		}
+		assertValidationCode(t, createErr, tc.code)
+		assertValidationCode(t, updateErr, tc.code)
+		if tx.called {
+			t.Errorf("%s 不应开启写事务", tc.code)
+		}
+	}
 }
 
 // RED→GREEN：客户端提供的 summary 含 HTML 实体时，写入前应规范化为纯文本（反转义 &quot; 等）。

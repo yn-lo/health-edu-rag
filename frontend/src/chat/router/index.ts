@@ -142,5 +142,9 @@ const routes = [
 
 export const router = createRouter({
   history: createWebHistory(),
-  routes
+  routes,
+  scrollBehavior(to, _from, savedPosition) {
+    if (to.name === 'chat-home' || to.name === 'chat-conversation') return
+    return savedPosition ?? { top: 0 }
+  },
 })

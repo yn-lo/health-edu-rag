@@ -7,8 +7,9 @@
 import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
 import { onBeforeRouteLeave, useRouter, useRoute } from 'vue-router'
 import { Building2, ChevronDown, Trash2, FileText, BookMarked } from '@lucide/vue'
-import { EditorContent } from '@tiptap/vue-3'
+import { EditorContent, isNodeEmpty } from '@tiptap/vue-3'
 import { useDsToast, useDsDialog } from '@/shared/composables'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { AppHeader } from '@/shared/components'
 import { wikiApi, useDepartmentOptions, stripHtml } from '@/shared'
 import { errmsg } from '@/shared/api/client'
@@ -23,6 +24,7 @@ import type { ArticleStaff, ContentRisk } from '@/shared'
 
 const router = useRouter()
 const route = useRoute()
+const { goBack } = usePageBack('/staff/articles')
 const { showSuccessToast, showFailToast } = useDsToast()
 const { showConfirmDialog, dialogState } = useDsDialog()
 const authStore = useAuthStore()
@@ -45,6 +47,7 @@ const allowedDepartments = computed(() =>
 )
 
 const title = ref('')
+const titleInput = useTemplateRef<HTMLInputElement>('titleInput')
 const departmentId = ref<number | null>(null)
 const summary = ref('')
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -57,6 +60,7 @@ const applicablePopulation = ref('')
 const validUntil = ref('')
 /** 内容风险等级（high 逾期后退出检索） */
 const contentRisk = ref<ContentRisk>(CONTENT_RISK_DEFAULT)
+const allowReference = ref(false)
 const saving = ref(false)
 const { options: departmentOptions, load: loadDepartments, error: departmentError } = useDepartmentOptions()
 const originalArticle = ref<ArticleStaff>()
@@ -64,12 +68,17 @@ const articleStatus = computed(() => originalArticle.value?.status)
 const articleVersion = computed(() => originalArticle.value?.version)
 const snapshot = computed(() => JSON.stringify([
   title.value, departmentId.value, summary.value, content.value, source.value,
-  applicablePopulation.value, validUntil.value, contentRisk.value,
+  applicablePopulation.value, validUntil.value, contentRisk.value, allowReference.value,
 ]))
 const saved = ref(snapshot.value)
 const dirty = computed(() => saved.value !== snapshot.value)
 
-onBeforeRouteLeave(async () => {
+let deleted = false
+onBeforeRouteLeave(async to => {
+  // 从详情进入编辑后删除，返回时用原筛选列表替换失效的详情记录。
+  if (deleted && to.name === 'staff-article-detail') {
+    return { name: 'staff-articles', query: to.query, replace: true }
+  }
   if (!dirty.value) return true
   if (dialogState.value.visible || saving.value) return false
   try {
@@ -96,16 +105,22 @@ const isEditMode = computed(() => !!route.params.id)
 /** 是否可删除：仅编辑模式 + 草稿状态（与列表页一致，避免误删已发布/归档/待审核） */
 const canDelete = computed(() => isEditMode.value && articleStatus.value === 'draft')
 
-/** 已发布文章正文被改动：保存后状态回到 pending，审核通过前线上仍展示上一版 */
-const showRepublishNotice = computed(
-  () => articleStatus.value === 'published' && content.value !== originalArticle.value?.content,
-)
+/** 患者可见字段或风险等级修改后，服务端要求重新审核。 */
+const showRepublishNotice = computed(() => {
+  const article = originalArticle.value
+  return article?.status === 'published' && (
+    title.value !== article.title || summary.value !== stripHtml(article.summary) ||
+    content.value !== article.content || applicablePopulation.value !== article.applicable_population ||
+    validUntil.value !== (article.valid_until?.slice(0, 10) ?? '') || contentRisk.value !== article.content_risk
+  )
+})
 
 /** 页面标题 */
 const pageTitle = computed(() => (isEditMode.value ? '编辑文章' : '创建文章'))
 
 const previewing = computed(() => route.query.preview === '1')
 const SUMMARY_MAX_CHARS = 100
+const ARTICLE_FIELD_MAX_CHARS = 255
 
 // 对齐服务端保存规则：新稿或正文变更时，未填摘要会自动截取纯文本前 100 字。
 const previewArticle = computed(() => {
@@ -128,6 +143,26 @@ function preview() {
   router.push({ query: { ...route.query, preview: '1' } })
 }
 
+function validateArticle() {
+  if (!title.value.trim()) {
+    showFailToast('请输入文章标题')
+    titleInput.value!.focus()
+    return false
+  }
+  for (const [label, value] of Object.entries({ 文章标题: title.value, 知识来源: source.value, 适用人群: applicablePopulation.value })) {
+    if (Array.from(value).length > ARTICLE_FIELD_MAX_CHARS) {
+      showFailToast(`${label}不能超过 ${ARTICLE_FIELD_MAX_CHARS} 字`)
+      return false
+    }
+  }
+  if (isNodeEmpty(editor.value!.state.doc, { ignoreWhitespace: true })) {
+    showFailToast('请输入文章正文')
+    editor.value!.commands.focus()
+    return false
+  }
+  return true
+}
+
 /** 构建创建请求体（含 department_id，对齐后端 createArticleRequest） */
 function buildCreatePayload() {
  if (departmentId.value === null) {
@@ -138,6 +173,7 @@ function buildCreatePayload() {
  content: content.value,
  summary: summary.value || undefined,
  department_id: departmentId.value,
+ allow_reference: allowReference.value,
  source: source.value || undefined,
  applicable_population: applicablePopulation.value || undefined,
  valid_until: toRFC3339(validUntil.value) || undefined,
@@ -158,6 +194,7 @@ function buildUpdatePayload() {
     title: title.value,
     content: content.value,
     summary: summary.value,
+    allow_reference: allowReference.value,
     source: source.value,
     applicable_population: applicablePopulation.value,
     valid_until: toRFC3339(validUntil.value),
@@ -188,10 +225,11 @@ async function ensureArticleSaved(): Promise<number> {
 
 /** 存为草稿 */
 async function saveDraft() {
+  if (!validateArticle()) return
   saving.value = true
   try {
     await ensureArticleSaved()
-    router.push({ name: 'staff-articles' })
+    router.replace({ name: 'staff-articles' })
   } catch (e) {
     showFailToast(errmsg(e, '保存失败'))
   } finally {
@@ -201,6 +239,7 @@ async function saveDraft() {
 
 /** 提交审核（创建或更新后提交）。草稿/新建才真正提交；已是 pending/published 则无需重复提交 */
 async function submitReview() {
+  if (!validateArticle()) return
   saving.value = true
   try {
     const articleId = await ensureArticleSaved()
@@ -209,7 +248,7 @@ async function submitReview() {
       await wikiApi.submitArticle(articleId)
     }
     showSuccessToast(st === 'published' ? '已保存' : (st === 'pending' ? '已在审核中' : '已提交审核'))
-    router.push({ name: 'staff-articles' })
+    router.replace({ name: 'staff-articles' })
   } catch (e) {
     showFailToast(errmsg(e, '提交失败'))
   } finally {
@@ -219,6 +258,7 @@ async function submitReview() {
 
 /** 直接发布（管理员跳过审核：draft → pending → published） */
 async function publishDirectly() {
+  if (!validateArticle()) return
   saving.value = true
   try {
     await showConfirmDialog({
@@ -241,7 +281,7 @@ async function publishDirectly() {
     await wikiApi.approveArticle(articleId, version)
   }
   showSuccessToast(st === 'published' ? '已保存' : '发布成功')
-  router.push({ name: 'staff-articles' })
+  router.replace({ name: 'staff-articles' })
   } catch (e) {
     if (e !== 'cancel') showFailToast(errmsg(e, '发布失败'))
   } finally {
@@ -267,9 +307,10 @@ async function handleDelete() {
  saving.value = true
  try {
  await wikiApi.deleteArticle(Number(route.params.id))
+ deleted = true
  saved.value = snapshot.value
  showSuccessToast('已删除')
- router.replace({ name: 'staff-articles' })
+ goBack()
  } catch (e) {
  showFailToast(errmsg(e, '删除失败'))
  } finally {
@@ -295,6 +336,10 @@ onMounted(async () => {
  }
  try {
  const article = await wikiApi.getMyArticle(Number(route.params.id))
+ if (article.status === 'archived') {
+   await router.replace({ name: 'staff-article-detail', params: { id: article.id } })
+   return
+ }
  originalArticle.value = article
  title.value = article.title
  summary.value = stripHtml(article.summary)
@@ -305,11 +350,12 @@ onMounted(async () => {
  // RFC3339 → 日期选择器可用的 YYYY-MM-DD（null 表示未设置）
  validUntil.value = article.valid_until ? article.valid_until.slice(0, 10) : ''
  contentRisk.value = article.content_risk
+ allowReference.value = article.allow_reference
  editor.value?.commands.setContent(article.content, { emitUpdate: false })
  saved.value = snapshot.value
  } catch (e) {
  showFailToast(errmsg(e, '加载文章失败'))
- router.back()
+ goBack()
  }
 })
 
@@ -323,7 +369,7 @@ onMounted(async () => {
     <ArticleContent :article="previewArticle" />
   </main>
   <main v-show="!previewing" class="staff-page">
-    <AppHeader :title="pageTitle" @back="router.back">
+    <AppHeader :title="pageTitle" @back="goBack">
       <template #right>
         <span v-if="articleVersion" class="ds-tag ds-tag--primary">版本 {{ articleVersion }}</span>
         <button class="staff-link px-2" :disabled="saving || uploading || (isEditMode && !articleVersion)" @click="preview">预览</button>
@@ -332,16 +378,16 @@ onMounted(async () => {
     <div :inert="saving || (isEditMode && !articleVersion)" class="staff-content">
       <p v-if="articleStatus === 'draft' && originalArticle?.review_comment" class="staff-notice mb-3">退回意见 · {{ originalArticle.review_comment }}</p>
       <section class="staff-panel staff-compose">
-        <input v-model="title" class="staff-compose-title" type="text" aria-label="文章标题" aria-required="true" placeholder="请输入文章标题">
+        <input ref="titleInput" v-model="title" class="staff-compose-title" type="text" aria-label="文章标题" aria-required="true" placeholder="请输入文章标题">
         <button v-if="departmentError" class="staff-link" @click="loadDepartments">科室加载失败，点击重试</button>
         <label class="staff-article-dept">
           <Building2 :size="18" />
           <span>所属科室</span>
-          <select v-model="departmentId" class="ds-select" aria-label="所属科室" :disabled="!isSuperAdmin">
+          <select v-model="departmentId" class="ds-select" aria-label="所属科室" :disabled="!isSuperAdmin || isEditMode">
             <option :value="null" disabled>请选择科室</option>
             <option v-for="opt in allowedDepartments" :key="String(opt.id)" :value="opt.id">{{ opt.label }}</option>
           </select>
-          <ChevronDown v-if="isSuperAdmin" :size="17" />
+          <ChevronDown v-if="isSuperAdmin && !isEditMode" :size="17" />
         </label>
         <label>
           <span class="staff-field-label">摘要 <small>选填</small></span>
@@ -361,11 +407,12 @@ onMounted(async () => {
         <ArticleMetaFields
           v-model:source="source" v-model:applicable-population="applicablePopulation"
           v-model:valid-until="validUntil" v-model:content-risk="contentRisk"
+          v-model:allow-reference="allowReference"
         />
       </section>
     </div>
     <footer class="staff-save staff-compose-actions">
-      <p v-if="showRepublishNotice" class="staff-warning">正文修改后需重新审核，审核通过前仍展示上一版本。</p>
+      <p v-if="showRepublishNotice" class="staff-warning">修改后需重新审核，审核通过前仍展示上一版本。</p>
       <fieldset :disabled="saving || uploading || (isEditMode && !articleVersion)" class="staff-actions">
         <button v-if="canDelete" class="staff-link staff-urgent" aria-label="删除" @click="handleDelete"><Trash2 :size="19" /></button>
         <button class="ds-btn ds-btn--secondary" @click="saveDraft">{{ isEditMode ? '保存修改' : '存为草稿' }}</button>

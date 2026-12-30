@@ -3,28 +3,32 @@ import StaffPager from '@/staff/components/StaffPager.vue'
 /**
  * 账号管理 — 管理员账户列表 + 创建 + 锁定/解锁
  * API: authApi.listStaffAccounts/createStaffAccount/lockStaffAccount/unlockStaffAccount
- * 后端禁止锁定自己（409 AUTH_SELF_LOCK），无编辑/删除端点。
+ * 后端禁止锁定自己（409 AUTH_SELF_LOCK）。
  */
-import { ref, computed, onMounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { UserCog } from '@lucide/vue'
 import { useDsToast } from '@/shared/composables'
 import { ConfigCrudPage, DsPasswordField } from '@/shared/components'
 import { authApi, errmsg, usePagedList, useDepartmentOptions } from '@/shared'
 import { useAuthStore } from '@/stores/auth'
-import { ROLE_LABEL, STAFF_ROLES, PATIENT_ROLES, SUPER_ADMIN_ROLE, DEFAULT_STAFF_ROLE, type UserRole } from '@/shared/constants/roles'
+import { ADMIN_ROLES, ROLE_LABEL, PATIENT_ROLES, SUPER_ADMIN_ROLE, DEFAULT_STAFF_ROLE, type UserRole } from '@/shared/constants/roles'
 import type { StaffAccount, StaffAccountCreateRequest } from '@/shared'
+import { ACCOUNT_PAGE_SIZE, ACCOUNT_ROLES, canToggleAccount } from './accounts'
+import AccountDepartmentField from './AccountDepartmentField.vue'
 
 const router = useRouter()
+const { goBack } = usePageBack('/staff/profile/config')
+const route = useRoute()
 const { showSuccessToast, showFailToast } = useDsToast()
-const currentUser = useAuthStore().user
-const currentUserId = currentUser?.id ?? 0
+const currentUser = useAuthStore().user!
 /** 是否超管：超管可自由选择科室；科室管理员只能绑定本科室 */
-const isSuperAdmin = currentUser?.role === SUPER_ADMIN_ROLE
-const currentDeptId = currentUser?.dept_id ?? 0
+const isSuperAdmin = currentUser.role === SUPER_ADMIN_ROLE
 
 // 科室选项（staff 端含未公开科室），仅超管创建账户时可选
-const { options: deptOptions, load: loadDepts, error: deptError } = useDepartmentOptions()
+const departments = useDepartmentOptions()
+const { options: deptOptions, load: loadDepts, error: deptError } = departments
 
 const search = ref('')
 const filterRole = ref<UserRole | 'all'>('all')
@@ -32,16 +36,10 @@ const filterStatus = ref<'all' | 'active' | 'locked' | 'deleted'>('all')
 // 科室管理员的范围由服务端限定，包含兼任人员，不能再按主科室排除。
 const filterDept = ref<number | 'all'>('all')
 
-/** 全部角色（STAFF + PATIENT），顺序：管理员 → 医护 → 患者 */
-const ALL_ROLES: UserRole[] = [...STAFF_ROLES, ...PATIENT_ROLES]
-
-const formRoleOptions: { value: UserRole; label: string }[] = ALL_ROLES.map((r) => ({
- value: r,
- label: ROLE_LABEL[r],
-}))
+const formRoles = ACCOUNT_ROLES.filter(role => isSuperAdmin || !ADMIN_ROLES.includes(role))
 
 const { items: accounts, loading, failed, page, pageSize, total, load, onFilterChange } = usePagedList<StaffAccount>({
- pageSize: 50,
+ pageSize: ACCOUNT_PAGE_SIZE,
  search,
  fetcher: (params) => authApi.listStaffAccounts({
   ...params,
@@ -74,7 +72,7 @@ const form = ref<StaffAccountCreateRequest>(defaultForm())
 function defaultForm(): StaffAccountCreateRequest {
  // 默认选默认医护角色（NURSE）— 走角色常量，避免硬编码字面量
  // 科室管理员创建账户默认绑定本科室；超管默认不选（需手动选择）
- return { username: '', password: '', role: DEFAULT_STAFF_ROLE, dept_id: isSuperAdmin ? 0 : currentDeptId }
+ return { username: '', password: '', role: DEFAULT_STAFF_ROLE, dept_id: isSuperAdmin ? 0 : currentUser.dept_id }
 }
 
 function openCreate() {
@@ -98,7 +96,8 @@ async function submit() {
   return
  }
  try {
-  await authApi.createStaffAccount({ ...form.value, username: u })
+  const dept_id = isSuperAdmin && PATIENT_ROLES.includes(form.value.role) ? 0 : form.value.dept_id
+  await authApi.createStaffAccount({ ...form.value, username: u, dept_id })
   showSuccessToast('已创建')
   showEditor.value = false
   page.value = 1
@@ -130,14 +129,20 @@ async function toggleLock(a: StaffAccount) {
  }
 }
 
-onMounted(() => {
+// 列表保留筛选、页码与滚动位置，详情变更时清空本页，返回后按原条件重新读取。
+const showingDetail = computed(() => route.name === 'staff-config-account-detail')
+const selected = computed(() => accounts.value.find(a => a.id === Number(route.params.id)))
+watch(showingDetail, (detail) => {
+ if (detail || accounts.value.length) return
  load()
  if (isSuperAdmin) loadDepts()
-})
+}, { immediate: true })
 </script>
 
 <template>
+ <RouterView v-if="showingDetail" :key="String(route.params.id)" :selected="selected" @changed="accounts = []" />
  <ConfigCrudPage
+  v-else
   title="人员管理"
   :stats="heroStats"
   v-model:search="search"
@@ -153,7 +158,7 @@ onMounted(() => {
   save-label="创建"
   @update:editor-show="showEditor = $event"
   @create="openCreate"
-  @back="router.back"
+  @back="goBack"
   @save="submit"
   @cancel="showEditor = false"
  >
@@ -164,7 +169,7 @@ onMounted(() => {
    <div class="staff-selects">
     <select v-model="filterRole" aria-label="角色" class="ds-input min-w-0">
      <option value="all">全部角色</option>
-     <option v-for="r in ALL_ROLES" :key="r" :value="r">{{ ROLE_LABEL[r] }}</option>
+     <option v-for="r in ACCOUNT_ROLES" :key="r" :value="r">{{ ROLE_LABEL[r] }}</option>
     </select>
     <select v-model="filterStatus" aria-label="账号状态" class="ds-input min-w-0">
      <option value="all">全部状态</option>
@@ -172,12 +177,12 @@ onMounted(() => {
      <option value="locked">已锁定</option>
      <option v-if="isSuperAdmin" value="deleted">已删除</option>
     </select>
-    <button v-if="deptError" type="button" class="staff-link" @click="loadDepts">科室加载失败，点击重试</button>
-    <select v-else-if="isSuperAdmin" v-model="filterDept" aria-label="主科室" class="ds-input min-w-0">
+    <select v-if="isSuperAdmin && !deptError" v-model="filterDept" aria-label="主科室" class="ds-input min-w-0">
      <option value="all">全部科室</option>
      <option v-for="opt in deptOptions" :key="String(opt.id)" :value="opt.id">{{ opt.label }}</option>
     </select>
    </div>
+   <button v-if="deptError" type="button" class="staff-link" @click="loadDepts">科室加载失败，点击重试</button>
   </template>
 
   <template #default>
@@ -186,11 +191,11 @@ onMounted(() => {
     :key="a.id"
     class="ds-list-item ds-list-item--divider"
    >
-    <button class="staff-person" @click="router.push({ name: 'staff-config-account-detail', params: { id: a.id } })">
+    <button class="staff-person" @click="router.push({ name: 'staff-config-account-detail', params: { id: a.id }, state: { accountPage: page } })">
      <span class="staff-initial" :class="{ muted: !a.is_active || a.is_deleted }" aria-hidden="true">{{ a.username.charAt(0).toUpperCase() }}</span>
      <span class="ds-list-item__content">
       <span class="ds-list-item__title">
-       {{ a.username }}<span v-if="a.id === currentUserId" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
+       {{ a.username }}<span v-if="a.id === currentUser.id" class="ml-[var(--spacer-4)] text-body-xs text-text-tertiary">（我）</span>
       </span>
       <span class="ds-list-item__meta flex-wrap">
        <span class="ds-tag ds-tag--primary ds-tag--plain">{{ ROLE_LABEL[a.role] }}</span>
@@ -200,8 +205,8 @@ onMounted(() => {
      </span>
     </button>
     <div class="ds-list-item__trailing">
-     <label class="ds-switch" :class="{ 'pointer-events-none opacity-50': a.id === currentUserId || a.is_deleted }">
-      <input type="checkbox" class="ds-switch__input" :aria-label="`启用账号 ${a.username}`" :checked="a.is_active" :disabled="a.id === currentUserId || a.is_deleted || pendingLock !== null" @click.prevent="toggleLock(a)">
+     <label class="ds-switch" :class="{ 'pointer-events-none opacity-50': !canToggleAccount(currentUser, a) }">
+      <input type="checkbox" class="ds-switch__input" :aria-label="`启用账号 ${a.username}`" :checked="a.is_active" :disabled="!canToggleAccount(currentUser, a) || pendingLock !== null" @click.prevent="toggleLock(a)">
       <span class="ds-switch__track"><span class="ds-switch__thumb" /></span>
      </label>
     </div>
@@ -221,16 +226,13 @@ onMounted(() => {
     <div>
      <span class="mb-[var(--spacer-4)] block text-body-sm text-text-secondary">角色</span>
      <div class="staff-options">
-      <button v-for="opt in formRoleOptions" :key="opt.value" type="button" :aria-pressed="form.role === opt.value" @click="form.role = opt.value">{{ opt.label }}</button>
+      <button v-for="role in formRoles" :key="role" type="button" :aria-pressed="form.role === role" @click="form.role = role">{{ ROLE_LABEL[role] }}</button>
      </div>
     </div>
-    <div v-if="isSuperAdmin && !PATIENT_ROLES.includes(form.role)" class="flex flex-col gap-[var(--spacer-4)]">
-     <span class="text-body-sm text-text-secondary">科室<span class="text-[var(--status-error-default)]">*</span></span>
-     <select aria-label="所属科室" v-model.number="form.dept_id" class="ds-input">
-      <option :value="0" disabled>请选择科室</option>
-      <option v-for="opt in deptOptions" :key="String(opt.id)" :value="opt.id">{{ opt.label }}</option>
-     </select>
-    </div>
+    <AccountDepartmentField
+     v-if="isSuperAdmin && !PATIENT_ROLES.includes(form.role)"
+     v-model="form.dept_id" label="所属科室" :departments="departments"
+    />
    </div>
   </template>
  </ConfigCrudPage>

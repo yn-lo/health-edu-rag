@@ -86,6 +86,53 @@ test('文章存为草稿后回到知识库', { tag: '@staff-draft' }, async ({ a
   await expect(page).toHaveURL(/\/staff\/articles$/)
 })
 
+test('清空富文本或填写超长来源时不提交文章', async ({ authedPageStaff: page }) => {
+  const writes: string[] = []
+  page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith(articles)) writes.push(req.url()) })
+  await page.goto('/staff/articles/new')
+  await page.getByLabel('文章标题').fill('正文校验')
+  const editor = page.locator('.tiptap')
+  await editor.fill('即将清空')
+  await editor.fill('')
+  await page.getByRole('button', { name: '存为草稿' }).tap()
+  await expect(page.getByText('请输入文章正文')).toBeVisible()
+  await editor.fill('   ')
+  await page.getByRole('button', { name: '提交审核' }).tap()
+  await expect(editor).toBeFocused()
+  await editor.fill('测试正文')
+  await page.getByLabel('知识来源').fill('字'.repeat(256))
+  await page.getByRole('button', { name: '存为草稿' }).tap()
+  await expect(page.getByText('知识来源不能超过 255 字')).toBeVisible()
+  expect(writes).toEqual([])
+})
+
+test('超管新建文章可选择科室，编辑锁定科室并回填跨科引用申请设置', async ({ page }) => {
+  await injectAuth(page, ACCOUNTS.admin)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/staff/articles/new')
+  const dept = page.getByLabel('所属科室')
+  await dept.selectOption({ label: '全科医学科' })
+  await page.getByLabel('文章标题').fill('跨科申请 ' + Date.now())
+  await page.locator('.tiptap').fill('测试正文')
+  const allow = page.getByLabel('允许跨科引用申请')
+  await expect(allow).not.toBeChecked()
+  await page.locator('.ds-switch-row').tap()
+  const created = response(page, articles, 'POST')
+  await page.getByRole('button', { name: '存为草稿' }).tap()
+  const article = await (await created).json()
+  expect(article.allow_reference).toBe(true)
+  await page.waitForURL('**/staff/articles')
+  await page.goto('/staff/articles/' + article.id + '/edit')
+  await expect(dept).toHaveValue(String(article.department_id))
+  await expect(dept).toBeDisabled()
+  await expect(allow).toBeChecked()
+  await page.locator('.ds-switch-row').tap()
+  const updated = response(page, articles + '/' + article.id, 'PUT')
+  await page.getByRole('button', { name: '保存修改' }).tap()
+  expect((await (await updated).json()).allow_reference).toBe(false)
+  await expect(page).toHaveURL(/\/staff\/articles$/)
+})
+
 test('创建并提交审核的文章 ID 一致', { tag: '@staff-submit' }, async ({ authedPageStaff: page }) => {
   const submitted = page.waitForResponse(res =>
     res.request().method() === 'POST' && res.url().endsWith('/submit'))
@@ -307,12 +354,13 @@ test('未保存文章返回可取消，保留内容后仍能保存', async ({ au
   await expect(page).toHaveURL(/\/staff\/articles$/)
 })
 
-test('作者能在草稿、详情和编辑中查看退回意见与完整正文', async ({ page }) => {
+test('作者能查看退回意见和完整正文，删除后返回筛选列表', async ({ page, browser }) => {
   await injectAuth(page, ACCOUNTS.nurse_liu)
   const title = '退回测试 ' + Date.now()
   const id = await writeArticle(page, '提交审核', title)
   await page.waitForURL('**/staff/articles')
-  const reviewer = await page.context().newPage()
+  // 两位用户使用独立浏览器上下文，避免跨标签页同步登录态。
+  const reviewer = await browser.newPage()
   await injectAuth(reviewer, ACCOUNTS.dept_admin)
   await reviewer.goto('/staff/articles/review')
   await reviewer.getByRole('button', { name: new RegExp(title) }).click()
@@ -339,6 +387,13 @@ test('作者能在草稿、详情和编辑中查看退回意见与完整正文',
   await page.getByRole('button', { name: '编辑文章' }).click()
   await expect(page).toHaveURL('/staff/articles/' + id + '/edit')
   await expect(page.getByText(comment, { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: '删除', exact: true }).click()
+  await page.locator('.ds-dialog').getByRole('button', { name: '删除' }).click()
+  await expect(page).toHaveURL('/staff/articles?status=draft&only_mine=true')
+  await expect(row).toHaveCount(0)
+  await page.goBack()
+  await expect(page).toHaveURL('/staff/articles?status=draft&only_mine=true')
+  await expect(page.getByRole('heading', { name: '知识库' })).toBeVisible()
 })
 
 const published = {

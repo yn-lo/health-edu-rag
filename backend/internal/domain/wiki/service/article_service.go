@@ -25,9 +25,8 @@ import (
 // summaryMaxRunes 文章摘要自动截取的字符数上限（REQ-WIKI-007）。
 const summaryMaxRunes = 100
 
-// titleMaxRunes 文章标题字符数上限，对齐 articles.title VARCHAR(255)。
-// 前置校验避免超长标题落库触发 DB 错误（500），统一返回 422。
-const titleMaxRunes = 255
+// 标题、知识来源和适用人群均为 VARCHAR(255)，按字符数校验。
+const articleFieldMaxRunes = 255
 
 // Actor 操作者上下文（由 handler 从 JWT ctx 提取后传入）。
 type Actor = identity.Actor
@@ -136,14 +135,8 @@ type CreateInput struct {
 
 // Create 创建草稿文章（REQ-WIKI-003）。事务内：插入文章 + 审计日志。
 func (s *ArticleService) Create(ctx context.Context, in CreateInput) (*ArticleStaffDTO, error) {
-	if strings.TrimSpace(in.Title) == "" {
-		return nil, apperrors.Validation("WIKI_TITLE_REQUIRED", "title 不能为空")
-	}
-	if utf8.RuneCountInString(in.Title) > titleMaxRunes {
-		return nil, apperrors.Validation("WIKI_TITLE_TOO_LONG", "title 长度不能超过 255 字符")
-	}
-	if strings.TrimSpace(in.Content) == "" {
-		return nil, apperrors.Validation("WIKI_CONTENT_REQUIRED", "content 不能为空")
+	if err := validateArticleText(&in.Title, &in.Content, &in.Source, &in.ApplicablePopulation); err != nil {
+		return nil, err
 	}
 	if in.DepartmentID <= 0 {
 		return nil, apperrors.Validation("WIKI_DEPT_REQUIRED", "department_id 不能为空")
@@ -262,8 +255,11 @@ type UpdateInput struct {
 // 避免未审核内容直接进入患者可见的知识库。
 // archived 状态为终态只读（REQ-WIKI-001 状态机）——禁止修改以保留历史完整性。
 func (s *ArticleService) Update(ctx context.Context, in UpdateInput) (*ArticleStaffDTO, error) {
-	if err := validateUpdateInput(in); err != nil {
+	if err := validateArticleText(in.Title, in.Content, in.Source, in.ApplicablePopulation); err != nil {
 		return nil, err
+	}
+	if in.ContentRisk != nil && !entity.IsContentRiskValid(*in.ContentRisk) {
+		return nil, apperrors.Validation("WIKI_CONTENT_RISK_INVALID", "content_risk 只能为 normal 或 high")
 	}
 	// 先取文章并鉴权（不在事务内，减少事务持有时间）
 	article, err := s.repo.GetByID(ctx, in.ArticleID)
@@ -289,19 +285,22 @@ func (s *ArticleService) Update(ctx context.Context, in UpdateInput) (*ArticleSt
 	return &dto, nil
 }
 
-// validateUpdateInput 显式传入的字段不可置空（与 Create 校验对齐，防止清空 title/content 造成脏数据）。
-func validateUpdateInput(in UpdateInput) error {
-	if in.Title != nil && strings.TrimSpace(*in.Title) == "" {
+// 更新时只校验显式传入的字段。来源和适用人群允许清空。
+func validateArticleText(title, content, source, population *string) error {
+	if title != nil && strings.TrimSpace(*title) == "" {
 		return apperrors.Validation("WIKI_TITLE_REQUIRED", "title 不能为空")
 	}
-	if in.Title != nil && utf8.RuneCountInString(*in.Title) > titleMaxRunes {
+	if title != nil && utf8.RuneCountInString(*title) > articleFieldMaxRunes {
 		return apperrors.Validation("WIKI_TITLE_TOO_LONG", "title 长度不能超过 255 字符")
 	}
-	if in.Content != nil && strings.TrimSpace(*in.Content) == "" {
+	if content != nil && strings.TrimSpace(*content) == "" {
 		return apperrors.Validation("WIKI_CONTENT_REQUIRED", "content 不能为空")
 	}
-	if in.ContentRisk != nil && !entity.IsContentRiskValid(*in.ContentRisk) {
-		return apperrors.Validation("WIKI_CONTENT_RISK_INVALID", "content_risk 只能为 normal 或 high")
+	if source != nil && utf8.RuneCountInString(*source) > articleFieldMaxRunes {
+		return apperrors.Validation("WIKI_SOURCE_TOO_LONG", "知识来源不能超过 255 字")
+	}
+	if population != nil && utf8.RuneCountInString(*population) > articleFieldMaxRunes {
+		return apperrors.Validation("WIKI_APPLICABLE_POPULATION_TOO_LONG", "适用人群不能超过 255 字")
 	}
 	return nil
 }

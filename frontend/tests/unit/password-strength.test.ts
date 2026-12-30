@@ -19,6 +19,10 @@ describe('usePasswordStrength', () => {
     expect(level.value).toBe('weak')
   })
 
+  it.each(['Ab1!', 'NoDigits!', '12345678!'])('不满足密码要求时显示弱（%s）', (value) => {
+    expect(usePasswordStrength(() => value).level.value).toBe('weak')
+  })
+
   it('中等密码返回 medium', () => {
     const password = ref('abc12345')
     const { level } = usePasswordStrength(() => password.value)

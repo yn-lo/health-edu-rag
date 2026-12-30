@@ -84,13 +84,12 @@ const routes = [
         component: () => import('@/staff/views/config/AccountConfig.vue'),
         beforeEnter: adminRouteGuard,
         meta: hideTabBar,
-      },
-      {
-        path: 'profile/config/accounts/:id',
-        name: 'staff-config-account-detail',
-        component: () => import('@/staff/views/config/AccountDetail.vue'),
-        beforeEnter: adminRouteGuard,
-        meta: hideTabBar,
+        children: [{
+          path: ':id',
+          name: 'staff-config-account-detail',
+          component: () => import('@/staff/views/config/AccountDetail.vue'),
+          beforeEnter: adminRouteGuard,
+        }],
       },
       {
         path: 'profile/config/ai-providers',
@@ -216,7 +215,6 @@ const routes = [
       }]
     : []),
   // 法律文档（/terms、/privacy）统一由 chat SPA 提供，staff SPA 不再重复注册。
-  // 需查看时通过 <a href="/terms"> 跨 MPA 跳转（见 Register.vue）。
   // 统一登录页在 /login（chat SPA），/staff/login 由下方 404 兜底转到 /staff 后由守卫跨 MPA 跳转
   {
     path: '/staff/register',
@@ -249,6 +247,6 @@ export const router = createRouter({
   routes,
   scrollBehavior(to, from, savedPosition) {
     if (savedPosition) return savedPosition
-    if (to.path !== from.path || to.query.preview === '1') return { top: 0 }
+    if (to.path !== from.path || to.query.preview === '1' || to.query.doc) return { top: 0 }
   },
 })

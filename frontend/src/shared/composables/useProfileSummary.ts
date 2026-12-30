@@ -5,6 +5,7 @@
 import { computed } from 'vue'
 import { Phone, User, Heart } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
+import { fmtDate } from '@/shared/utils/format'
 
 const GENDER_LABEL: Record<string, string> = { male: '男', female: '女', other: '其他' }
 
@@ -24,7 +25,7 @@ export function useProfileSummary() {
     const lines: ProfileSummaryLine[] = []
     if (u.phone) lines.push({ icon: Phone, text: u.phone })
     if (u.gender) lines.push({ icon: User, text: GENDER_LABEL[u.gender] ?? u.gender })
-    if (u.date_of_birth) lines.push({ icon: Heart, text: u.date_of_birth })
+    if (u.date_of_birth) lines.push({ icon: Heart, text: fmtDate(u.date_of_birth) })
     return lines
   })
 

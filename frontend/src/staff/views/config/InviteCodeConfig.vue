@@ -6,14 +6,14 @@ import StaffPager from '@/staff/components/StaffPager.vue'
  * 生成：6 位纯数字、有效期 30 天、一次性；PATIENT 注册强制必填。
  */
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { usePageBack } from '@/shared/composables/usePageBack'
 import { Ticket, Copy, Plus, Minus } from '@lucide/vue'
 import { AppHeader } from '@/shared/components'
 import { useDsToast } from '@/shared/composables'
 import { authApi, errmsg, usePagedList } from '@/shared'
 import type { InviteCode } from '@/shared'
 
-const router = useRouter()
+const { goBack } = usePageBack('/staff/profile/config')
 const { showSuccessToast, showFailToast } = useDsToast()
 
 // 分页列表（含已用/已过期）
@@ -23,16 +23,17 @@ const { items: codes, loading, failed, page, pageSize, total, load } = usePagedL
 })
 
 // 生成表单
+const MAX_COUNT = 100
 const count = ref(1)
+const validCount = computed(() => Number.isInteger(count.value) && count.value >= 1 && count.value <= MAX_COUNT)
 const generating = ref(false)
 // 本次生成的新码（蓝色高亮提示，含复制）
 const newCodes = ref<InviteCode[]>([])
 
 async function generate() {
-  const n = Math.max(1, Math.min(100, Math.floor(count.value) || 1))
   generating.value = true
   try {
-    const created = await authApi.createInviteCodes(n)
+    const created = await authApi.createInviteCodes(count.value)
     newCodes.value = created
     showSuccessToast(`已生成 ${created.length} 个邀请码`)
     page.value = 1
@@ -73,7 +74,7 @@ onMounted(() => load())
 
 <template>
   <main class="staff-page">
-    <AppHeader title="邀请码管理" @back="router.back" />
+    <AppHeader title="邀请码管理" @back="goBack" />
     <div class="staff-content">
       <section class="staff-panel staff-ticket">
         <div class="staff-feature">
@@ -86,12 +87,15 @@ onMounted(() => load())
         <div class="staff-issue">
           <div class="staff-stepper">
             <button aria-label="减少数量" :disabled="count <= 1 || generating" @click="count--"><Minus :size="17" /></button>
-            <input v-model.number="count" aria-label="生成数量" type="number" inputmode="numeric" min="1" max="100" :disabled="generating">
-            <button aria-label="增加数量" :disabled="count >= 100 || generating" @click="count++"><Plus :size="17" /></button>
+            <input v-model.number="count" aria-label="生成数量" :aria-invalid="!validCount" aria-describedby="count-hint" type="number" inputmode="numeric" min="1" :max="MAX_COUNT" :disabled="generating">
+            <button aria-label="增加数量" :disabled="count >= MAX_COUNT || generating" @click="count++"><Plus :size="17" /></button>
           </div>
-          <button class="ds-btn ds-btn--primary" :disabled="generating" @click="generate">{{ generating ? '生成中…' : '生成邀请码' }}</button>
+          <button class="ds-btn ds-btn--primary" :disabled="generating || !validCount" @click="generate">{{ generating ? '生成中…' : '生成邀请码' }}</button>
         </div>
-        <p class="staff-meta">每次可生成 1–100 个</p>
+        <p id="count-hint" class="staff-meta">
+          <template v-if="validCount">每次可生成 1–{{ MAX_COUNT }} 个</template>
+          <span v-else class="ds-field-error">请输入 1–{{ MAX_COUNT }} 之间的整数</span>
+        </p>
       </section>
       <section v-if="newCodes.length" aria-live="polite">
         <h2>本次生成 · {{ newCodes.length }} 个</h2>

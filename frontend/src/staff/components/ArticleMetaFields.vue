@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown } from '@lucide/vue'
+import { DsSwitchRow } from '@/shared/components'
 import { CONTENT_RISK_OPTIONS } from '@/shared/constants/wiki'
 import type { ContentRisk } from '@/shared'
 
@@ -7,6 +8,7 @@ const source = defineModel<string>('source', { required: true })
 const applicablePopulation = defineModel<string>('applicablePopulation', { required: true })
 const validUntil = defineModel<string>('validUntil', { required: true })
 const contentRisk = defineModel<ContentRisk>('contentRisk', { required: true })
+const allowReference = defineModel<boolean>('allowReference', { required: true })
 </script>
 
 <template>
@@ -36,5 +38,6 @@ const contentRisk = defineModel<ContentRisk>('contentRisk', { required: true })
       </span>
       <small class="staff-meta">用药、检查准备和高风险护理等高风险内容逾期后会退出检索。</small>
     </label>
+    <DsSwitchRow v-model="allowReference" label="允许跨科引用申请" hint="发布后，其他科室可申请引用，仍需本科室管理员审批。" />
   </div>
 </template>
