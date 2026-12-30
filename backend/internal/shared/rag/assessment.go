@@ -55,16 +55,23 @@ type AssessInput struct {
 
 const TaskWaiting = "waiting"
 
+// DisplayItem 的序号对应实际展示顺序，引用号仅在该轮资料目录内有效。
+type DisplayItem struct {
+	Number int    `json:"number"`
+	Text   string `json:"text"`
+	Refs   []int  `json:"refs,omitempty"`
+}
+
 // AssessTurn 的角色、轮号及引用标题来自服务端快照。
 type AssessTurn struct {
-	TaskStatus      string   `json:"task_status,omitempty"`
-	SessionTurn     int      `json:"session_turn,omitempty"`
-	Turn            int      `json:"turn"`
-	Role            string   `json:"role"`
-	Content         string   `json:"content"`
-	Action          string   `json:"action,omitempty"`
-	DisplayItems    int      `json:"display_items,omitempty"`
-	ReferenceTitles []string `json:"reference_titles,omitempty"`
+	TaskStatus      string        `json:"task_status,omitempty"`
+	SessionTurn     int           `json:"session_turn,omitempty"`
+	Turn            int           `json:"turn"`
+	Role            string        `json:"role"`
+	Content         string        `json:"content"`
+	Action          string        `json:"action,omitempty"`
+	DisplayItems    []DisplayItem `json:"display_items,omitempty"`
+	ReferenceTitles []string      `json:"reference_titles,omitempty"`
 }
 
 // Assessment 供服务端分流使用。会话理解只填写语义字段和复核标记。

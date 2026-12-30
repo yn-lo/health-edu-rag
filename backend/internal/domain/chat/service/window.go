@@ -12,7 +12,7 @@ import (
 )
 
 // UI 的 Markdown 列表项与 [资料N] 分开定位，不从当前检索结果恢复历史。
-var listLine = regexp.MustCompile(`^\s*(?:(\d+)[.、)）]|[-*+]\s+)\s*(.*)$`)
+var listLine = regexp.MustCompile(`^\s*(?:(\d+)(?:\.\s+|[、)）])|[-*+]\s+)\s*(.*)$`)
 
 func displayText(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(citeMarkerRe.ReplaceAllString(s, ""), "**", ""))
@@ -31,7 +31,7 @@ func groundListFollowup(input rag.AssessInput, a *rag.Assessment) {
 		return
 	}
 	conflict := a.Anchor != nil && (a.Anchor.Turn != last.Turn || a.Anchor.Item != item)
-	if err != nil || last.DisplayItems < item || conflict {
+	if err != nil || len(last.DisplayItems) < item || conflict {
 		a.RecommendedAction, a.ClarificationQuestion = rag.ActionClarify, "display"
 		return
 	}
@@ -59,7 +59,7 @@ func followupOrdinal(message string, last rag.AssessTurn) (int, error) {
 		return 0, nil
 	}
 	// 普通段落后出现的序数也可能是本轮对象本身的编号。
-	if last.DisplayItems == 0 && last.Action == constants.ResultAnswered && strings.HasPrefix(message, "第") {
+	if len(last.DisplayItems) == 0 && last.Action == constants.ResultAnswered && strings.HasPrefix(message, "第") {
 		return 0, nil
 	}
 	s := m[1]
@@ -69,36 +69,48 @@ func followupOrdinal(message string, last rag.AssessTurn) (int, error) {
 	return strconv.Atoi(s)
 }
 
-// 未编号的分行回答仅在每行均独立带引文时按展示顺序计数。
-func displayItems(body string) []string {
-	var items, rows []string
+// 按最终正文和同轮文章号重建展示，不使用生成时的片段编号或未交付草稿。
+func displayItems(body string) []rag.DisplayItem {
+	var items, rows []rag.DisplayItem
 	lines := strings.Split(body, "\n")
 	for _, line := range lines {
 		m := listLine.FindStringSubmatch(line)
+		dest := &items
 		if m == nil {
-			if citeMarkerRe.MatchString(line) {
-				rows = append(rows, line)
+			if !citeMarkerRe.MatchString(line) {
+				continue
 			}
-			continue
+			dest = &rows
+		} else {
+			if m[1] != "" && m[1] != strconv.Itoa(len(items)+1) {
+				return nil
+			}
+			line = m[2]
 		}
-		if m[1] != "" && m[1] != strconv.Itoa(len(items)+1) {
+		entry := rag.DisplayItem{Number: len(*dest) + 1, Text: displayText(line)}
+		if entry.Text == "" {
 			return nil
 		}
-		items = append(items, m[2])
+		for _, ref := range citeMarkerRe.FindAllStringSubmatch(line, -1) {
+			n, err := strconv.Atoi(ref[1])
+			if err != nil || n < 1 {
+				return nil
+			}
+			entry.Refs = append(entry.Refs, n)
+		}
+		*dest = append(*dest, entry)
 	}
+	// 没有序号时，只有每行都能独立追溯才按行定位。
 	if len(items) == 0 && len(rows) > 1 && len(rows) == len(lines) {
 		return rows
 	}
 	return items
 }
 
-func locateDisplay(text string, a rag.Anchor) (string, bool) {
+func locateDisplay(text string, a rag.Anchor) (rag.DisplayItem, bool) {
 	quote := displayText(a.Quote)
-	if quote == "" && a.Item == 0 {
-		return "", false
-	}
 	if a.Item == 0 {
-		return quote, strings.Count(displayText(text), quote) == 1
+		return rag.DisplayItem{Text: quote}, quote != "" && strings.Count(displayText(text), quote) == 1
 	}
 	items := displayItems(text)
 	i := a.Item
@@ -106,10 +118,10 @@ func locateDisplay(text string, a rag.Anchor) (string, bool) {
 		i = len(items)
 	}
 	if i <= 0 || i > len(items) {
-		return "", false
+		return rag.DisplayItem{}, false
 	}
-	item := displayText(items[i-1])
-	return items[i-1], item != "" && strings.Contains(item, quote)
+	entry := items[i-1]
+	return entry, strings.Contains(entry.Text, quote)
 }
 
 // 服务端保留原始患者窗口。RelatedTurns 只定位旧回复，不能删除患者说过的内容。
@@ -160,19 +172,17 @@ func citation(ref entity.Reference) rag.Citation {
 
 // 列表定位优先于同主题回查。序号由服务端按用户实际看到的正文解析。
 func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, turn int) {
-	var item string
+	var item rag.DisplayItem
 	if a.Anchor != nil {
 		if a.Anchor.Turn != turn {
 			return
 		}
-		quote, ok := locateDisplay(m.Content, *a.Anchor)
+		entry, ok := locateDisplay(m.Content, *a.Anchor)
 		if !ok {
 			return
 		}
-		a.Anchor.Quote = displayText(quote)
-		if a.Anchor.Item != 0 {
-			item = quote
-		}
+		a.Anchor.Quote = entry.Text
+		item = entry
 		st.display = &rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode}
 	} else if a.SourceTurn != turn {
 		return
@@ -181,7 +191,7 @@ func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, t
 		return
 	}
 	for i, ref := range m.ReferencedChunks {
-		if item != "" && !strings.Contains(item, "[资料"+strconv.Itoa(i+1)+"]") {
+		if item.Number != 0 && !slices.Contains(item.Refs, i+1) {
 			continue
 		}
 		st.recall = append(st.recall, citation(ref))

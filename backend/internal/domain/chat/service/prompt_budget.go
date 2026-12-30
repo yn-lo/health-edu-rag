@@ -20,7 +20,13 @@ func estimateHistoryTokens(history []*entity.Message, currentQuery string) int {
 	total := tokenbudget.Estimate(currentQuery)
 	for _, m := range history {
 		total += tokenbudget.Estimate(m.Content)
-		// 理解时另传按轮编号的资料标题。裁剪与生成共用保守估算。
+		// 理解快照还单列展示项和资料标题，随整轮一起进入预算。
+		if m.ResultCode == constants.ResultAnswered {
+			for _, item := range displayItems(m.Content) {
+				row := fmt.Sprintf(`{"number":%d,"text":%q,"refs":%v}`, item.Number, item.Text, item.Refs)
+				total += tokenbudget.Estimate(row)
+			}
+		}
 		for _, ref := range m.ReferencedChunks {
 			total += tokenbudget.Estimate(ref.ArticleTitle)
 		}

@@ -283,7 +283,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v33")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v34")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -534,7 +534,7 @@ func toAssessTurns(history []*entity.Message, start string) []rag.AssessTurn {
 		}
 		if m.ResultCode == constants.ResultAnswered {
 			entry.Content = displayText(m.Content)
-			entry.DisplayItems = len(displayItems(m.Content))
+			entry.DisplayItems = displayItems(m.Content)
 			for _, ref := range m.ReferencedChunks {
 				entry.ReferenceTitles = append(entry.ReferenceTitles, ref.ArticleTitle)
 			}

@@ -33,11 +33,11 @@ func TestGroundListFollowupUsesVisibleReply(t *testing.T) {
 		st := &ragStreamState{}
 		downstreamWindow(h, &a, st)
 		if tc.want == "" {
-			if a.Action() != rag.ActionClarify || st.display != nil || len(st.recall) > 0 || input.History[1].DisplayItems != 0 {
+			if a.Action() != rag.ActionClarify || st.display != nil || len(st.recall) > 0 || len(input.History[1].DisplayItems) != 0 {
 				t.Fatal(tc, a)
 			}
 		} else if a.Action() != rag.ActionRetrieve || st.display == nil || a.Anchor.Quote != tc.want ||
-			supplementaryQuery(a) != tc.want+" "+input.Message || input.History[1].DisplayItems != 2 || a.Requests[0].Topic != "" {
+			supplementaryQuery(a) != tc.want+" "+input.Message || len(input.History[1].DisplayItems) != 2 || a.Requests[0].Topic != "" {
 			t.Fatal(tc, a)
 		}
 	}
@@ -45,7 +45,7 @@ func TestGroundListFollowupUsesVisibleReply(t *testing.T) {
 
 func TestGroundListFollowupDoesNotUseUnrelatedHistory(t *testing.T) {
 	in := rag.AssessInput{History: []rag.AssessTurn{
-		{Turn: 1, Role: "assistant", Action: constants.ResultAnswered, DisplayItems: 2},
+		{Turn: 1, Role: "assistant", Action: constants.ResultAnswered, DisplayItems: []rag.DisplayItem{{Text: "甲"}, {Text: "乙"}}},
 		{Turn: 2, Role: "assistant", Action: constants.ResultRejected},
 	}}
 	for _, question := range []string{"第一个月怎么安排", "第二天能走吗", "资料2说什么", "第一次需要预约吗", "第二个问题是费用"} {
@@ -119,5 +119,51 @@ func TestSessionPositionOmittedAfterHistoryCut(t *testing.T) {
 		if len(turns) == 0 || turns[0].Turn != 1 || turns[0].SessionTurn != tc.first {
 			t.Fatal(start, turns)
 		}
+	}
+}
+
+func TestListItemsSurviveRenderingAndArticleRenumbering(t *testing.T) {
+	chunks := []rag.Chunk{
+		{ArticleID: "20", ArticleVersion: 2, Content: "乙"},
+		{ArticleID: "10", ArticleVersion: 1, Content: "甲"},
+		{ArticleID: "10", ArticleVersion: 1, Content: "丙"},
+	}
+	raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[
+ {"kind":"fact","text":"办理分两步","refs":[2]},
+ {"kind":"list_item","text":"先预约","refs":[1,2]},
+ {"kind":"list_item","text":"再出示证件","refs":[3]}]}]}`
+	draft, reason := assembleDraft(raw, rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}, chunks)
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	body, refs := displayCitations(draft.body, draft.used)
+	if body != "办理分两步[资料1]\n1. 先预约[资料2][资料1]\n2. 再出示证件[资料1]" {
+		t.Fatal(body)
+	}
+	history := []*entity.Message{{Role: "user", Content: "如何办卡"}, {Role: "assistant", Content: body, ResultCode: constants.ResultAnswered, SafetyChecked: true, ReferencedChunks: toEntityRefs(refs)}}
+	entries := buildConversation(history, 1000).assessTurns()[1].DisplayItems
+	if len(entries) != 2 || entries[1].Number != 2 || entries[1].Text != "再出示证件" ||
+		len(entries[0].Refs) != 2 || entries[0].Refs[0] != 2 || entries[0].Refs[1] != 1 || len(entries[1].Refs) != 1 || entries[1].Refs[0] != 1 {
+		t.Fatal(entries)
+	}
+	a := rag.Assessment{ContextSufficient: true, Anchor: &rag.Anchor{Turn: 1, Item: -1}}
+	st := &ragStreamState{}
+	downstreamWindow(history, &a, st)
+	if a.Anchor.Quote != "再出示证件" || len(st.recall) != 1 || st.recall[0].ArticleID != "10" {
+		t.Fatal(a, st.recall)
+	}
+}
+
+func TestListLayoutRequiresOneEntryPerClaim(t *testing.T) {
+	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}
+	for _, text := range []string{"1. 自带序号", `两行\n内容`} {
+		raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"list_item","text":"` + text + `","refs":[1]}]}]}`
+		draft, reason := assembleDraft(raw, a, []rag.Chunk{{Content: "说明"}})
+		if reason == "" || !draft.taskMismatch {
+			t.Fatal(text, reason, draft)
+		}
+	}
+	if len(displayItems("1.5 小时[资料1]")) != 0 {
+		t.Fatal("decimal became a list")
 	}
 }
