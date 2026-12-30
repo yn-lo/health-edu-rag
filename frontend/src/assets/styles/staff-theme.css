@@ -1,72 +1,4 @@
-/* 仅 staff.html 加载。弹窗挂在 body 下，与页面共用这些令牌。 */
-:root {
-  --bg-base-default: #fff;
-  --bg-base-secondary: #f4f6fa;
-  --bg-base-tertiary: #e7ebf2;
-  --text-default: #161e30;
-  --text-secondary: #404c61;
-  --text-tertiary: #657187;
-  --icon-default: var(--text-secondary);
-  --icon-secondary: var(--text-tertiary);
-  --bg-brand: #225fe5;
-  --bg-brand-hover: #164fce;
-  --bg-brand-active: #1246b7;
-  --bg-brand-pressed: var(--bg-brand-active);
-  --bg-brand-disabled: #adbef0;
-  --bg-brand-popup: #dce8ff;
-  --bg-brand-light: #edf3ff;
-  --text-brand: var(--bg-brand);
-  --text-brand-hover: var(--bg-brand-hover);
-  --icon-brand: var(--bg-brand);
-  --icon-brand-hover: var(--bg-brand-hover);
-  --border-brand: var(--bg-brand);
-  --ai-accent: var(--bg-brand);
-  --ai-gradient-soft: var(--bg-base-secondary);
-  --border-neutral-l1: #ebeff5;
-  --border-neutral-l2: #dce2ec;
-  --border-neutral-l3: #97a4b8;
-  --status-primary-default: var(--bg-brand);
-  --status-primary-hover: var(--bg-brand-hover);
-  --status-primary-active: var(--bg-brand-active);
-  --status-primary-surface-l1: var(--bg-brand-light);
-  --status-primary-surface-l2: var(--bg-brand-popup);
-  --status-primary-light: var(--bg-brand-light);
-  --status-error-default: #c43240;
-  --status-error-surface-l1: #fff0f0;
-  --status-error-light: var(--status-error-surface-l1);
-  --status-alert-default: var(--status-error-default);
-  --status-alert-surface-l1: var(--status-error-light);
-  --status-warning-default: #8e560b;
-  --status-warning-surface-l1: #fff5e5;
-  --status-warning-light: var(--status-warning-surface-l1);
-  --status-success-default: #087758;
-  --status-success-surface-l1: #e5f8f1;
-  --status-success-light: var(--status-success-surface-l1);
-  --staff-mint: #05877f;
-  --staff-violet: #7656d4;
-  --staff-amber: #c8730a;
-  --staff-shadow: 0 2px 8px #243e6d06, 0 1px 2px #243e6d04;
-  --brand-glow-border: var(--border-neutral-l2);
-  --brand-glow-border-strong: var(--bg-brand);
-  --shadow-glow-sm: none;
-  --shadow-glow-md: 0 0 0 3px var(--bg-brand-light);
-  --radius-card-soft: 14px;
-  --ds-control-radius-md: var(--radius-12);
-  --layout-tabbar-height: 64px;
-  --layout-header-height: 62px;
-  --radius-card-large: 18px;
-  --body-xs-font-size: 12px;
-  --body-xs-line-height: 17px;
-  --body-sm-font-size: 13px;
-  --body-sm-line-height: 19px;
-  --body-md-font-size: 14px;
-  --body-md-line-height: 21px;
-  --body-base-font-size: 15px;
-  --body-base-line-height: 22px;
-  --body-base-letter-spacing: 0;
-  --ds-control-height-sm: 36px;
-  --staff-divider: 1px solid var(--border-neutral-l1);
-}
+@import './staff-tokens.css';
 
 /* 医护端共用外壳与控件，包含传送到 body 的编辑面板。 */
 #staff-app { min-height: 100dvh; }
@@ -116,7 +48,6 @@
 .ds-search-box > svg { color: var(--text-tertiary); width: 18px; height: 18px; }
 .ds-search-box input { font-size: 16px; width: 100%; }
 .ds-search-box input::placeholder { font-size: 14px; }
-.ds-badge { animation: none; }
 :focus-visible { outline: 2px solid var(--bg-brand); outline-offset: -2px; }
 .ds-switch:focus-within .ds-switch__track { outline: 2px solid var(--bg-brand); outline-offset: 2px; }
 .ds-switch::after { content: ""; position: absolute; inset: -10px 0; }

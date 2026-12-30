@@ -1,0 +1,699 @@
+/* ═══════════════════════════════════════════════════════════════
+   ds-input / ds-select / ds-textarea — 原生表单控件基础样式
+   统一圆角、边框、背景、内距、字体、focus 态
+   ═══════════════════════════════════════════════════════════════ */
+.ds-input,
+.ds-select,
+.ds-textarea {
+  width: 100%;
+  border: 1px solid var(--border-neutral-l1);
+  border-radius: var(--ds-control-radius-md);
+  background: var(--bg-base-default);
+  padding: var(--spacer-6) var(--spacer-12);
+  font-family: var(--font-family-heading);
+  font-size: var(--body-base-font-size);
+  line-height: var(--body-base-line-height);
+  color: var(--text-default);
+  outline: none;
+  transition: border-color var(--micro-duration) var(--micro-ease);
+}
+
+.ds-input:focus,
+.ds-select:focus,
+.ds-textarea:focus {
+  border-color: var(--border-neutral-l2);
+}
+
+.ds-input::placeholder,
+.ds-select::placeholder,
+.ds-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.ds-input {
+  height: var(--ds-control-height-md);
+  min-width: 0;
+}
+
+.ds-select {
+  height: var(--ds-control-height-md);
+  appearance: none;
+}
+
+.ds-textarea {
+  min-height: 96px;
+  padding: var(--spacer-8) var(--spacer-12);
+  resize: vertical;
+}
+
+.ds-input--mono {
+  font-family: var(--font-mono);
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+}
+
+.ds-input--error,
+.ds-textarea--error {
+  border-color: var(--status-error-default);
+}
+
+.ds-field-error {
+  font-size: var(--body-xs-font-size);
+  color: var(--status-error-default);
+}
+
+.ds-textarea--mono {
+  font-family: var(--font-mono);
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+}
+
+.ds-field-wrap {
+  display: flex;
+  min-height: var(--ds-control-height-md);
+  align-items: center;
+  gap: var(--spacer-8);
+  border: 1px solid var(--brand-glow-border);
+  border-radius: var(--ds-control-radius-md);
+  background: var(--bg-base-default);
+  padding: var(--spacer-6) var(--spacer-12);
+  box-shadow: var(--shadow-glow-sm);
+  transition: border-color var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease);
+}
+
+.ds-field-wrap:focus-within {
+  border-color: var(--brand-glow-border-strong);
+  box-shadow: var(--shadow-glow-input);
+}
+
+.ds-field-wrap input {
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-family: var(--font-family-heading);
+  font-size: var(--body-base-font-size);
+  line-height: var(--body-base-line-height);
+  color: var(--text-default);
+  outline: none;
+}
+
+.ds-field-wrap input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* 注：password 掩码圆点由系统字体接管（半角宽）。历史 MiSans 全角圆点问题随 webfont 移除已消失，无需单独覆写。 */
+
+.ds-field-wrap--secondary {
+  background: var(--bg-base-secondary);
+}
+
+.ds-field-wrap--error {
+  border-color: var(--status-error-default);
+  box-shadow: none;
+}
+
+/* 焦点光晕由外层 :focus-within 承担，内部 input 不再单独亮环 */
+.ds-field-wrap input:focus-visible {
+  outline: none;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-search-box — 品牌光晕搜索框（config 页/知识库统一）
+   默认态：品牌色 20% 边框 + 6% 外发光；聚焦态：40% 边框 + 12% 光环
+   ═══════════════════════════════════════════════════════════════ */
+.ds-search-box {
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-8);
+  min-height: var(--ds-control-height-sm);
+  padding: var(--spacer-6) var(--ds-control-padding-x);
+  border: 1px solid var(--brand-glow-border);
+  border-radius: var(--search-radius);
+  background: var(--bg-base-default);
+  box-shadow: var(--shadow-glow-sm);
+  transition: border-color var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease);
+}
+
+.ds-search-box:focus-within {
+  border-color: var(--brand-glow-border-strong);
+  box-shadow: var(--shadow-glow-md);
+}
+
+/* 焦点提示由外层容器 :focus-within 承担，内部 input 不再单独亮环 */
+.ds-search-box input:focus-visible {
+  outline: none;
+}
+
+.ds-search-box--md {
+  min-height: var(--search-height);
+  padding-top: var(--spacer-8);
+  padding-bottom: var(--spacer-8);
+}
+
+.ds-search-box__icon {
+  flex-shrink: 0;
+  color: var(--icon-tertiary);
+}
+
+.ds-search-box__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: var(--body-base-font-size);
+  line-height: var(--body-base-line-height);
+  color: var(--text-default);
+}
+
+.ds-search-box__input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-tab-underline — 标签页激活下划线（需置于 relative 父级内）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-tab-underline {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  height: var(--tab-underline-height);
+  border-radius: var(--tab-underline-radius);
+  background: var(--bg-brand);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-btn — 统一按钮系列（primary/secondary/ghost/danger-outline）
+   与 ds-btn 覆写共享同一套状态色与微交互（press 缩放/焦点环）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacer-8);
+  height: var(--btn-height-md);
+  padding: 0 var(--spacer-16);
+  border: 1px solid transparent;
+  border-radius: var(--btn-radius);
+  font-size: var(--body-base-font-size);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  color: var(--text-default);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--micro-duration) var(--micro-ease),
+              border-color var(--micro-duration) var(--micro-ease),
+              color var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease),
+              transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-btn:active:not(:disabled) {
+  transform: scale(var(--press-scale));
+}
+
+.ds-btn:disabled {
+  cursor: not-allowed;
+  opacity: var(--opacity-disabled);
+}
+
+.ds-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ds-btn .icon {
+  width: var(--icon-size-16);
+  height: var(--icon-size-16);
+}
+
+.ds-btn--primary {
+  background: var(--bg-brand);
+  color: var(--text-onbrand);
+}
+
+.ds-btn--primary:hover:not(:disabled) {
+  background: var(--bg-brand-hover);
+}
+
+.ds-btn--primary:active:not(:disabled) {
+  background: var(--bg-brand-active);
+}
+
+.ds-btn--secondary {
+  background: var(--bg-base-secondary);
+  border-color: var(--border-neutral-l1);
+  color: var(--text-default);
+}
+
+.ds-btn--secondary:hover:not(:disabled) {
+  background: var(--bg-base-tertiary);
+}
+
+.ds-btn--ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.ds-btn--ghost:hover:not(:disabled) {
+  background: var(--bg-overlay-l1);
+  color: var(--text-default);
+}
+
+.ds-btn--brand-outline {
+  background: transparent;
+  color: var(--bg-brand);
+  border-color: var(--bg-brand);
+}
+
+.ds-btn--brand-outline:hover:not(:disabled) {
+  background: var(--bg-brand-light);
+}
+
+.ds-btn--danger-outline {
+  background: transparent;
+  border-color: var(--status-error-default);
+  color: var(--status-error-default);
+}
+
+.ds-btn--danger-outline:hover:not(:disabled) {
+  background: var(--status-error-surface-l1);
+}
+
+.ds-btn--sm {
+  height: var(--btn-height-sm);
+  padding: 0 var(--spacer-12);
+  font-size: var(--body-sm-font-size);
+}
+
+.ds-btn--pill {
+  border-radius: var(--radius-full);
+}
+
+.ds-btn--block {
+  display: flex;
+  width: 100%;
+}
+
+/* ── 文字链接按钮（无边框无背景，主题色文字） ─────────────── */
+.ds-link-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-target-min);
+  padding: 0 var(--spacer-4);
+  border: none;
+  background: transparent;
+  color: var(--text-brand);
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+  cursor: pointer;
+  transition: color var(--micro-duration) var(--micro-ease);
+}
+
+.ds-link-btn:hover {
+  color: var(--text-brand-hover);
+}
+
+/* ── 品牌色圆形图标按钮（白底/品牌底 + 白色图标） ───────── */
+.ds-icon-btn--brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 35px;
+  height: 35px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--bg-brand);
+  color: var(--text-onbrand);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--micro-duration) var(--micro-ease),
+              transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-icon-btn--brand:hover {
+  background: var(--bg-brand-hover);
+}
+
+.ds-icon-btn--brand:active {
+  transform: scale(var(--press-scale));
+}
+
+.ds-btn--loading {
+  pointer-events: none;
+  opacity: var(--opacity-disabled);
+}
+
+.ds-btn__spinner {
+  width: var(--icon-size-16);
+  height: var(--icon-size-16);
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: var(--radius-full);
+  animation: ds-spin 0.8s linear infinite;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-checkbox — 复选框（替代 van-checkbox）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-checkbox {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  cursor: pointer;
+  gap: var(--spacer-8);
+}
+
+.ds-checkbox__input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+
+.ds-checkbox__box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--brand-glow-border);
+  border-radius: var(--radius-4);
+  background: var(--bg-base-default);
+  box-shadow: var(--shadow-glow-sm);
+  transition: background-color var(--micro-duration) var(--micro-ease),
+              border-color var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease);
+  flex-shrink: 0;
+}
+
+.ds-checkbox__input:checked + .ds-checkbox__box {
+  background: var(--bg-brand);
+  border-color: var(--bg-brand);
+}
+
+.ds-checkbox__input:checked + .ds-checkbox__box::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  border: 2px solid var(--text-onbrand);
+  border-top: none;
+  border-left: none;
+  transform: rotate(45deg) translateY(-1px);
+}
+
+.ds-checkbox__input:focus-visible + .ds-checkbox__box {
+  border-color: var(--brand-glow-border-strong);
+  box-shadow: var(--shadow-glow-input);
+}
+
+.ds-checkbox__input:disabled + .ds-checkbox__box {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-tabbar — 底部标签栏
+   ═══════════════════════════════════════════════════════════════ */
+.ds-tabbar {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: var(--layout-max-width);
+  z-index: var(--z-fixed);
+  display: flex;
+  align-items: stretch;
+  height: var(--layout-tabbar-height);
+  background: var(--bg-base-default);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border-radius: var(--radius-card-large) var(--radius-card-large) 0 0;
+  box-shadow: var(--shadow-sm);
+}
+
+.ds-tabbar__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: var(--spacer-2);
+  cursor: pointer;
+  color: var(--text-tertiary);
+  font-size: var(--body-xs-font-size);
+  line-height: var(--body-xs-line-height);
+  transition: color var(--micro-duration) var(--micro-ease);
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.ds-tabbar__item--active {
+  color: var(--ai-accent);
+}
+
+.ds-tabbar__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color var(--micro-duration) var(--micro-ease);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-avatar — 统一头像（xs 28 / 默认 40 / md 64 / lg 96）
+   --brand 变体复用 AI 渐变头像语言（对话页 AI 头像）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--avatar-size-sm);
+  height: var(--avatar-size-sm);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--bg-overlay-l3);
+  color: var(--icon-default);
+}
+
+.ds-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ds-avatar--brand {
+  background: var(--ai-avatar-gradient);
+  color: var(--text-onbrand);
+  box-shadow: var(--shadow-glow-avatar);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-bubble — 聊天气泡（AI-Native UI 规格，令牌见 tokens.css）
+   user：brand-100 底 + 右下 4px 收口；ai：灰底 + 品牌 10% 描边
+   ═══════════════════════════════════════════════════════════════ */
+.ds-bubble {
+  max-width: 88%;
+  padding: var(--bubble-padding-y) var(--bubble-padding-x);
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.ds-bubble--user {
+  background: var(--user-bubble-bg);
+  color: var(--user-bubble-text);
+  border-radius: var(--bubble-radius-user);
+}
+
+.ds-bubble--ai {
+  max-width: 88%;
+  background: var(--ai-bubble-bg);
+  color: var(--ai-bubble-text);
+  border: 1px solid var(--ai-bubble-border);
+  border-radius: var(--bubble-radius-ai);
+  box-shadow: var(--shadow-xs);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   skeleton-pulse — 骨架屏脉冲动画（全局共享）
+   从 ArticleManagement / KnowledgeBrowser / ArticleDetail 提取
+   ═══════════════════════════════════════════════════════════════ */
+.skeleton-pulse {
+  animation: skeleton-pulse 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-pulse {
+    animation: none;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-tag — 状态标签
+   变体：primary / success / warning / danger / default
+   修饰：plain（镂空）、round（全圆角）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacer-2);
+  height: var(--ds-control-height-xs);
+  padding: 0 var(--spacer-6);
+  border-radius: var(--radius-sm);
+  font-size: var(--body-xs-font-size);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.ds-tag--primary {
+  background: var(--status-primary-surface-l1);
+  color: var(--status-primary-default);
+  border-color: var(--status-primary-surface-l2);
+}
+
+.ds-tag--success {
+  background: var(--status-success-surface-l1);
+  color: var(--status-success-default);
+  border-color: var(--status-success-surface-l2);
+}
+
+.ds-tag--warning {
+  background: var(--status-warning-surface-l1);
+  color: var(--status-warning-default);
+  border-color: var(--status-warning-surface-l2);
+}
+
+.ds-tag--danger {
+  background: var(--status-error-surface-l1);
+  color: var(--status-error-default);
+  border-color: var(--status-error-surface-l2);
+}
+
+.ds-tag--default {
+  background: var(--bg-base-secondary);
+  color: var(--text-secondary);
+  border-color: var(--border-neutral-l1);
+}
+
+.ds-tag--plain {
+  background: transparent;
+}
+
+.ds-tag--plain.ds-tag--primary {
+  background: transparent;
+  color: var(--status-primary-default);
+  border-color: var(--status-primary-default);
+}
+
+.ds-tag--plain.ds-tag--success {
+  background: transparent;
+  color: var(--status-success-default);
+  border-color: var(--status-success-default);
+}
+
+.ds-tag--plain.ds-tag--warning {
+  background: transparent;
+  color: var(--status-warning-default);
+  border-color: var(--status-warning-default);
+}
+
+.ds-tag--plain.ds-tag--danger {
+  background: transparent;
+  color: var(--status-error-default);
+  border-color: var(--status-error-default);
+}
+
+.ds-tag--plain.ds-tag--default {
+  background: transparent;
+  color: var(--text-secondary);
+  border-color: var(--border-neutral-l1);
+}
+
+.ds-tag--round {
+  border-radius: var(--radius-full);
+}
+
+.ds-tag .icon {
+  width: var(--icon-size-12);
+  height: var(--icon-size-12);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-switch — 开关（替代 van-switch）
+   原生 checkbox + 视觉层，支持 v-model / :model-value
+   ═══════════════════════════════════════════════════════════════ */
+.ds-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ds-switch__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ds-switch__track {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--bg-base-tertiary);
+  border: 1px solid var(--border-neutral-l1);
+  transition: background var(--micro-duration) var(--micro-ease),
+              border-color var(--micro-duration) var(--micro-ease);
+}
+
+.ds-switch__thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--bg-white);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-switch__input:checked + .ds-switch__track {
+  background: var(--bg-brand);
+  border-color: var(--bg-brand);
+}
+
+.ds-switch__input:checked + .ds-switch__track .ds-switch__thumb {
+  transform: translateX(20px);
+}
+
+.ds-switch__input:disabled + .ds-switch__track {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+.ds-switch__input:disabled ~ * {
+  cursor: not-allowed;
+}

@@ -1,0 +1,307 @@
+/* ═══════════════════════════════════════════════════════════════
+   聊天消息流 / 反馈 / 引用 / 通知
+   由 ChatConversation / ChatMessage / ChatStreamingMessage / ChatInputBar 共用
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── AI-Native 3-dot pulse ───────────────────────────────── */
+.thinking-dot {
+  width: var(--typing-dot-size);
+  height: var(--typing-dot-size);
+  border-radius: var(--radius-full);
+  background: var(--ai-accent);
+  animation: thinking-pulse 1.4s ease-in-out infinite;
+}
+.thinking-dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.thinking-dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes thinking-pulse {
+  0%, 80%, 100% {
+    transform: scale(0.6);
+    opacity: 0.5;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* ── 消息行：跨角色分组留白 + 同角色收拢 ──────────────────── */
+.chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacer-10);
+  margin-bottom: var(--message-gap);
+  animation: message-fade-in 200ms var(--micro-ease) both;
+}
+.chat-row:last-child {
+  margin-bottom: 0;
+}
+.chat-row--grouped {
+  margin-bottom: var(--spacer-10);
+}
+
+.chat-row--user {
+  justify-content: flex-end;
+}
+.chat-row__content--user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--spacer-4);
+  width: auto;
+  flex: 0 1 auto;
+  max-width: 88%;
+}
+.chat-row__content--user .ds-bubble {
+  max-width: 100%;
+}
+
+@keyframes message-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── 反馈栏 ─────────────────────────────────────────────── */
+.feedback-bar {
+  gap: var(--spacer-4);
+  max-width: 88%;
+}
+
+.feedback-btn {
+  border-radius: var(--radius-full);
+  transition: transform var(--micro-duration) var(--micro-ease),
+              background-color var(--micro-duration) var(--micro-ease),
+              color var(--micro-duration) var(--micro-ease);
+}
+.feedback-btn:hover {
+  background: var(--bg-overlay-l1);
+}
+.feedback-btn:active {
+  transform: scale(var(--press-scale));
+}
+
+/* ── 引用来源卡片：编号徽章 + 高亮闪烁 ───────────────────── */
+.ref-card__idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-8);
+  background: var(--bg-brand-light);
+  color: var(--text-brand);
+  font-size: var(--body-xs-font-size);
+  font-weight: 600;
+}
+.ref-card--flash {
+  animation: ref-flash 1.2s var(--micro-ease);
+}
+@keyframes ref-flash {
+  0%,
+  55% {
+    background-color: var(--bg-brand-light);
+  }
+  100% {
+    background-color: var(--bg-overlay-l1);
+  }
+}
+
+/* ── 引用角标 `[资料N]`：正文内可点击小徽章 ──────────────── */
+.markdown-content .cite-chip {
+  display: inline-block;
+  min-width: 14px;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: var(--radius-8);
+  background: var(--bg-brand-light);
+  color: var(--text-brand);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+  vertical-align: 2px;
+  cursor: pointer;
+  user-select: none;
+  transition: transform var(--micro-duration) var(--micro-ease);
+}
+.markdown-content .cite-chip:active {
+  transform: scale(0.92);
+}
+.markdown-content .cite-chip--plain {
+  cursor: default;
+  opacity: 0.75;
+}
+
+/* ── 向上分页入口 ───────────────────────────────────────── */
+.load-earlier {
+  padding-bottom: var(--spacer-12);
+}
+.load-earlier__btn {
+  transition: transform var(--micro-duration) var(--micro-ease);
+}
+.load-earlier__btn:active {
+  transform: scale(var(--press-scale));
+}
+.load-earlier__btn:disabled {
+  opacity: 0.6;
+}
+
+/* ── 独立提示（紧急就医 / 超时）：固定于输入栏之上 ────────── */
+.chat-notice {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 19;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacer-6);
+  padding: var(--spacer-8) var(--spacer-16);
+  pointer-events: none;
+}
+.chat-notice__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacer-8);
+  padding: var(--spacer-10) var(--spacer-12);
+  border-radius: var(--radius-12);
+  font-size: var(--body-xs-font-size);
+  line-height: 1.5;
+  pointer-events: auto;
+}
+.chat-notice__item--emergency {
+  background: var(--status-error-surface-l1);
+  color: var(--status-error-default);
+  border: 1px solid var(--status-error-surface-l3);
+}
+.chat-notice__item--timeout {
+  background: var(--bg-overlay-l1);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-neutral-l1);
+}
+.chat-notice__text {
+  flex: 1;
+  min-width: 0;
+}
+.chat-notice__close {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+/* ── 结果码标记：截断回答 ───────────────────────────────── */
+.chat-incomplete {
+  padding: 0 var(--spacer-6);
+  border-radius: var(--radius-8);
+  background: var(--bg-overlay-l1);
+  color: var(--text-tertiary);
+  font-size: var(--body-xs-font-size);
+}
+
+/* ── Markdown 内容：紧凑可读排版 ─────────────────────────── */
+.chat-row .ds-bubble,
+.chat-row .markdown-content {
+  font-size: 15px;
+  line-height: 24px;
+}
+.markdown-content {
+  white-space: normal;
+}
+.markdown-content p {
+  margin: 0 0 0.4em;
+}
+.markdown-content p:last-child {
+  margin-bottom: 0;
+}
+.markdown-content p + p {
+  margin-top: 0.2em;
+}
+.markdown-content ol,
+.markdown-content ul {
+  margin: 0.3em 0;
+  padding-left: 1.3em;
+}
+.markdown-content ol:last-child,
+.markdown-content ul:last-child {
+  margin-bottom: 0;
+}
+.markdown-content li {
+  margin: 0.15em 0;
+}
+.markdown-content li > p {
+  margin: 0 0 0.25em;
+}
+.markdown-content li > p:last-child {
+  margin-bottom: 0;
+}
+.markdown-content li ul,
+.markdown-content li ol {
+  margin: 0.2em 0;
+  padding-left: 0.8em;
+}
+.markdown-content li li ul,
+.markdown-content li li ol {
+  padding-left: 0.4em;
+}
+.markdown-content strong {
+  font-weight: 600;
+}
+.markdown-content a {
+  color: var(--ai-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown-content code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--bg-overlay-l1);
+  font-size: 0.9em;
+}
+.markdown-content pre {
+  margin: 0.4em 0;
+  padding: 0.6em 0.75em;
+  border-radius: var(--radius-8);
+  background: var(--bg-overlay-l1);
+  overflow-x: auto;
+}
+.markdown-content pre code {
+  padding: 0;
+  background: transparent;
+}
+
+/* ── 布局：带 tabbar 的页面底部留白 ─────────────────────── */
+.bottom-nav-layout--with-tabbar {
+  /* 留出底部 tabbar 高度 + iOS 安全区 */
+  padding-bottom: calc(var(--layout-tabbar-height) + env(safe-area-inset-bottom, 0px));
+}
+
+/* ── A11y：减弱动效偏好 ─────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dot,
+  .chat-row,
+  .ref-card--flash {
+    animation: none;
+  }
+  .feedback-btn {
+    transition: none;
+  }
+  .feedback-btn:active {
+    transform: none;
+  }
+}

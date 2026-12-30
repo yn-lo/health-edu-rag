@@ -495,10 +495,6 @@
   /* ── 认证页卡片悬浮阴影（login/register/auth 卡片专用） ── */
   --shadow-auth-card: 0 20px 48px rgba(99, 102, 241, 0.14), 0 4px 16px rgba(99, 102, 241, 0.08);
 
-  /* ── 辅助色 surface（图标底色等） ─────────────────────── */
-  --accent-teal-surface: rgba(0, 185, 131, 0.10);
-  --accent-violet-surface: rgba(149, 112, 255, 0.10);
-
   /* ── 菜单卡片阴影（@theme inline 引用） ───────────────── */
   --shadow-card-menu: var(--shadow-sm);
 
@@ -510,13 +506,9 @@
   --bubble-radius-ai: 4px 12px 12px 12px;
   --bubble-padding-x: 14px;
   --bubble-padding-y: 10px;
-  --bubble-padding-y-lg: 12px;
 
   /* ── 头像尺寸 ─────────────────────────────────────────── */
-  --avatar-size-xs: 28px;
   --avatar-size-sm: 40px;
-  --avatar-size-md: 64px;
-  --avatar-size-lg: 96px;
 
   /* ── 搜索框 ───────────────────────────────────────────── */
   --search-height: var(--ds-control-height-md);

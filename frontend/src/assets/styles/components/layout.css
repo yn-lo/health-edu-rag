@@ -1,0 +1,614 @@
+/* ── ds-app-shell 应用外壳（MPA 布局根容器） ────────────── */
+.ds-app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background-color: var(--bg-base-default);
+  max-width: var(--layout-max-width);
+  margin: 0 auto;
+  position: relative;
+}
+
+/* ── ds-pill 胶囊选择器 ──────────────────────────────────── */
+.ds-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacer-8);
+}
+
+.ds-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacer-4);
+  height: var(--ds-control-height-sm);
+  padding: 0 var(--ds-control-padding-x);
+  border-radius: var(--radius-pill);
+  font-size: var(--body-sm-font-size);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--micro-duration) var(--micro-ease),
+              color var(--micro-duration) var(--micro-ease),
+              border-color var(--micro-duration) var(--micro-ease);
+  border: 1px solid transparent;
+  user-select: none;
+}
+
+.ds-pill--selected {
+  background: var(--bg-brand);
+  color: var(--text-onbrand);
+  border-color: var(--bg-brand);
+}
+
+.ds-pill--unselected {
+  background: var(--bg-base-secondary);
+  color: var(--text-secondary);
+  border-color: var(--border-neutral-l1);
+}
+
+.ds-pill--unselected:hover {
+  background: var(--bg-base-tertiary);
+}
+
+/* ── ds-pill 尺寸变体 ── */
+.ds-pill--sm {
+  height: 24px;
+  padding: 0 var(--spacer-8);
+  font-size: var(--body-xs-font-size);
+}
+
+.ds-pill--lg {
+  height: var(--ds-control-height-md);
+  padding: 0 var(--spacer-16);
+  font-size: var(--body-base-font-size);
+}
+
+/* ── ds-ghost-pill 幽灵胶囊按钮（加载更多 / 加载更早） ────── */
+.ds-ghost-pill {
+  padding: var(--spacer-6) var(--spacer-16);
+  border: 1px solid var(--border-neutral-l1);
+  border-radius: var(--radius-full);
+  background: var(--bg-overlay-l1);
+  color: var(--text-secondary);
+  font-size: var(--body-xs-font-size);
+}
+
+/* ── ds-menu-list 菜单卡片容器 ───────────────────────────── */
+.ds-menu-list {
+  background: var(--bg-white);
+  border-radius: var(--radius-card-large);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  border: 1px solid var(--border-neutral-l1);
+}
+
+/* ── ds-menu-row 菜单行 ──────────────────────────────────── */
+.ds-menu-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--spacer-12);
+  padding: 0 var(--spacer-16);
+  min-height: calc(var(--ds-control-height-lg) + 16px);
+  border-bottom: 1px solid var(--border-neutral-l1);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--micro-duration) var(--micro-ease);
+}
+
+.ds-menu-row:last-child {
+  border-bottom: none;
+}
+
+.ds-menu-row:hover {
+  background: var(--bg-base-secondary);
+}
+
+.ds-menu-row:active {
+  background: var(--bg-base-tertiary);
+}
+
+.ds-menu-row:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   Minimal List — 极简任务/项目列表
+   参考设计：圆形图标容器 + 标题 + 元信息 + 时间戳
+   ═══════════════════════════════════════════════════════════════ */
+.ds-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ds-list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-12);
+  padding: var(--spacer-12) var(--spacer-16);
+  background: transparent;
+  transition: background var(--micro-duration) var(--micro-ease);
+  cursor: pointer;
+}
+
+.ds-list-item:hover {
+  background: var(--bg-overlay-l1);
+}
+
+.ds-list-item:active {
+  background: var(--bg-overlay-l2);
+}
+
+.ds-list-item--divider {
+  border-bottom: 1px solid var(--border-neutral-l1);
+}
+
+.ds-list-item__icon {
+  flex-shrink: 0;
+  width: var(--ds-control-height-lg);
+  height: var(--ds-control-height-lg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-base-tertiary);
+  border-radius: var(--radius-full);
+  color: var(--icon-secondary);
+}
+
+.ds-list-item__icon .icon {
+  width: var(--icon-size-24);
+  height: var(--icon-size-24);
+}
+
+/* 状态色图标变体 — 用于不同级别/状态的列表项 */
+.ds-list-item__icon--brand { background: var(--bg-brand-light); color: var(--text-brand); }
+.ds-list-item__icon--success { background: var(--status-success-surface-l1); color: var(--status-success-default); }
+.ds-list-item__icon--alert { background: var(--status-alert-surface-l1); color: var(--status-alert-default); }
+.ds-list-item__icon--error { background: var(--status-error-surface-l1); color: var(--status-error-default); }
+
+/* 单行列表项右侧操作区（替代 time 或并存） */
+.ds-list-item__trailing {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-4);
+  margin-left: var(--spacer-8);
+}
+
+.ds-list-item__content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacer-2);
+}
+
+.ds-list-item__title {
+  font-size: var(--heading-sm-font-size);
+  font-weight: var(--font-weight-strong);
+  line-height: var(--heading-sm-line-height);
+  color: var(--text-default);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ds-list-item__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-6);
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+  color: var(--text-tertiary);
+}
+
+.ds-list-item__meta .icon {
+  width: var(--icon-size-14);
+  height: var(--icon-size-14);
+  flex-shrink: 0;
+}
+
+.ds-list-item__time {
+  flex-shrink: 0;
+  font-size: var(--body-sm-font-size);
+  line-height: var(--body-sm-line-height);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  margin-left: var(--spacer-8);
+}
+
+/* ── ds-list-item--compact 紧凑列表项（管理/会话列表：压缩横向内边距） ── */
+.ds-list-item--compact {
+  padding: var(--spacer-12);
+}
+
+.ds-list-item__action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target-min);
+  height: var(--touch-target-min);
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-8);
+  color: var(--icon-secondary);
+  cursor: pointer;
+  transition: background var(--micro-duration) var(--micro-ease),
+              color var(--micro-duration) var(--micro-ease);
+}
+
+.ds-list-item__action-btn:hover {
+  background: var(--bg-overlay-l2);
+  color: var(--icon-default);
+}
+
+.ds-list-item__action-btn .icon {
+  width: var(--icon-size-16);
+  height: var(--icon-size-16);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   Page Header — 大标题页面头部
+   参考设计：大标题（带下拉指示）+ 右侧搜索/头像圆形按钮
+   ═══════════════════════════════════════════════════════════════ */
+.ds-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacer-8) var(--layout-page-padding-x) var(--spacer-16);
+}
+
+.ds-page-header__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacer-4);
+  cursor: pointer;
+}
+
+.ds-page-header__title {
+  font-size: var(--heading-2xl-font-size);
+  font-weight: var(--font-weight-strong);
+  line-height: var(--heading-2xl-line-height);
+  color: var(--text-default);
+  letter-spacing: var(--heading-2xl-letter-spacing);
+}
+
+.ds-page-header__chevron {
+  width: var(--icon-size-20);
+  height: var(--icon-size-20);
+  color: var(--text-default);
+  transition: transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-page-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-8);
+}
+
+/* ── ds-icon-btn 圆形图标按钮（搜索/通知等） ─────────────── */
+.ds-icon-btn {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-base-default);
+  border: none;
+  border-radius: var(--radius-full);
+  color: var(--icon-default);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease),
+              transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-icon-btn:hover {
+  background: var(--bg-base-secondary);
+  box-shadow: var(--shadow-md);
+}
+
+.ds-icon-btn:active {
+  transform: scale(var(--press-scale));
+  box-shadow: var(--shadow-sm);
+}
+
+.ds-icon-btn .icon {
+  width: var(--icon-size-20);
+  height: var(--icon-size-20);
+}
+
+.ds-icon-btn--sm {
+  width: var(--ds-control-height-sm);
+  height: var(--ds-control-height-sm);
+  box-shadow: none;
+}
+
+.ds-icon-btn--sm:hover {
+  box-shadow: none;
+}
+
+.ds-icon-btn--sm .icon {
+  width: var(--icon-size-20);
+  height: var(--icon-size-20);
+}
+
+.ds-icon-btn--brand {
+  color: var(--text-brand);
+  background: transparent;
+  box-shadow: none;
+}
+
+.ds-icon-btn--brand:hover {
+  background: var(--bg-overlay-l1);
+  box-shadow: none;
+}
+
+.ds-icon-btn--danger {
+  color: var(--status-error-default);
+  background: var(--bg-overlay-l1);
+  border: 1px solid var(--border-neutral-l1);
+  border-radius: var(--ds-control-radius-md);
+  box-shadow: none;
+}
+
+.ds-icon-btn--danger:hover {
+  background: var(--bg-overlay-l2);
+  box-shadow: none;
+}
+
+/* ── ds-avatar-btn 用户头像圆形按钮 ──────────────────────── */
+.ds-avatar-btn {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-base-tertiary);
+  border: none;
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow var(--micro-duration) var(--micro-ease),
+              transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-avatar-btn:hover {
+  box-shadow: var(--shadow-md);
+}
+
+.ds-avatar-btn:active {
+  transform: scale(var(--press-scale));
+}
+
+.ds-avatar-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ds-avatar-btn .icon {
+  width: var(--icon-size-24);
+  height: var(--icon-size-24);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   FAB — Floating Action Button 悬浮操作按钮
+   参考设计：右下角品牌色圆形按钮（阴影 + 白色图标）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-fab {
+  position: fixed;
+  right: var(--spacer-16);
+  bottom: calc(var(--layout-tabbar-height) + var(--spacer-16));
+  width: 56px;
+  height: 56px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-brand);
+  color: var(--text-onbrand);
+  border: none;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  box-shadow: var(--shadow-lg);
+  z-index: var(--z-fixed);
+  transition: background var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease),
+              transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-fab:hover {
+  background: var(--bg-brand-hover);
+  box-shadow: var(--shadow-xl);
+}
+
+.ds-fab:active {
+  background: var(--bg-brand-active);
+  transform: scale(var(--press-scale));
+  box-shadow: var(--shadow-md);
+}
+
+.ds-fab .icon {
+  width: var(--icon-size-24);
+  height: var(--icon-size-24);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   FAB Segment — 悬浮按钮风格的分段切换器
+   复用 FAB 视觉语言（阴影 + 品牌色 + radius-full），用于互斥选项切换
+   ═══════════════════════════════════════════════════════════════ */
+.ds-fab-segment {
+  /* 等宽分段：grid 等分列让各选项宽度一致。
+     inline-flex 下容器为收缩尺寸，flex:1 无法等分，按钮会退回各自文字宽度 */
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: center;
+  gap: var(--spacer-4);
+  padding: var(--spacer-4);
+  background: var(--bg-base-secondary);
+  border: 1px solid var(--border-neutral-l1);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-lg);
+}
+
+.ds-fab-segment--full {
+  display: grid;
+  width: 100%;
+}
+
+.ds-fab-segment__btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacer-6);
+  min-height: 40px;
+  padding: var(--spacer-10) var(--spacer-20);
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--body-base-font-size);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--body-base-line-height);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--micro-duration) var(--micro-ease),
+              color var(--micro-duration) var(--micro-ease),
+              box-shadow var(--micro-duration) var(--micro-ease),
+              transform var(--micro-duration) var(--micro-ease);
+}
+
+.ds-fab-segment__btn .icon {
+  width: var(--icon-size-16);
+  height: var(--icon-size-16);
+}
+
+.ds-fab-segment__btn:not(.ds-fab-segment__btn--active):hover {
+  background: var(--bg-overlay-l1);
+  color: var(--text-default);
+}
+
+.ds-fab-segment__btn--active {
+  background: var(--bg-brand);
+  color: var(--text-onbrand);
+  box-shadow: var(--shadow-md);
+}
+
+.ds-fab-segment__btn--active:hover {
+  background: var(--bg-brand-hover);
+  color: var(--text-onbrand);
+}
+
+.ds-fab-segment__btn:active {
+  transform: scale(var(--press-scale));
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-card — 统一卡片容器（登录页/管理端"我的"核心风格）
+   白底 + 中性细边框 + 大圆角 + 轻阴影，暗色模式自动跟随令牌
+   ═══════════════════════════════════════════════════════════════ */
+.ds-card {
+  background: var(--bg-base-default);
+  border: 1px solid var(--border-neutral-l1);
+  border-radius: var(--radius-card-large);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-alert — 反馈横幅（错误/警告/成功）
+   ═══════════════════════════════════════════════════════════════ */
+.ds-alert {
+  display: flex;
+  align-items: center;
+  gap: var(--spacer-8);
+  padding: var(--spacer-12);
+  border-radius: var(--radius-8);
+  font-size: var(--body-md-font-size);
+}
+
+.ds-alert--error {
+  background: var(--status-error-surface-l1);
+  color: var(--status-error-default);
+}
+
+.ds-alert--warning {
+  align-items: flex-start;
+  background: var(--status-warning-surface-l1);
+  color: var(--status-warning-default);
+}
+
+.ds-alert--success {
+  background: var(--status-success-surface-l1);
+  color: var(--status-success-default);
+}
+
+.ds-alert .icon {
+  width: var(--icon-size-16);
+  height: var(--icon-size-16);
+  flex-shrink: 0;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ds-legal-doc — 法律文档排版（隐私政策 / 用户协议共用）
+   加在正文容器上，作用域限定在 <section> 内，统一标题/正文/列表排版
+   ═══════════════════════════════════════════════════════════════ */
+.ds-legal-doc section {
+  margin-bottom: var(--spacer-20);
+}
+
+.ds-legal-doc section h2 {
+  font-family: var(--font-family-heading);
+  font-size: var(--heading-sm-font-size);
+  line-height: var(--heading-sm-line-height);
+  font-weight: 700;
+  color: var(--text-default);
+  margin-bottom: var(--spacer-8);
+}
+
+.ds-legal-doc section h3 {
+  font-size: var(--body-base-font-size);
+  line-height: var(--body-base-line-height);
+  font-weight: 600;
+  color: var(--text-default);
+  margin-bottom: var(--spacer-4);
+  margin-top: var(--spacer-12);
+}
+
+.ds-legal-doc section p {
+  font-size: var(--body-md-font-size);
+  line-height: var(--body-md-line-height);
+  color: var(--text-secondary);
+  margin-bottom: var(--spacer-8);
+}
+
+.ds-legal-doc section ol,
+.ds-legal-doc section ul {
+  padding-left: var(--spacer-16);
+  margin-bottom: var(--spacer-8);
+}
+
+.ds-legal-doc section ol li,
+.ds-legal-doc section ul li {
+  font-size: var(--body-md-font-size);
+  line-height: var(--body-md-line-height);
+  color: var(--text-secondary);
+  margin-bottom: var(--spacer-4);
+}
+
+.ds-legal-doc section ul {
+  list-style: disc;
+}
+
+.ds-legal-doc section ol {
+  list-style: decimal;
+}
+
+.ds-legal-doc section strong {
+  color: var(--text-default);
+}

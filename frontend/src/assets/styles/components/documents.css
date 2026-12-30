@@ -1,0 +1,342 @@
+/* ═══════════════════════════════════════════════════════════════
+   页面骨架 — AboutUs / TermsOfService / PrivacyPolicy
+   ═══════════════════════════════════════════════════════════════ */
+.about-page,
+.terms-page,
+.privacy-page {
+  background: var(--bg-base-default);
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.about-page-body,
+.terms-body,
+.privacy-body {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.terms-body,
+.privacy-body {
+  padding-bottom: var(--spacer-32);
+}
+
+/* ── 关于页 ──────────────────────────────────────────────── */
+.about-brand-row {
+  align-self: flex-start;
+}
+.about-brand-name {
+  letter-spacing: 0.14em;
+}
+.about-title {
+  font-size: clamp(2rem, 8vw, 2.75rem);
+}
+.about-subtitle {
+  max-width: 30ch;
+}
+.about-lead {
+  max-width: 40ch;
+}
+.about-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacer-12);
+}
+.about-section-index {
+  font-size: var(--body-sm-font-size);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-tertiary);
+  letter-spacing: 0.08em;
+}
+.about-section-title {
+  font-size: var(--heading-lg-font-size);
+}
+.about-features {
+  border-top: 1px solid var(--border-neutral-l1);
+}
+.about-feature {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacer-16);
+  padding: var(--spacer-20) 0;
+  border-bottom: 1px solid var(--border-neutral-l1);
+}
+.about-feature-index {
+  min-width: 44px;
+  line-height: 1;
+}
+.about-quote {
+  border-left: 2px solid var(--border-neutral-l2);
+  padding-left: var(--spacer-16);
+}
+.about-tech {
+  border-top: 1px solid var(--border-neutral-l1);
+}
+.about-tech-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacer-16);
+  padding: var(--spacer-16) 0;
+  border-bottom: 1px solid var(--border-neutral-l1);
+}
+.about-tech-value {
+  text-align: right;
+}
+.about-author {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacer-4);
+}
+.about-author-line {
+  letter-spacing: 0.04em;
+}
+.about-author-link {
+  letter-spacing: 0.02em;
+}
+
+/* ── 隐私政策引言 ────────────────────────────────────────── */
+.privacy-intro {
+  font-size: var(--body-md-font-size);
+  line-height: var(--body-md-line-height);
+  color: var(--text-secondary);
+  margin-bottom: var(--spacer-20);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   文章正文 markdown 排版（ArticleDetail）— 15px/24px 长文阅读
+   ═══════════════════════════════════════════════════════════════ */
+.markdown-body h1,
+.markdown-body h2 {
+  font-family: var(--font-family-heading);
+  color: var(--text-default);
+  margin: var(--spacer-32) 0 var(--spacer-12);
+}
+.markdown-body h1 {
+  font-size: var(--heading-lg-font-size);
+  line-height: var(--heading-lg-line-height);
+  font-weight: var(--heading-lg-font-weight);
+}
+.markdown-body h2 {
+  font-size: var(--heading-md-font-size);
+  line-height: var(--heading-md-line-height);
+  font-weight: var(--heading-md-font-weight);
+}
+.markdown-body h3 {
+  font-family: var(--font-family-heading);
+  font-size: var(--heading-sm-font-size);
+  line-height: var(--heading-sm-line-height);
+  font-weight: var(--heading-sm-font-weight);
+  color: var(--text-default);
+  margin: 0 0 var(--spacer-12);
+}
+.markdown-body h4 {
+  font-family: var(--font-family-heading);
+  font-size: var(--body-base-strong-font-size);
+  line-height: var(--body-base-strong-line-height);
+  font-weight: var(--heading-2xs-font-weight);
+  color: var(--text-default);
+  margin: var(--spacer-20) 0 var(--spacer-8);
+}
+.markdown-body p {
+  font-family: var(--font-family-default);
+  font-size: var(--reading-font-size);
+  line-height: var(--reading-line-height);
+  letter-spacing: var(--reading-letter-spacing);
+  color: var(--text-secondary);
+  margin: 0 0 var(--reading-block-margin);
+}
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0 0 var(--reading-block-margin);
+  padding: 0;
+  list-style: none;
+}
+.markdown-body li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacer-10);
+  margin-bottom: var(--spacer-8);
+}
+.markdown-body li::before {
+  content: '';
+  flex-shrink: 0;
+  margin-top: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-brand);
+}
+.markdown-body li > p {
+  margin: 0;
+}
+.markdown-body strong {
+  color: var(--text-default);
+  font-weight: var(--font-weight-strong);
+}
+.markdown-body a {
+  color: var(--text-brand);
+  text-decoration: none;
+  border-bottom: 1px solid var(--brand-glow-border-strong);
+  transition: border-color var(--micro-duration) var(--micro-ease),
+              color var(--micro-duration) var(--micro-ease);
+}
+.markdown-body a:hover {
+  color: var(--text-brand-hover);
+  border-bottom-color: var(--text-brand-hover);
+}
+.markdown-body blockquote {
+  margin: var(--reading-block-margin) 0;
+  padding: var(--spacer-12) var(--spacer-16);
+  background: var(--bg-brand-light);
+  border-left: 3px solid var(--brand-glow-border-strong);
+  border-radius: var(--radius-8);
+}
+.markdown-body blockquote p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-style: normal;
+}
+.markdown-body code {
+  font-family: var(--font-family-metric);
+  font-size: 0.9em;
+  padding: 2px 6px;
+  background: var(--bg-overlay-l1);
+  border-radius: var(--radius-4);
+  color: var(--text-default);
+}
+.markdown-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-12);
+  margin: var(--spacer-12) 0;
+  box-shadow: var(--shadow-sm);
+}
+.markdown-body hr {
+  border: none;
+  height: 1px;
+  margin: var(--spacer-24) 0;
+  background: linear-gradient(to right,
+    transparent,
+    var(--border-neutral-l2),
+    transparent);
+}
+.markdown-body table {
+  width: 100%;
+  margin: var(--reading-block-margin) 0;
+  border-collapse: collapse;
+  font-size: var(--body-base-font-size);
+  line-height: var(--body-base-line-height);
+}
+.markdown-body th {
+  text-align: left;
+  padding: var(--spacer-8) var(--spacer-10);
+  font-weight: var(--font-weight-strong);
+  color: var(--text-default);
+  background: var(--bg-base-secondary);
+  border-bottom: 1px solid var(--border-neutral-l2);
+}
+.markdown-body td {
+  padding: var(--spacer-8) var(--spacer-10);
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-neutral-l1);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   TipTap 编辑器内容排版（ArticleForm · ProseMirror）
+   ═══════════════════════════════════════════════════════════════ */
+.prose-article .ProseMirror {
+  min-height: 180px;
+  outline: none;
+}
+
+.prose-article .ProseMirror p {
+  margin: 0 0 var(--spacer-8) 0;
+}
+
+.prose-article .ProseMirror p:last-child {
+  margin-bottom: 0;
+}
+
+.prose-article .ProseMirror strong {
+  font-weight: 600;
+}
+
+.prose-article .ProseMirror h2 {
+  font-size: var(--body-lg-font-size);
+  font-weight: 600;
+  margin: var(--spacer-12) 0 var(--spacer-8) 0;
+}
+
+.prose-article .ProseMirror ul {
+  list-style: disc;
+  padding-left: var(--spacer-20);
+  margin: var(--spacer-8) 0;
+}
+
+.prose-article .ProseMirror li {
+  margin: var(--spacer-4) 0;
+}
+
+/* 插图：与患者端 .markdown-body img 保持一致的排版观感 */
+.prose-article .ProseMirror img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-8);
+  margin: var(--spacer-8) 0;
+}
+
+/* 选中图片：selectednode 类由官方 NodeView 加在容器 div 上 */
+.prose-article [data-resize-container].ProseMirror-selectednode img {
+  outline: 2px solid var(--border-brand);
+}
+
+/* 官方 resize 手柄不提供默认样式（宿主职责）：选中图片时显示四角拖拽点 */
+.prose-article [data-resize-handle] {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--bg-base-default);
+  border: 2px solid var(--border-brand);
+  border-radius: 9999px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 25%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 10;
+}
+
+.prose-article [data-resize-container].ProseMirror-selectednode [data-resize-handle] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.prose-article [data-resize-handle='bottom-right'],
+.prose-article [data-resize-handle='top-left'] {
+  cursor: nwse-resize;
+}
+
+.prose-article [data-resize-handle='bottom-left'],
+.prose-article [data-resize-handle='top-right'] {
+  cursor: nesw-resize;
+}
+
+.prose-article .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  height: 0;
+}
+
+/* ── Vue <Transition name="fade"> 过渡类 ─────────────────── */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--transition-fast);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
