@@ -18,6 +18,7 @@ import (
 	apperrors "health-edu-rag/internal/shared/errors"
 	"health-edu-rag/internal/shared/identity"
 	"health-edu-rag/internal/shared/rag"
+	"health-edu-rag/internal/shared/tokenbudget"
 )
 
 // SSE 事件名（spec §3.1）。语义拆分：正文修正（answer_replaced）与独立提示（notice）
@@ -321,7 +322,11 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	if in.Identity.Anon() && in.ConversationID != nil && len(history) == 0 {
 		return nil, rag.Assessment{}, errSessionExpired
 	}
-	budget := decisionTokenBudget - estimateTokens(in.Message) - decisionOverhead
+	limit, err := s.llm.InputBudget(decisionTokenBudget)
+	if err != nil {
+		return nil, rag.Assessment{}, fmt.Errorf("%w: model window: %w", rag.ErrSafetyReview, err)
+	}
+	budget := limit - tokenbudget.Estimate(in.Message) - decisionOverhead
 	state := buildConversation(history, budget/2)
 	st.historyStart = state.start
 	st.previousClarification = state.pending

@@ -8,7 +8,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { Trash2, Link2, SlidersHorizontal, Settings2 } from '@lucide/vue'
 import { useDsToast, useDsDialog } from '@/shared/composables'
 import { AppHeader, DsPasswordField, DsSwitchRow } from '@/shared/components'
-import { configApi, errmsg } from '@/shared'
+import { configApi, errmsg, RAG_LIMITS } from '@/shared'
 import { providerLabels } from './providerLabels'
 import type { AIProviderCreateRequest, AIProviderUpdateRequest } from '@/shared'
 
@@ -46,8 +46,33 @@ const llmTemperature = ref(0.7)
 const llmTopP = ref(1)
 const llmMaxTokens = ref<number | undefined>(undefined)
 
+const windowFields = [
+ { key: 'context_window', label: '总窗口', hint: '模型允许输入与输出合计使用的 Token 数' },
+ { key: 'input_token_limit', label: '输入上限', hint: '单次请求可用的最大输入 Token 数' },
+ { key: 'output_token_reserve', label: '输出预留', hint: '预留给回复的空间，不会设置服务商的回复上限' },
+] as const
+type WindowKey = (typeof windowFields)[number]['key']
+const windowValues = ref<Partial<Record<WindowKey, number | ''>>>({})
+const windowBudget = computed(() => {
+ const values = windowValues.value
+ if (windowFields.every(({ key }) => numberOrUndefined(values[key]) === undefined)) return {}
+ const total = numberOrUndefined(values.context_window)
+ const input = numberOrUndefined(values.input_token_limit)
+ const reserve = numberOrUndefined(values.output_token_reserve)
+ if (!total || !input || !reserve || [total, input, reserve].some(v => !Number.isInteger(v) || v < 1)) {
+  return { error: '三个窗口参数须同时填写正整数或全部留空' }
+ }
+ if (input > total) return { error: '输入上限不能超过总窗口' }
+ const available = Math.min(input, total - reserve)
+ const minimum = RAG_LIMITS.generation_token_budget.min
+ if (available < minimum) return { error: `扣除输出预留后可用输入至少需 ${minimum} Token` }
+ if ((numberOrUndefined(llmMaxTokens.value) ?? 0) > reserve) return { error: '单次回复上限不能超过输出预留' }
+ return { available }
+})
+
 /** 从后端 params 对象同步到 LLM 表单字段 */
 function syncParamsToForm(params: Record<string, unknown>) {
+ for (const { key } of windowFields) windowValues.value[key] = numberOrUndefined(params[key])
  llmThinking.value = params.enable_thinking === true ? 'on' : params.enable_thinking === false ? 'off' : 'default'
  llmTemperature.value = typeof params.temperature === 'number' ? params.temperature : 0.7
  llmTopP.value = typeof params.top_p === 'number' ? params.top_p : 1
@@ -84,6 +109,11 @@ function buildLlmParams(): Record<string, unknown> {
  }
  if (maxTokens !== undefined && maxTokens > 0) p.max_tokens = maxTokens
  else delete p.max_tokens
+ for (const { key } of windowFields) {
+  const value = numberOrUndefined(windowValues.value[key])
+  if (value === undefined) delete p[key]
+  else p[key] = value
+ }
  return p
 }
 
@@ -127,6 +157,7 @@ async function submit() {
  // 解析 params：LLM 用独立字段组装，其他类型解析 JSON 文本域
  let parsedParams: Record<string, unknown> = {}
  if (form.value.provider_type === 'llm') {
+ if (windowBudget.value.error) e.window = windowBudget.value.error
  parsedParams = buildLlmParams()
  } else {
  const trimmed = paramsText.value.trim()
@@ -277,10 +308,28 @@ onMounted(() => {
             <input v-model.number="llmTopP" type="number" min="0" max="1" step="0.1" class="ds-input max-w-24 text-center" placeholder="1">
           </label>
           <label class="staff-row">
-            <span class="grow">Max Tokens<small>单次回复上限，留空不限</small></span>
-            <input v-model.number="llmMaxTokens" type="number" min="1" class="ds-input max-w-24 text-center" placeholder="不限">
+            <span class="grow">Max Tokens<small>单次回复上限，留空使用服务商默认值</small></span>
+            <input v-model.number="llmMaxTokens" type="number" min="1" step="1" aria-label="单次回复上限" class="ds-input max-w-28 text-center" placeholder="默认">
           </label>
         </div>
+        <template v-if="form.provider_type === 'llm'">
+          <h2 class="staff-group-title">上下文窗口</h2>
+          <div class="staff-panel staff-numbers">
+            <label v-for="field in windowFields" :key="field.key" class="staff-row">
+              <span class="grow">{{ field.label }}<small>{{ field.hint }}</small></span>
+              <input v-model.number="windowValues[field.key]" :aria-label="field.label" type="number" min="1" step="1"
+                class="ds-input max-w-28 text-center" placeholder="未设置">
+            </label>
+            <div class="staff-row" aria-live="polite">
+              <span v-if="windowBudget.error" class="ds-field-error">{{ windowBudget.error }}</span>
+              <span v-else-if="windowBudget.available" class="grow">
+                可用输入 {{ windowBudget.available.toLocaleString('zh-CN') }} Token
+                <small>生成时还受知识检索预算和模型池中较小窗口的限制。提示词和资料都占用输入空间。</small>
+              </span>
+              <span v-else class="grow"><small>按服务商公布的规格填写三项。全部留空时沿用现有预算，不额外限制模型窗口。</small></span>
+            </div>
+          </div>
+        </template>
         <div v-else class="staff-form staff-panel">
           <label>
             <span class="staff-field-label">扩展参数 <small>JSON · 可选</small></span>

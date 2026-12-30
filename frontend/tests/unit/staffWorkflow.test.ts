@@ -316,3 +316,39 @@ test.each([
     after === undefined ? { top_p: 0.8 } : { top_p: 0.8, enable_thinking: after },
   )
 })
+
+test('模型窗口联动校验，按窗口扣除输出预留，清空后仍保留其他参数', async () => {
+  const provider = {
+    id: 5, name: '测试', provider_type: 'llm' as const, api_base: 'https://example.com/v1',
+    model_name: 'test', api_key: '***', priority: 0, is_active: true, is_full_url: false,
+    dimension: null, created_at: '', updated_at: '',
+    params: { top_p: 0.8, context_window: 131072, input_token_limit: 130048, output_token_reserve: 32768 },
+  }
+  vi.spyOn(config, 'getAIProvider').mockResolvedValue(provider)
+  const update = vi.spyOn(config, 'updateAIProvider').mockResolvedValue(provider)
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/:id/edit', component: ProviderForm },
+    { path: '/', name: 'staff-config-ai-providers', component: { template: '<div />' } },
+  ] })
+  await router.push('/5/edit')
+  const root = document.createElement('div')
+  app = createApp(ProviderForm).use(createPinia()).use(router)
+  app.mount(root)
+  await vi.waitFor(() => expect(root.textContent).toContain('98,304'))
+  const field = (title: string) => root.querySelector<HTMLInputElement>(`input[aria-label="${title}"]`)!
+  const save = root.querySelector<HTMLButtonElement>('.staff-save .ds-btn--primary')!
+  field('输出预留').value = ''
+  field('输出预留').dispatchEvent(new Event('input'))
+  await nextTick()
+  save.click()
+  expect(update).not.toHaveBeenCalled()
+  expect(root.textContent).toContain('同时填写')
+  for (const title of ['总窗口', '输入上限']) {
+    field(title).value = ''
+    field(title).dispatchEvent(new Event('input'))
+  }
+  await nextTick()
+  save.click()
+  await vi.waitFor(() => expect(update).toHaveBeenCalledOnce())
+  expect(update.mock.calls[0][1].params).toStrictEqual({ top_p: 0.8 })
+})

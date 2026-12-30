@@ -15,6 +15,7 @@ import (
 	"health-edu-rag/internal/shared/constants"
 	apperrors "health-edu-rag/internal/shared/errors"
 	"health-edu-rag/internal/shared/rag"
+	"health-edu-rag/internal/shared/tokenbudget"
 )
 
 var internalChannel = regexp.MustCompile(
@@ -52,11 +53,18 @@ func (s *ChatSendService) stageRAG(
 		return err
 	}
 	st.generationTokenBudget, err = s.inputBudget(ctx)
+	if err == nil {
+		st.generationTokenBudget, err = s.llm.InputBudget(st.generationTokenBudget)
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "chat: generation budget unavailable", "err", err)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
 			constants.RejectReasonRetrievalError)
 	}
+	// 预算也需要容纳 JSON Schema、消息角色及资料边界。
+	const envelopeTokens = 128
+	schema := fmt.Sprintf(draftSchema, len(assessment.Requests))
+	st.generationTokenBudget -= tokenbudget.Estimate(schema) + envelopeTokens
 	chunks, err := s.answerEvidence(ctx, in, sess, out, st, assessment, snapshot, prompt+plan)
 	if err != nil {
 		slog.ErrorContext(ctx, "chat: answer evidence unavailable", "err", err)

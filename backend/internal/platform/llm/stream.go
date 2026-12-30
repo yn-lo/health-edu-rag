@@ -52,6 +52,7 @@ type Streamer interface {
 	// IsReady 返回客户端是否已配置 API Key 可用。
 	// 调用方（ChatSendService）可据此在 RAG 流程前做预检，避免 LLM 未配置时白跑检索。
 	IsReady() bool
+	InputBudget(limit int) (int, error)
 	StreamChat(ctx context.Context, req ChatRequest) (<-chan StreamChunk, error)
 }
 
@@ -72,6 +73,9 @@ func (c *Client) streamChatOne(ctx context.Context, req ChatRequest) (<-chan Str
 	// 带依据的问答默认降低采样随机性。保留管理员显式指定的采样参数。
 	if _, configured := c.params["temperature"]; len(req.ContextChunks) != 0 && !configured {
 		request.Temperature = judgeTemperature
+	}
+	if err := c.checkInput(request.Messages, req.Schema); err != nil {
+		return nil, err
 	}
 	stream, err := c.chat.CreateChatCompletionStream(ctx, request)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"health-edu-rag/internal/shared/rag"
+	"health-edu-rag/internal/shared/tokenbudget"
 )
 
 // 一篇文章只发送一个资料块，块内仍按片段编号，使引用和复核可定位到原段。
@@ -32,7 +33,7 @@ func articleDocuments(chunks []rag.Chunk) []string {
 func evidenceCost(chunks []rag.Chunk) int {
 	total := 0
 	for _, doc := range numberedEvidence(chunkContents(chunks)) {
-		total += estimateTokens(doc)
+		total += tokenbudget.Estimate(doc)
 	}
 	return total
 }

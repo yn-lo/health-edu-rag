@@ -198,6 +198,8 @@ type mockStreamer struct {
 
 func (m *mockStreamer) IsReady() bool { return m.ready }
 
+func (m *mockStreamer) InputBudget(limit int) (int, error) { return limit, nil }
+
 func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
 	m.lastReq = req
 	if m.streamErr != nil {

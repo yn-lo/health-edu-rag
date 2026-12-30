@@ -11,6 +11,7 @@ import (
 	"health-edu-rag/internal/domain/config/repository"
 	"health-edu-rag/internal/shared/constants"
 	apperrors "health-edu-rag/internal/shared/errors"
+	"health-edu-rag/internal/shared/tokenbudget"
 )
 
 const (
@@ -94,7 +95,16 @@ func validateAIProviderFields(providerType, name, apiURL, modelName, apiKey stri
 	if apiKey == "" {
 		return apperrors.Validation("CONFIG_API_KEY_REQUIRED", "api_key 不能为空")
 	}
-	if v, set := params["enable_thinking"]; set && providerType == constants.ProviderTypeLLM {
+	if providerType == constants.ProviderTypeLLM {
+		return validateChatParams(params)
+	}
+	return nil
+}
+func validateChatParams(params map[string]any) error {
+	if _, err := tokenbudget.InputLimit(params); err != nil {
+		return apperrors.Validation("CONFIG_INVALID_TOKEN_BUDGET", err.Error())
+	}
+	if v, set := params["enable_thinking"]; set {
 		if _, ok := v.(bool); !ok {
 			return apperrors.Validation("CONFIG_INVALID_BOOL", "enable_thinking 必须为布尔值")
 		}

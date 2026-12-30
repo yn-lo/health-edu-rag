@@ -16,6 +16,7 @@ import (
 	"health-edu-rag/internal/shared/constants"
 	apperrors "health-edu-rag/internal/shared/errors"
 	"health-edu-rag/internal/shared/rag"
+	"health-edu-rag/internal/shared/tokenbudget"
 )
 
 // ============================================================================
@@ -49,9 +50,9 @@ func TestEstimateTokens(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// 用 rune 切片构造的 "长文本-100字符" 默认是 '\x00'，长度仍为 100 rune
-			got := estimateTokens(tc.text)
+			got := tokenbudget.Estimate(tc.text)
 			if got != tc.want {
-				t.Errorf("estimateTokens(%q) = %d, want %d", tc.text, got, tc.want)
+				t.Errorf("tokenbudget.Estimate(%q) = %d, want %d", tc.text, got, tc.want)
 			}
 		})
 	}

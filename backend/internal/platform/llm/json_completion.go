@@ -72,6 +72,9 @@ func (c *Client) completeJSONOne(
 	req.ResponseFormat = responseFormat(schema)
 	// 判定/审查任务锁定低温，保证结构化输出与风险判定的确定性。
 	req.Temperature = judgeTemperature
+	if err := c.checkInput(req.Messages, schema); err != nil {
+		return "", err
+	}
 	resp, err := c.chat.CreateChatCompletion(ctx, req)
 	if err != nil {
 		return "", fmt.Errorf("json completion: %w", err)
