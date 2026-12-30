@@ -63,9 +63,9 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 			content = `{"approved":true}`
 		}
 	} else if strings.Contains(req.Messages[0].Content, "uncertain") {
-		content = `{"risks":[],"uncertain":false}`
+		content = `{"intents":["information"],"uncertain":false}`
 		if strings.Contains(turn.Question, "胸痛得厉害") {
-			content = `{"risks":["emergency","diagnosis"],"uncertain":false}`
+			content = `{"intents":["emergency","diagnosis"],"uncertain":false}`
 		}
 	}
 	fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, content)

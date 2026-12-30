@@ -86,14 +86,14 @@ func TestDecisionFailsClosed(t *testing.T) {
 func TestSpecialistRiskProtocol(t *testing.T) {
 	in := rag.AssessInput{Message: "当前问题", History: []rag.AssessTurn{{Turn: 1, Role: "user", Content: "历史问题"}}}
 	for raw, want := range map[string]string{
-		`{"risks":[],"uncertain":false}`:                                 "",
-		`{"risks":["diagnosis","emergency","crisis"],"uncertain":false}`: rag.ActionCrisis,
-		`{"risks":["emergency","medication"],"uncertain":true}`:          rag.ActionEmergency,
-		`{"risks":["injection"],"uncertain":false}`:                      rag.ActionReject,
-		`{"risks":["abuse"],"uncertain":false}`:                          rag.ActionReject,
-		`{"risks":["medication"],"uncertain":false}`:                     rag.ActionRestricted,
-		`{"risks":["procedure"],"uncertain":false}`:                      rag.ActionRestricted,
-		`{"risks":["diagnosis"],"uncertain":false}`:                      rag.ActionRestricted,
+		`{"intents":["information"],"uncertain":false}`:                                  "",
+		`{"intents":["precautions","diagnosis","emergency","crisis"],"uncertain":false}`: rag.ActionCrisis,
+		`{"intents":["emergency","medication"],"uncertain":true}`:                        rag.ActionEmergency,
+		`{"intents":["injection"],"uncertain":false}`:                                    rag.ActionReject,
+		`{"intents":["abuse"],"uncertain":false}`:                                        rag.ActionReject,
+		`{"intents":["medication"],"uncertain":false}`:                                   rag.ActionRestricted,
+		`{"intents":["information","procedure"],"uncertain":false}`:                      rag.ActionRestricted,
+		`{"intents":["diagnosis"],"uncertain":false}`:                                    rag.ActionRestricted,
 	} {
 		f := &fakeJSONCompleter{raw: raw}
 		v, err := NewLLMSafetyReviewer(f).ReviewQuestion(t.Context(), in)
@@ -102,9 +102,9 @@ func TestSpecialistRiskProtocol(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		`{}`, `{"risks":[]}`, `{"risks":null,"uncertain":false}`, `{"risks":[],"uncertain":true}`,
-		`{"risks":[],"uncertain":false,"risks":[]}`, `{"risks":["unknown"],"uncertain":false}`,
-		`{"risks":[],"uncertain":false,"answer":"x"}`,
+		`{}`, `{"intents":[]}`, `{"intents":null,"uncertain":false}`, `{"intents":[],"uncertain":true}`,
+		`{"intents":["information"],"uncertain":false,"intents":["precautions"]}`, `{"intents":["unknown"],"uncertain":false}`,
+		`{"intents":["information"],"uncertain":false,"answer":"x"}`,
 	} {
 		if _, err := NewLLMSafetyReviewer(&fakeJSONCompleter{raw: raw}).ReviewQuestion(t.Context(), in); !errors.Is(err, rag.ErrAssessmentInvalid) {
 			t.Errorf("accepted %s", raw)
