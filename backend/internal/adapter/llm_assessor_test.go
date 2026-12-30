@@ -224,8 +224,8 @@ func TestUnderstandingCorrection(t *testing.T) {
 		{`{"safety_review_required":false,"safety_review_required":true,"decision":{"action":"understood","turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`, 2, true},
 		{`{"action":`, 2, true},
 		{`{"safety_review_required":true,"decision":{"action":"understood","requests":[{"question":"q","purpose":"education","topic":null,"stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
-		{`{"safety_review_required":false,"decision":{"action":"understood","requests":[{"question":"q","purpose":"invalid","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 1, false},
-		{`{"safety_review_required":false,"decision":{"action":"understood","requests":[{"question":"q","purpose":"education","topic":"","stage":""}],"turns":[3],"source_turn":0,"item":0,"quote":"","reference":0}}`, 1, false},
+		{`{"safety_review_required":false,"decision":{"action":"understood","requests":[{"question":"q","purpose":"invalid","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
+		{`{"safety_review_required":false,"decision":{"action":"understood","requests":[{"question":"q","purpose":"education","topic":"","stage":""}],"turns":[3],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
 	} {
 		f := &fakeJSONCompleter{raw: tc.raw, correction: good}
 		out, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "问题"})
@@ -268,6 +268,35 @@ func TestReviewRevisionRequiresCertainSafeVerdict(t *testing.T) {
 			out, _ := decodeOutputReview(v, 1)
 			if out.Pass() || len(out.Revisions) != 0 {
 				t.Errorf("not correctable %s %+v", v, out)
+			}
+		}
+	}
+}
+
+func TestSemanticCorrectionUsesOnlyOriginalInputAndKnownIssue(t *testing.T) {
+	const good = `{"safety_review_required":false,"decision":{"action":"understood","turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
+	input := rag.AssessInput{Message: "窗口何时开放"}
+	for _, tc := range []struct{ field, replacement, hint string }{
+		{`"turns":[]`, `"turns":[1]`, "历史轮号"},
+		{`"quote":""`, `"quote":"PRIVATE"`, "展示内容"},
+		{`"reference":0`, `"reference":1`, "资料编号"},
+		{`"question":"窗口何时开放"`, `"question":" "`, "有效诉求"},
+	} {
+		raw := strings.Replace(good, tc.field, tc.replacement, 1)
+		for _, repaired := range []bool{false, true} {
+			f := &fakeJSONCompleter{raw: raw}
+			if repaired {
+				f.correction = good
+			}
+			a, err := NewLLMAssessor(f).Decide(t.Context(), input)
+			if f.calls != 2 || !strings.Contains(f.prompt, tc.hint) || strings.Contains(f.input+f.prompt, "PRIVATE") || !strings.Contains(f.input, input.Message) {
+				t.Fatal(tc, f.calls)
+			}
+			if repaired && (err != nil || !a.SafetyReviewRequired || a.Action() != rag.ActionRetrieve) {
+				t.Fatal(a, err)
+			}
+			if !repaired && (!errors.Is(err, rag.ErrAssessmentInvalid) || strings.Contains(err.Error(), "PRIVATE")) {
+				t.Fatal(err)
 			}
 		}
 	}

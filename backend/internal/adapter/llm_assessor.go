@@ -108,10 +108,26 @@ func (a *LLMAssessor) Decide(ctx context.Context, input rag.AssessInput) (rag.As
 			return out, nil
 		}
 		slog.WarnContext(ctx, "chat: invalid decision", "kind", kind, "attempt", attempt)
-		if attempt == 2 || kind == "semantic" {
+		if attempt == 2 || ctx.Err() != nil {
 			return rag.Assessment{}, fmt.Errorf("%w: %s", rag.ErrAssessmentInvalid, kind)
 		}
-		prompt = assessSystemPrompt + "\n重新按原始输入输出一个合法 JSON 对象。核对规定字段、类型和层级。错误类别：" + kind
+		prompt = assessSystemPrompt + "\n仅根据原始输入重新判断并输出完整 JSON。" + correctionHint(kind)
+	}
+}
+
+// 只传服务端定义的约束，原始输出中的文本和编号不得用于纠正。
+func correctionHint(kind string) string {
+	switch kind {
+	case "history":
+		return "历史轮号只可选 history 真实存在的 turn，按升序去重。无关时 turns=[]，source_turn=0。"
+	case "anchor":
+		return "定位展示内容必须指定其真实来源轮次。无定位时 item=0、quote 为空；无法定位所指时选 unresolved_reference。"
+	case "reference":
+		return "仅当患者明确指向历史资料编号时设置 reference 和对应 turns。其余情况 reference=0，勿把列表序号当资料。"
+	case "requests":
+		return "每个独立问题仅列一个有效诉求，最多 10 项。精简 question、topic、stage 并核对 purpose。"
+	default:
+		return "核对 JSON 语法、字段类型和必填项，只填写所选 action 要求的字段。"
 	}
 }
 
@@ -127,24 +143,9 @@ func decodeAssessment(raw string, input rag.AssessInput) (result rag.Assessment,
 		return rag.Assessment{}, "fields"
 	}
 	d := resultWire.Decision
-	if d.Action == "understood" && len(d.Requests) == 0 {
-		return rag.Assessment{}, "fields"
-	}
-	out, err := d.assess(input)
-	if err != nil {
-		return rag.Assessment{}, "semantic"
-	}
-	out.SafetyReviewRequired = resultWire.SafetyReviewRequired
-	return out, ""
-}
-
-func (d decision) assess(input rag.AssessInput) (rag.Assessment, error) {
-	a := rag.Assessment{HistoryStart: input.HistoryStart,
+	a := rag.Assessment{HistoryStart: input.HistoryStart, SafetyReviewRequired: resultWire.SafetyReviewRequired,
 		Intent: rag.IntentPatientEducation, EmergencyRisk: rag.RiskNotDetected,
 		SelfHarmRisk: rag.RiskNotDetected, ContextSufficient: true}
-	if !d.validHistory(input.History) {
-		return rag.Assessment{}, rag.ErrAssessmentInvalid
-	}
 	switch d.Action {
 	case "out_of_scope":
 		a.OutOfDomain = true
@@ -152,33 +153,28 @@ func (d decision) assess(input rag.AssessInput) (rag.Assessment, error) {
 		a.RecommendedAction = rag.ActionClarify
 		a.ClarificationQuestion = "subject"
 	case "understood":
-		a.RecommendedAction = rag.ActionRetrieve
-		if err := d.plan(input.Message, &a); err != nil {
-			return rag.Assessment{}, err
+		if issue := d.planIssue(input.History); issue != "" {
+			return rag.Assessment{}, issue
 		}
-	default:
-		return rag.Assessment{}, rag.ErrAssessmentInvalid
+		a.RecommendedAction = rag.ActionRetrieve
+		d.plan(input.Message, &a)
 	}
-	return a, a.Validate()
+	if err := a.Validate(); err != nil {
+		return rag.Assessment{}, "requests"
+	}
+	return a, ""
 }
 
-func (d decision) plan(message string, a *rag.Assessment) error {
-	const maxRequests = 10
-	if len(d.Requests) > maxRequests {
-		return rag.ErrAssessmentInvalid
-	}
+func (d decision) plan(message string, a *rag.Assessment) {
 	a.ResolvedQuestion = message
 	if d.Item != 0 || d.Quote != "" {
 		a.Anchor = &rag.Anchor{Turn: d.SourceTurn, Item: d.Item, Quote: d.Quote}
 	}
 	for _, r := range d.Requests {
-		if !r.Valid() {
-			return rag.ErrAssessmentInvalid
-		}
 		if (r.Purpose == "repeat" || r.Purpose == "rephrase") && a.Anchor == nil {
 			a.RecommendedAction = rag.ActionClarify
 			a.ClarificationQuestion = "subject"
-			return nil
+			return
 		}
 	}
 	a.Requests = d.Requests
@@ -192,13 +188,9 @@ func (d decision) plan(message string, a *rag.Assessment) error {
 	a.RelatedTurns = d.Turns
 	a.SourceTurn = d.SourceTurn
 	if d.Reference != 0 {
-		if d.Reference < 1 || len(d.Turns) == 0 {
-			return rag.ErrAssessmentInvalid
-		}
 		a.Target = fmt.Sprintf("历史资料%d", d.Reference)
 	}
 	a.StandaloneQuery = searchTerms(a)
-	return nil
 }
 
 func searchTerms(a *rag.Assessment) string {
@@ -230,14 +222,36 @@ func validNumbers(numbers []int, limit int) bool {
 	return true
 }
 
-func (d decision) validHistory(history []rag.AssessTurn) bool {
+func (d decision) planIssue(history []rag.AssessTurn) string {
+	const maxRequests = 10
+	if len(d.Requests) == 0 || len(d.Requests) > maxRequests {
+		return "requests"
+	}
+	for _, r := range d.Requests {
+		if !r.Valid() {
+			return "requests"
+		}
+	}
 	last := 0
 	if len(history) > 0 {
 		last = history[len(history)-1].Turn
 	}
 	if !validNumbers(d.Turns, last) || d.SourceTurn < 0 || d.SourceTurn > last {
-		return false
+		return "history"
 	}
-	return d.Item >= -1 && utf8.RuneCountInString(d.Quote) <= 500 &&
-		(d.Item == 0 && d.Quote == "" || d.SourceTurn > 0 && (d.Item != 0 || strings.TrimSpace(d.Quote) != ""))
+	if !d.validAnchor() {
+		return "anchor"
+	}
+	if d.Reference < 0 || d.Reference > 0 && len(d.Turns) == 0 {
+		return "reference"
+	}
+	return ""
+}
+
+func (d decision) validAnchor() bool {
+	if d.Item == 0 && d.Quote == "" {
+		return true
+	}
+	return d.SourceTurn > 0 && d.Item >= -1 && utf8.RuneCountInString(d.Quote) <= 500 &&
+		(d.Item != 0 || strings.TrimSpace(d.Quote) != "")
 }
