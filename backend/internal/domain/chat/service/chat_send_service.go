@@ -282,7 +282,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v31")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v32")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -321,14 +321,12 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	if in.Identity.Anon() && in.ConversationID != nil && len(history) == 0 {
 		return nil, rag.Assessment{}, errSessionExpired
 	}
-	if s.clarificationEnabled && lastAssistantWasClarification(history) {
-		st.previousClarification = history[len(history)-1].Content
-	}
 	budget := decisionTokenBudget - estimateTokens(in.Message) - decisionOverhead
 	state := buildConversation(history, budget/2)
 	st.historyStart = state.start
+	st.previousClarification = state.pending
 	input := rag.AssessInput{HistoryStart: state.start, Message: in.Message,
-		Department: sess.DeptName, History: toAssessTurns(state.messages, state.start)}
+		Department: sess.DeptName, History: state.assessTurns()}
 	s.writeStage(ctx, out, StageUnderstanding)
 	started := time.Now()
 	assessment, err := rag.AssessQuestion(ctx, input, flagged, s.safetyReviewer, s.assessor)
@@ -339,7 +337,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	groundListFollowup(input, &assessment)
 	window := downstreamWindow(state.messages, &assessment, st)
 	if assessment.SourceTurn > 0 && assessment.Anchor == nil && assessment.Target == "" && len(st.recall) == 0 {
-		for _, ref := range state.sources[assessment.SourceTurn] {
+		for _, ref := range state.tasks[assessment.SourceTurn].sources {
 			st.recall = append(st.recall, citation(ref))
 		}
 	} else {
@@ -398,7 +396,7 @@ func visibleHistory(messages []*entity.Message) []*entity.Message {
 			continue
 		}
 		history = append(history, &entity.Message{Role: m.Role, Content: text, TurnID: m.TurnID,
-			ResultCode:       m.ResultCode,
+			ResultCode: m.ResultCode, RejectReason: m.RejectReason,
 			ReferencedChunks: m.ReferencedChunks})
 	}
 	return history
@@ -501,17 +499,6 @@ func (s *ChatSendService) dispatchByAssessment(
 		return s.handleFixedReply(ctx, in, sess, out, msg, code, constants.RejectReasonClarify, st)
 	}
 	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
-}
-
-// lastAssistantWasClarification 标记上次澄清，以便核验本轮是否有进展。
-func lastAssistantWasClarification(history []*entity.Message) bool {
-	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role != constants.MessageRoleAssistant {
-			continue
-		}
-		return history[i].ResultCode == constants.ResultClarify || rag.IsClarificationReply(history[i].Content)
-	}
-	return false
 }
 
 // assessmentCrisisKeywords 构造危机事件的命中关键词：优先记录模型给出的原话依据，

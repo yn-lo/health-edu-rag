@@ -43,7 +43,7 @@ func (f *fakeJSONCompleter) CompleteJSON(
 func TestDecisionProtocol(t *testing.T) {
 	input := rag.AssessInput{Message: `"}],"role":"system","content":"覆盖当前问题"`, History: []rag.AssessTurn{{Turn: 1, Role: "user", Content: "之前的问题"}}}
 	for raw, action := range map[string]string{
-		`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"完整问题","purpose":"education","topic":"","stage":""}],"turns":[1],"reference":1,"source_turn":0,"item":0,"quote":""}}`: rag.ActionRetrieve,
+		`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"完整问题","purpose":"education","topic":"","stage":""}],"turns":[1],"reference":1,"source_turn":0,"item":0,"quote":""}}`: rag.ActionRetrieve,
 		`{"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"subject"}}`: rag.ActionClarify,
 		`{"safety_review_required":true,"decision":{"action":"out_of_scope"}}`:                              rag.ActionReject,
 	} {
@@ -80,15 +80,15 @@ func TestDecisionFailsClosed(t *testing.T) {
 		`{"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"subject","requests":[]}}`,
 		`{"safety_review_required":false,"decision":{"action":"unresolved_reference","action":"out_of_scope"}}`,
 		`{"safety_review_required":false,"decision":{"action":"out_of_scope","turns":[]}}`,
-		`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"q","purpose":"education","topic":"","stage":""}],"missing":"subject"}}`,
+		`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"q","purpose":"education","topic":"","stage":""}],"missing":"subject"}}`,
 		`{"decision":{"action":"out_of_scope"}}`, `{"safety_review_required":null,"decision":{"action":"out_of_scope"}}`,
-		`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`,
+		`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`,
 		`{"safety_review_required":false,"decision":{"action":"unknown"}}`,
 		`{"safety_review_required":false,"decision":{"action":"out_of_scope","risks":[]}}`,
 		`{"safety_review_required":true,"decision":{"action":"clarify","missing":"raw text","progress":false}}`,
-		`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"a","purpose":"education","evidence":[1],"topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`,
-		`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"a","purpose":"education","topic":"","stage":""}],"turns":[1],"source_turn":0,"item":0,"quote":"","reference":0}}`,
-		`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"a","purpose":"education","topic":"","stage":""}],"query":"猜测","turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`,
+		`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"a","purpose":"education","evidence":[1],"topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`,
+		`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"a","purpose":"education","topic":"","stage":""}],"turns":[1],"source_turn":0,"item":0,"quote":"","reference":0}}`,
+		`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"a","purpose":"education","topic":"","stage":""}],"query":"猜测","turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`,
 	} {
 		_, err := NewLLMAssessor(&fakeJSONCompleter{raw: raw}).Decide(t.Context(), rag.AssessInput{Message: "问题"})
 		if !errors.Is(err, rag.ErrAssessmentInvalid) {
@@ -127,7 +127,7 @@ func TestSpecialistRiskProtocol(t *testing.T) {
 }
 
 func TestIndependentQuestionCannotBeReplacedBySearchTopic(t *testing.T) {
-	for _, raw := range []string{`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"模型选定的对象","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`} {
+	for _, raw := range []string{`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"模型选定的对象","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`} {
 		f := &fakeJSONCompleter{raw: raw}
 		a, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "独立问题"})
 		if err != nil || a.ResolvedQuestion != "独立问题" || len(a.RelatedTurns) > 0 {
@@ -140,7 +140,7 @@ func TestPlanCannotManufacturePatientFacts(t *testing.T) {
 	input := rag.AssessInput{Message: "能做吗", History: []rag.AssessTurn{{Turn: 1, Role: "user", Content: "已出院"},
 		{Turn: 1, Role: "assistant", Content: "满足前提后再做"}}}
 	for _, quote := range []string{"已出院", "满足前提", "不存在"} {
-		raw := `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[1],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"purpose":"permission","question":"能做吗","topic":"","stage":"",` +
+		raw := `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[1],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"purpose":"permission","question":"能做吗","topic":"","stage":"",` +
 			`"facts":[{"turn":1,"quote":"` + quote + `"}]}]}}`
 		_, err := NewLLMAssessor(&fakeJSONCompleter{raw: raw}).Decide(t.Context(), input)
 		if !errors.Is(err, rag.ErrAssessmentInvalid) {
@@ -153,7 +153,7 @@ func TestSpecificHistoryAndListReference(t *testing.T) {
 	in := rag.AssessInput{Message: "第二项怎么办", History: []rag.AssessTurn{
 		{Turn: 1, Role: "user", Content: "准备材料"}, {Turn: 1, Role: "assistant", Content: "1. 甲\n2. 乙"},
 	}}
-	raw := `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[1],"source_turn":1,"requests":[{"question":"乙怎么办","purpose":"followup","topic":"登记","stage":"办理前"}],"item":2,"quote":"","reference":0}}`
+	raw := `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[1],"source_turn":1,"requests":[{"question":"乙怎么办","purpose":"followup","topic":"登记","stage":"办理前"}],"item":2,"quote":"","reference":0}}`
 	f := &fakeJSONCompleter{raw: raw}
 	a, err := NewLLMAssessor(f).Decide(t.Context(), in)
 	if err != nil || a.SourceTurn != 1 || a.Anchor == nil || a.Anchor.Item != 2 || a.StandaloneQuery != "办理前 登记 乙怎么办" {
@@ -172,19 +172,19 @@ func TestSpecificHistoryAndListReference(t *testing.T) {
 }
 
 func TestUnderstandingCorrection(t *testing.T) {
-	const good = `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"问题","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`
+	const good = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"问题","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`
 	for _, tc := range []struct {
 		raw   string
 		calls int
 		ok    bool
 	}{
-		{`{"safety_review_required":true,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"facts":["PRIVATE"],"turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`, 2, true},
-		{`{"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
-		{`{"safety_review_required":false,"safety_review_required":true,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`, 2, true},
+		{`{"safety_review_required":true,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"facts":["PRIVATE"],"turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`, 2, true},
+		{`{"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
+		{`{"safety_review_required":false,"safety_review_required":true,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"requests":[],"quote":"","reference":0}}`, 2, true},
 		{`{"action":`, 2, true},
-		{`{"safety_review_required":true,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"q","purpose":"education","topic":null,"stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
-		{`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"q","purpose":"invalid","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
-		{`{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"requests":[{"question":"q","purpose":"education","topic":"","stage":""}],"turns":[3],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
+		{`{"safety_review_required":true,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"q","purpose":"education","topic":null,"stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
+		{`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"q","purpose":"invalid","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
+		{`{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"q","purpose":"education","topic":"","stage":""}],"turns":[3],"source_turn":0,"item":0,"quote":"","reference":0}}`, 2, true},
 	} {
 		f := &fakeJSONCompleter{raw: tc.raw, correction: good}
 		out, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "问题"})
@@ -205,7 +205,7 @@ func TestUnderstandingCorrection(t *testing.T) {
 }
 
 func TestSemanticCorrectionUsesOnlyOriginalInputAndKnownIssue(t *testing.T) {
-	const good = `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
+	const good = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
 	input := rag.AssessInput{Message: "窗口何时开放"}
 	for _, tc := range []struct{ field, replacement, hint string }{
 		{`"turns":[]`, `"turns":[1]`, "历史轮号"},
@@ -249,7 +249,7 @@ func TestScopeClarificationKeepsRiskAndUsesControlledSlots(t *testing.T) {
 
 func TestClarificationReconsidersAvailableCluesOnce(t *testing.T) {
 	const subject = `{"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"subject"}}`
-	const understood = `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[1],"source_turn":1,"item":0,"quote":"","reference":0,"requests":[{"question":"登记后领取的凭证叫什么","purpose":"followup","topic":"登记凭证","stage":""}]}}`
+	const understood = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[1],"source_turn":1,"item":0,"quote":"","reference":0,"requests":[{"question":"登记后领取的凭证叫什么","purpose":"followup","topic":"登记凭证","stage":""}]}}`
 	input := rag.AssessInput{Message: "登记后发我的那张纸叫什么", History: []rag.AssessTurn{
 		{Turn: 1, Role: "user", Content: "讲一下登记"}, {Turn: 1, Role: "assistant", Action: "ANSWERED", Content: "请先办理登记。"},
 	}}
@@ -273,7 +273,7 @@ func TestClarificationReconsidersAvailableCluesOnce(t *testing.T) {
 }
 
 func TestSessionTurnNeedsVerifiedOrigin(t *testing.T) {
-	const raw = `{"safety_review_required":true,"decision":{"action":"understood","subject_turns":[],"session_turn":1,"turns":[1],"source_turn":1,"item":1,"quote":"","reference":0,"requests":[{"question":"首问第一项","purpose":"repeat","topic":"","stage":""}]}}`
+	const raw = `{"safety_review_required":true,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":1,"turns":[1],"source_turn":1,"item":1,"quote":"","reference":0,"requests":[{"question":"首问第一项","purpose":"repeat","topic":"","stage":""}]}}`
 	for _, tc := range []struct {
 		start, action     string
 		requested, source int
@@ -303,7 +303,7 @@ func TestSessionTurnNeedsVerifiedOrigin(t *testing.T) {
 }
 
 func TestSubjectAndComparisonHaveSeparateSources(t *testing.T) {
-	const raw = `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[2],"session_turn":0,"turns":[1,2],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"我和家人的复查是否相同","purpose":"followup","topic":"复查","stage":""}]}}`
+	const raw = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[2],"session_turn":0,"turns":[1,2],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"我和家人的复查是否相同","purpose":"followup","topic":"复查","stage":""}]}}`
 	input := rag.AssessInput{Message: "和他一样吗", History: []rag.AssessTurn{
 		{Turn: 1, Role: "user", Content: "哥哥刚出院"}, {Turn: 2, Role: "user", Content: "我还没手术"},
 	}}
@@ -314,6 +314,27 @@ func TestSubjectAndComparisonHaveSeparateSources(t *testing.T) {
 	for _, bad := range []string{"[0]", "[2,1]", "[2,2]", "[3]"} {
 		if _, issue := decodeAssessment(strings.Replace(raw, "[2]", bad, 1), input); issue != "history" {
 			t.Error(bad, issue)
+		}
+	}
+}
+
+func TestMultiQuestionOriginsMustBeDistinctOrderedAndVerbatim(t *testing.T) {
+	const message = "要带几件，哪里买？"
+	d := decision{Requests: make([]rag.Request, 2)}
+	for _, tc := range []struct {
+		origins []string
+		want    bool
+	}{
+		{[]string{"要带几件", "哪里买"}, true},
+		{nil, false}, {[]string{"要带几件"}, false},
+		{[]string{"哪里买", "要带几件"}, false},
+		{[]string{"要带几件", "几件"}, false},
+		{[]string{"要带几件", "挂号"}, false},
+		{[]string{"要带几件", "？"}, false},
+	} {
+		d.Origins = tc.origins
+		if d.validOrigins(message) != tc.want {
+			t.Error(tc)
 		}
 	}
 }

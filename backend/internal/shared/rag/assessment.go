@@ -53,8 +53,11 @@ type AssessInput struct {
 	History      []AssessTurn `json:"history"`
 }
 
+const TaskWaiting = "waiting"
+
 // AssessTurn 的角色、轮号及引用标题来自服务端快照。
 type AssessTurn struct {
+	TaskStatus      string   `json:"task_status,omitempty"`
 	SessionTurn     int      `json:"session_turn,omitempty"`
 	Turn            int      `json:"turn"`
 	Role            string   `json:"role"`
@@ -81,6 +84,7 @@ type Assessment struct {
 	OutOfDomain          bool   `json:"out_of_domain"`
 	ContextSufficient    bool   `json:"context_sufficient"`
 	SourceTurn           int
+	Origins              []string
 	SubjectTurns         []int
 	RelatedTurns         []int  `json:"related_turns"`
 	ResolvedQuestion     string `json:"resolved_question"`

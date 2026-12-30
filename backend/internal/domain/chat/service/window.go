@@ -191,7 +191,8 @@ func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, t
 // conversationState 在同一次请求内由可信记录重建。旧轮保留患者原话，近期才保留助手展示与引文。
 // 本地轮号在预算裁剪后分配，所有阶段共享同一患者顺序，不能把窗口起点冒充会话起点。
 type conversationState struct {
-	sources  map[int][]entity.Reference
+	tasks    map[int]turnTask
+	pending  string
 	messages []*entity.Message
 	start    string
 }
@@ -203,10 +204,10 @@ func buildConversation(history []*entity.Message, budget int) conversationState 
 	}
 	visible := visibleHistory(history)
 	// visibleHistory 已核验相邻消息来自同一轮。只保留引文关联，不在早期患者发言上复制旧答案。
-	byQuestion := make(map[*entity.Message][]entity.Reference)
+	byQuestion := make(map[*entity.Message]*entity.Message)
 	for i, m := range visible {
-		if m.ResultCode == constants.ResultAnswered {
-			byQuestion[visible[i-1]] = m.ReferencedChunks
+		if m.Role == constants.MessageRoleAssistant {
+			byQuestion[visible[i-1]] = m
 		}
 	}
 	// 从新到旧按患者发言计轮，未完成的问答也占一轮。
@@ -223,17 +224,53 @@ func buildConversation(history []*entity.Message, budget int) conversationState 
 	if len(kept) < len(visible) {
 		start = "truncated"
 	}
-	state := conversationState{messages: kept, start: start, sources: make(map[int][]entity.Reference)}
+	state := conversationState{messages: kept, start: start, tasks: make(map[int]turnTask)}
 	turn := 0
 	for _, m := range kept {
 		if m.Role == constants.MessageRoleUser {
 			turn++
-			if refs := byQuestion[m]; len(refs) > 0 {
-				state.sources[turn] = refs
-			}
+			state.tasks[turn] = taskFromReply(byQuestion[m], byQuestion[m] == kept[len(kept)-1])
 		}
 	}
+	if state.tasks[turn].status == rag.TaskWaiting {
+		state.pending = kept[len(kept)-1].Content
+	}
 	return state
+}
+
+// 终态只取实际交付的回复。仅最后一个完整澄清可继续等待补充。
+type turnTask struct {
+	status  string
+	sources []entity.Reference
+}
+
+func taskFromReply(m *entity.Message, latest bool) turnTask {
+	switch {
+	case m == nil:
+		return turnTask{status: "unanswered"}
+	case m.ResultCode == constants.ResultAnswered:
+		return turnTask{status: "answered", sources: m.ReferencedChunks}
+	case m.ResultCode == constants.ResultClarify && latest:
+		return turnTask{status: rag.TaskWaiting}
+	case m.ResultCode == constants.ResultClarify:
+		return turnTask{status: "closed"}
+	case m.RejectReason == constants.RejectReasonNoKnowledge:
+		return turnTask{status: "unsupported"}
+	case m.ResultCode == constants.ResultIntercepted || m.RejectReason == constants.RejectReasonInjection:
+		return turnTask{status: "blocked"}
+	default:
+		return turnTask{status: "unanswered"}
+	}
+}
+
+func (c conversationState) assessTurns() []rag.AssessTurn {
+	out := toAssessTurns(c.messages, c.start)
+	for i, t := range out {
+		if t.Role == constants.MessageRoleUser {
+			out[i].TaskStatus = c.tasks[t.Turn].status
+		}
+	}
+	return out
 }
 
 // 明确的列表、原文和资料号仍走精确定位。普通追问只继承话题相关且与当前人物相符的来源。
@@ -248,7 +285,7 @@ func (c conversationState) inheritedCitations(a rag.Assessment) []rag.Citation {
 		if len(a.SubjectTurns) > 0 && !slices.Contains(a.SubjectTurns, turn) {
 			continue
 		}
-		for _, ref := range c.sources[turn] {
+		for _, ref := range c.tasks[turn].sources {
 			if !seen[ref.ArticleID] {
 				refs = append(refs, citation(ref))
 				seen[ref.ArticleID] = true

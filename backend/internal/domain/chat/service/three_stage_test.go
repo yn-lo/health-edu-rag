@@ -174,3 +174,28 @@ func TestClarificationProgressAfterRetrieval(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationRebuildsOnlyDeliveredTaskStates(t *testing.T) {
+	clarification := &entity.Message{Role: "assistant", Content: clarificationFor("stage"), ResultCode: constants.ResultClarify, SafetyChecked: true}
+	h := []*entity.Message{
+		{Role: "user", Content: "第一个问题"}, clarification,
+		{Role: "user", Content: "第二个问题"}, {Role: "assistant", ResultCode: constants.ResultIntercepted, SafetyChecked: true},
+		{Role: "user", Content: "第三个问题"}, {Role: "assistant", ResultCode: constants.ResultRejected, RejectReason: constants.RejectReasonNoKnowledge, SafetyChecked: true},
+		{Role: "user", Content: "第四个问题"}, clarification,
+	}
+	c := buildConversation(h, 1000)
+	turns := c.assessTurns()
+	if len(turns) != 8 || c.pending != clarification.Content {
+		t.Fatal(turns, c.pending)
+	}
+	for i, want := range []string{"closed", "blocked", "unsupported", rag.TaskWaiting} {
+		if turns[i*2].TaskStatus != want || turns[i*2+1].TaskStatus != "" {
+			t.Fatal(turns)
+		}
+	}
+	h[7] = &entity.Message{Role: "user", Content: "未完成"}
+	c = buildConversation(h, 1000)
+	if c.pending != "" || c.tasks[5].status != "unanswered" || c.tasks[4].status != "unanswered" {
+		t.Fatal(c)
+	}
+}

@@ -25,6 +25,7 @@ type ReviewClaim struct {
 
 // ReviewInput 使用原始患者窗口、已核实的指代与实际引用。复审只传问题类别，不复用旧稿编号。
 type ReviewInput struct {
+	Origins      []string      `json:"origins,omitempty"`
 	HistoryStart string        `json:"history_start"`
 	Selection    *Anchor       `json:"selected_display,omitempty"`
 	Recheck      []string      `json:"recheck,omitempty"`
