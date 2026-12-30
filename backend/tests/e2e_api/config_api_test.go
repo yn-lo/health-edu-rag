@@ -267,6 +267,9 @@ func TestConfigRAG(t *testing.T) {
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusOK)
 		m := parseJSON(t, resp)
+		if m["generation_token_budget"] != float64(32768) {
+			t.Fatalf("unexpected default budget: %v", m)
+		}
 		for _, k := range []string{"chunk_size", "chunk_overlap", "max_chunks", "top_k", "similarity_threshold", "rerank_enabled", "rerank_threshold", "updated_at"} {
 			if _, ok := m[k]; !ok {
 				t.Errorf("missing field %q: %v", k, m)
@@ -275,9 +278,35 @@ func TestConfigRAG(t *testing.T) {
 	})
 
 	t.Run("EP44_DepartmentReadOnly", func(t *testing.T) {
-		resp := doReq(t, "PUT", "/api/staff/config/rag", jsonBody(t, map[string]int{"top_k": 8}), deptToken)
+		resp := doReq(t, "PUT", "/api/staff/config/rag", jsonBody(t, map[string]int{"generation_token_budget": 65536}), deptToken)
 		defer drainAndClose(resp)
 		assertStatus(t, resp, http.StatusForbidden)
+	})
+
+	t.Run("EP44_GenerationBudget", func(t *testing.T) {
+		for _, n := range []int{8191, 131073} {
+			resp := doReq(t, "PUT", "/api/staff/config/rag", jsonBody(t, map[string]int{"generation_token_budget": n}), adminToken)
+			assertStatus(t, resp, http.StatusUnprocessableEntity)
+			drainAndClose(resp)
+		}
+		for _, n := range []int{8192, 131072, 65536} {
+			resp := doReq(t, "PUT", "/api/staff/config/rag", jsonBody(t, map[string]int{"generation_token_budget": n}), adminToken)
+			assertStatus(t, resp, http.StatusOK)
+			drainAndClose(resp)
+			read := doReq(t, "GET", "/api/staff/config/rag", nil, deptToken)
+			assertStatus(t, read, http.StatusOK)
+			m := parseJSON(t, read)
+			drainAndClose(read)
+			if m["generation_token_budget"] != float64(n) {
+				t.Fatalf("after update to %d read %v", n, m)
+			}
+		}
+		patch := doReq(t, "PUT", "/api/staff/config/rag", jsonBody(t, map[string]int{"top_k": 7}), adminToken)
+		defer drainAndClose(patch)
+		assertStatus(t, patch, http.StatusOK)
+		if m := parseJSON(t, patch); m["generation_token_budget"] != float64(65536) {
+			t.Fatalf("unrelated patch changed budget: %v", m)
+		}
 	})
 
 	// EP44: PUT /api/staff/config/rag → 200

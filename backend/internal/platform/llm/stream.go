@@ -13,6 +13,7 @@ import (
 
 	"github.com/sashabaranov/go-openai"
 
+	"health-edu-rag/internal/shared/constants"
 	"health-edu-rag/internal/shared/mask"
 )
 
@@ -189,11 +190,9 @@ func newDataNonce() string {
 	return hex.EncodeToString(b[:])
 }
 
-// maxContextRunes 检索切片拼接后的最大 rune 数（最后一道防线）。
-// 主预算由 chat 域按 token 计算（constants.TokenBudgetGenerate，含提示词/历史/切片）；
-// 此处只防御绕过预算的调用方。按 rune 而非字节截断，避免切碎多字节字符。
-// 32K rune ≈ 48KB ≈ 中文 20K tokens——正常情况下永远到不了，到不了即说明上游预算失效。
-const maxContextRunes = 32 * 1024
+// 主预算由 chat 按每轮配置计算。此处按估算器中每个拉丁字母 0.25 Token 的比例
+// 限制异常大输入，避免旧的固定字符数截断可配置范围内的资料。
+const maxContextRunes = 4 * constants.MaxGenerationTokenBudget
 
 // buildChatMessages 构造聊天请求消息序列：系统提示 + 参考资料（独立消息）+ 历史 + 当前问题。
 // 安全约束（P0 防 Prompt Injection）：检索切片不得拼入 system 消息——

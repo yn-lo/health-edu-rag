@@ -63,8 +63,8 @@ func trimHistoryForTokens(history []*entity.Message, currentQuery string, budget
 
 // generationBudget 返回「历史 + 切片」可用的 token 预算：总预算扣除提示词与当前问题。
 // 提示词体积不可控（管理员可配 4K 字人格 + 代码护栏），必须从预算里扣，不能只看历史与切片。
-func generationBudget(systemPrompt, currentQuery string) int {
-	budget := constants.TokenBudgetGenerate - estimateTokens(systemPrompt) - estimateTokens(currentQuery)
+func generationBudget(limit int, systemPrompt, currentQuery string) int {
+	budget := limit - estimateTokens(systemPrompt) - estimateTokens(currentQuery)
 	return max(budget, 0)
 }
 

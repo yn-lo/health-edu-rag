@@ -715,6 +715,10 @@ func (w *mockSSEWriter) noticeKinds() []string {
 // 测试辅助
 // ============================================================================
 
+func testGenerationBudget(context.Context) (int, error) {
+	return constants.DefaultGenerationTokenBudget, nil
+}
+
 // newTestChatSendService 构造测试用 ChatSendService，所有依赖均为内存 mock。
 func newTestChatSendService(
 	t *testing.T,
@@ -738,6 +742,7 @@ func newTestChatSendService(
 		locker, tx, nil, // ring=nil -> 匿名退化为单轮（无历史）
 		nil, // turns=nil -> 不启用请求幂等（与修复前行为一致）
 		nil, // promptProvider=nil -> 降级为代码默认人格 + 代码护栏
+		testGenerationBudget,
 		false,
 	)
 }

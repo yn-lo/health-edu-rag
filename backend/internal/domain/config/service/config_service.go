@@ -18,7 +18,7 @@ import (
 
 // config 缓存 key（FIX-6：单例配置 cache-aside）。
 const (
-	cacheKeyRAGConfig      = "health-edu-rag:config:rag"
+	cacheKeyRAGConfig      = "health-edu-rag:config:rag:v2"
 	cacheKeyBrandConfig    = "health-edu-rag:config:brand"
 	cacheKeySafetyMessages = "health-edu-rag:config:safety_messages"
 	cacheTTL               = 5 * time.Minute

@@ -52,6 +52,12 @@ func (s *ChatSendService) stageRAG(
 	if err != nil {
 		return err
 	}
+	st.generationTokenBudget, err = s.inputBudget(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "chat: generation budget unavailable", "err", err)
+		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
+			constants.RejectReasonRetrievalError)
+	}
 	chunks, err := s.answerEvidence(ctx, in, sess, out, st, assessment, snapshot, prompt+plan)
 	if err != nil {
 		slog.ErrorContext(ctx, "chat: answer evidence unavailable", "err", err)
@@ -125,7 +131,8 @@ func (s *ChatSendService) generateReviewed(
 				return err
 			}
 			prompt += revisionPrompt
-			if generationBudget(prompt+plan, in.Message) >= estimateHistoryTokens(snapshot, "")+evidenceCost(chunks) {
+			budget := generationBudget(st.generationTokenBudget, prompt+plan, in.Message)
+			if budget >= estimateHistoryTokens(snapshot, "")+evidenceCost(chunks) {
 				slog.InfoContext(ctx, "chat: revise draft", "issue", verdict.Issue, "count", len(verdict.Revisions))
 				continue
 			}
@@ -304,7 +311,7 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 	if err != nil {
 		return nil, err
 	}
-	budget := generationBudget(prompt, in.Message)
+	budget := generationBudget(st.generationTokenBudget, prompt, in.Message)
 	budget -= estimateHistoryTokens(history, "")
 	trimmed := trimChunksForTokens(chunks, budget)
 	if len(trimmed) == 0 {

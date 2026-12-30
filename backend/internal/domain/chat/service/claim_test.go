@@ -12,7 +12,7 @@ import (
 
 func TestRecallVisibleSourcesAndCheckVersions(t *testing.T) {
 	dept := int64(3)
-	st := &ragStreamState{}
+	st := &ragStreamState{generationTokenBudget: constants.DefaultGenerationTokenBudget}
 	a := rag.Assessment{SourceTurn: 1, RelatedTurns: []int{1}, StandaloneQuery: "办理地点", Requests: []rag.Request{{Purpose: "followup", Question: "办理地点"}}}
 	ref := entity.Reference{ArticleID: "8", ArticleVersion: 2, Content: "已展示的引文"}
 	h := downstreamWindow([]*entity.Message{{Role: "user", Content: "怎么预约"}, {Role: "assistant", Content: "旧答复", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{ref}}}, &a, st)

@@ -157,13 +157,36 @@ test('退回时绑定已审阅的版本，版本冲突后返回列表重新审�
   expect(root.querySelector('textarea')).toBeNull()
 })
 
-const rag = { chunk_size: 500, chunk_overlap: 50, max_chunks: 10, top_k: 5, similarity_threshold: 0.5, rerank_enabled: true, rerank_threshold: 0.5, updated_at: '2026-01-01' }
+const rag = { generation_token_budget: 32768, chunk_size: 500, chunk_overlap: 50, max_chunks: 10, top_k: 5, similarity_threshold: 0.5, rerank_enabled: true, rerank_threshold: 0.5, updated_at: '2026-01-01' }
 test('科室管理员只读全院检索设置', async () => {
   vi.spyOn(config, 'getRAGConfig').mockResolvedValue(rag)
   const { root } = await mount(Rag)
   await vi.waitFor(() => expect(root.textContent).toContain('只读'))
   expect(root.querySelector('input')).toBeNull()
+  expect(root.textContent).toContain('生成输入预算')
+  expect(root.textContent).toContain('32768')
   expect(root.textContent).not.toContain('保存全院设置')
+})
+
+test('生成预算仅接受范围内的整数，确认后单独提交', async () => {
+  vi.spyOn(config, 'getRAGConfig').mockResolvedValue(rag)
+  const update = vi.spyOn(config, 'updateRAGConfig').mockResolvedValue({ ...rag, generation_token_budget: 65536 })
+  const { root } = await mount(Rag, 'SUPER_ADMIN')
+  await vi.waitFor(() => expect(root.querySelector('[aria-label="生成输入预算"]')).toBeTruthy())
+  const input = root.querySelector<HTMLInputElement>('[aria-label="生成输入预算"]')!
+  const save = root.querySelector<HTMLButtonElement>('.staff-save button')!
+  expect(input.value).toBe('32768')
+  for (const value of ['', '8191', '8192.5', '131073', '65536']) {
+    input.value = value
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(save.disabled).toBe(value !== '65536')
+  }
+  save.click()
+  expect(update).not.toHaveBeenCalled()
+  useDsDialog().confirm()
+  await vi.waitFor(() => expect(update).toHaveBeenCalledWith({ generation_token_budget: 65536 }))
+  expect(save.disabled).toBe(true)
 })
 
 test('检索加载失败禁止保存，重试成功后只提交确认过的修改', async () => {

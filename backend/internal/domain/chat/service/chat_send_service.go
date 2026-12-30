@@ -90,6 +90,7 @@ type ChatSendService struct {
 	outputReviewer rag.OutputReviewer // 所有生成正文均需审核
 	knowledge      rag.KnowledgeSearcher
 	llm            llm.Streamer
+	inputBudget    func(context.Context) (int, error)
 	promptProvider rag.SystemPromptProvider // 可为 nil：降级为代码默认人格
 	conv           ConversationPort
 	msg            MessagePort
@@ -173,6 +174,7 @@ func NewChatSendService(
 	ring ringStore,
 	turns TurnRegistry,
 	promptProvider rag.SystemPromptProvider,
+	inputBudget func(context.Context) (int, error),
 	clarificationEnabled bool,
 ) *ChatSendService {
 	return &ChatSendService{
@@ -181,7 +183,8 @@ func NewChatSendService(
 		llm:  llmStreamer,
 		conv: conv, msg: msg, crisis: crisis, crisisNotifier: crisisNotifier,
 		locker: locker, tx: tx, ring: ring, turns: turns,
-		promptProvider: promptProvider, clarificationEnabled: clarificationEnabled,
+		promptProvider: promptProvider, inputBudget: inputBudget,
+		clarificationEnabled: clarificationEnabled,
 	}
 }
 
@@ -280,7 +283,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v22")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v23")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -322,7 +325,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	if s.clarificationEnabled && lastAssistantWasClarification(history) {
 		st.previousClarification = history[len(history)-1].Content
 	}
-	budget := generationBudget("", in.Message) - decisionOverhead
+	budget := decisionTokenBudget - estimateTokens(in.Message) - decisionOverhead
 	history, st.historyStart = boundHistory(history, budget/2)
 	input := rag.AssessInput{HistoryStart: st.historyStart, Message: in.Message,
 		Department: sess.DeptName, History: toAssessTurns(history)}
@@ -515,6 +518,9 @@ func assessmentCrisisKeywords(a rag.Assessment) []string {
 	}
 	return []string{llmSelfHarmMarker}
 }
+
+// 安全审查和会话理解的历史窗口独立于回答生成预算。
+const decisionTokenBudget = 16000
 
 // decisionOverhead 留出判定指令、风险字段和 JSON 封装的估算空间。
 const decisionOverhead = 4500

@@ -59,6 +59,15 @@ func (s *ConfigService) GetRAGConfig(ctx context.Context) (*RAGConfigResponse, e
 	return &resp, nil
 }
 
+// GenerationTokenBudget 供问答在每轮生成前读取全院预算。
+func (s *ConfigService) GenerationTokenBudget(ctx context.Context) (int, error) {
+	cfg, err := s.GetRAGConfig(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return cfg.GenerationTokenBudget, nil
+}
+
 // UpdateRAGConfig 更新 RAG 配置。范围校验失败返回 422（REQ-CONFIG-007）。
 // FIX-6: 更新成功后失效 Redis 缓存。
 func (s *ConfigService) UpdateRAGConfig(ctx context.Context, req UpdateRAGConfigRequest) (*RAGConfigResponse, error) {

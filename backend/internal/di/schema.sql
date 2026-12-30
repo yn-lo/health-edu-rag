@@ -440,6 +440,10 @@ CREATE TABLE IF NOT EXISTS rag_configs (
     CONSTRAINT rag_rerank_threshold_chk CHECK (rerank_threshold BETWEEN 0 AND 1)
 );
 
+-- 生成输入预算用于提示词、问题、会话历史与参考资料。
+ALTER TABLE rag_configs ADD COLUMN IF NOT EXISTS generation_token_budget INT NOT NULL DEFAULT 32768
+    CONSTRAINT rag_generation_token_budget_chk CHECK (generation_token_budget BETWEEN 8192 AND 131072);
+
 -- 对已有库的增量同步：移除已废弃的 diversity_factor（幂等）。
 ALTER TABLE rag_configs DROP COLUMN IF EXISTS diversity_factor;
 -- 对已有库的增量同步：移除已废弃的 ood_threshold（纯向量单闸后不再需要 OOD 检测，幂等）。

@@ -41,7 +41,7 @@ func newTestChatSendServiceWithAssessor(
 		conv, msg, crisis, &noopCrisisNotifier{},
 		locker, tx, nil, // ring=nil
 		nil, // turns=nil
-		nil, false,
+		nil, testGenerationBudget, false,
 	)
 }
 

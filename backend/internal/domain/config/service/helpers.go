@@ -143,6 +143,12 @@ func validateSafetyRuleFields(name, category, pattern, action, replacement strin
 
 func validateRAGConfig(req UpdateRAGConfigRequest) error {
 	if err := checkIntRange(
+		req.GenerationTokenBudget, constants.MinGenerationTokenBudget, constants.MaxGenerationTokenBudget,
+		"CONFIG_RAG_GENERATION_TOKEN_BUDGET_RANGE", "生成输入预算范围 8192-131072 Token",
+	); err != nil {
+		return err
+	}
+	if err := checkIntRange(
 		req.ChunkSize, entity.ChunkSizeMin, entity.ChunkSizeMax,
 		"CONFIG_RAG_CHUNK_SIZE_RANGE", "chunk_size 范围 200-2000",
 	); err != nil {
@@ -196,6 +202,9 @@ func checkFloatRange(v *float64, hi float64, code, msg string) error {
 }
 
 func applyRAGPatch(c *entity.RAGConfig, req UpdateRAGConfigRequest) {
+	if req.GenerationTokenBudget != nil {
+		c.GenerationTokenBudget = *req.GenerationTokenBudget
+	}
 	if req.ChunkSize != nil {
 		c.ChunkSize = *req.ChunkSize
 	}

@@ -36,6 +36,7 @@ func writeTurnResult(
 
 // 草稿仅在生成阶段存活，任何清理路径都不能取得草稿。
 type ragStreamState struct {
+	generationTokenBudget      int // 初稿和重写共用本轮快照。
 	previousClarification      string
 	historyStart               string
 	display                    *rag.AssessTurn

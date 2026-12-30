@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { BookSearch, Layers, ListFilter } from '@lucide/vue'
+import { BookSearch, Layers, ListFilter, MessagesSquare } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { useDsDialog, useDsToast } from '@/shared/composables'
 import { AppHeader } from '@/shared/components'
@@ -20,15 +20,18 @@ const saving = ref(false)
 const original = ref<RAGConfig>()
 const form = ref<RAGConfig>()
 const sections = [
-  { title: '资料切分', fields: [
+  { title: '资料切分', icon: Layers, fields: [
     { key: 'chunk_size', label: '每段字符数', hint: '单段资料的长度上限' },
     { key: 'chunk_overlap', label: '重叠字符数', hint: '相邻段落重复保留的文字长度' },
   ] },
-  { title: '检索与排序', fields: [
+  { title: '检索与排序', icon: ListFilter, fields: [
     { key: 'top_k', label: '候选数量', hint: '向量检索选出的候选段落数' },
     { key: 'max_chunks', label: '最大片段数', hint: '单次检索返回的片段上限' },
     { key: 'similarity_threshold', label: '相似度阈值', hint: '用于过滤匹配度低的片段' },
     { key: 'rerank_threshold', label: '重排阈值', hint: '启用重排时过滤低分结果' },
+  ] },
+  { title: '回答生成', icon: MessagesSquare, fields: [
+    { key: 'generation_token_budget', label: '生成输入预算', hint: '默认 32K（32768 Token）' },
   ] },
 ] as const
 
@@ -112,7 +115,7 @@ onMounted(load)
         </div>
       </section>
       <section v-for="section in sections" :key="section.title">
-        <h2 class="staff-group-title"><component :is="section.title === '资料切分' ? Layers : ListFilter" :size="18" />{{ section.title }}</h2>
+        <h2 class="staff-group-title"><component :is="section.icon" :size="18" />{{ section.title }}</h2>
         <div class="staff-panel staff-numbers">
           <label v-for="field in section.fields" :key="field.key" class="staff-row">
             <span class="grow">
@@ -122,9 +125,11 @@ onMounted(load)
             </span>
             <input
               v-if="editable" v-model.number="form[field.key]" :aria-label="field.label" class="ds-input max-w-24 text-center" type="number"
-              :step="RAG_LIMITS[field.key].max === 1 ? 'any' : 1" inputmode="decimal" :disabled="saving"
+              :min="RAG_LIMITS[field.key].min" :max="RAG_LIMITS[field.key].max"
+              :step="RAG_LIMITS[field.key].max === 1 ? 'any' : 1"
+              :inputmode="RAG_LIMITS[field.key].max === 1 ? 'decimal' : 'numeric'" :disabled="saving"
             >
-            <span v-else>{{ form[field.key] }}</span>
+            <span v-else class="shrink-0 whitespace-nowrap">{{ form[field.key] }}</span>
           </label>
           <label v-if="section.title === '检索与排序'" class="staff-row">
             <span class="grow">结果重排</span>
@@ -135,6 +140,9 @@ onMounted(load)
             <span v-else>{{ form.rerank_enabled ? '已开启' : '已关闭' }}</span>
           </label>
         </div>
+        <p v-if="section.title === '回答生成'" class="staff-meta">
+          提示词、问题、对话历史和参考资料共用预算。优先提供全文，放不下时选取相关章节或片段。请为模型输出预留空间。
+        </p>
       </section>
       <template v-if="editable">
         <p v-for="error in changes.errors" :key="error" class="staff-urgent">{{ error }}</p>

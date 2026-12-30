@@ -127,6 +127,7 @@ export interface SafetyRuleUpdateRequest {
 
 /** RAG 配置响应（单例） */
 export interface RAGConfig {
+  generation_token_budget: number;
   chunk_size: number;
   chunk_overlap: number;
   max_chunks: number;
@@ -139,6 +140,7 @@ export interface RAGConfig {
 
 /** 更新 RAG 配置请求 */
 export interface RAGConfigUpdateRequest {
+  generation_token_budget?: number;
   chunk_size?: number;
   chunk_overlap?: number;
   max_chunks?: number;
@@ -150,6 +152,7 @@ export interface RAGConfigUpdateRequest {
 
 /** RAG 参数范围（与后端 entity.go 一致，用于前端校验提示） */
 export const RAG_LIMITS = {
+  generation_token_budget: { min: 8192, max: 131072 },
   chunk_size: { min: 200, max: 2000 },
   chunk_overlap: { min: 0, max: 500 },
   max_chunks: { min: 1, max: 50 },

@@ -177,25 +177,27 @@ func toSafetyRuleResponse(r *entity.SafetyRule) SafetyRuleResponse {
 
 // UpdateRAGConfigRequest 更新 RAG 配置请求。所有字段可选。
 type UpdateRAGConfigRequest struct {
-	ChunkSize           *int     `json:"chunk_size,omitempty"`
-	ChunkOverlap        *int     `json:"chunk_overlap,omitempty"`
-	MaxChunks           *int     `json:"max_chunks,omitempty"`
-	TopK                *int     `json:"top_k,omitempty"`
-	SimilarityThreshold *float64 `json:"similarity_threshold,omitempty"`
-	RerankEnabled       *bool    `json:"rerank_enabled,omitempty"`
-	RerankThreshold     *float64 `json:"rerank_threshold,omitempty"`
+	GenerationTokenBudget *int     `json:"generation_token_budget,omitempty"`
+	ChunkSize             *int     `json:"chunk_size,omitempty"`
+	ChunkOverlap          *int     `json:"chunk_overlap,omitempty"`
+	MaxChunks             *int     `json:"max_chunks,omitempty"`
+	TopK                  *int     `json:"top_k,omitempty"`
+	SimilarityThreshold   *float64 `json:"similarity_threshold,omitempty"`
+	RerankEnabled         *bool    `json:"rerank_enabled,omitempty"`
+	RerankThreshold       *float64 `json:"rerank_threshold,omitempty"`
 }
 
 // RAGConfigResponse RAG 配置响应。
 type RAGConfigResponse struct {
-	ChunkSize           int       `json:"chunk_size"`
-	ChunkOverlap        int       `json:"chunk_overlap"`
-	MaxChunks           int       `json:"max_chunks"`
-	TopK                int       `json:"top_k"`
-	SimilarityThreshold float64   `json:"similarity_threshold"`
-	RerankEnabled       bool      `json:"rerank_enabled"`
-	RerankThreshold     float64   `json:"rerank_threshold"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	GenerationTokenBudget int       `json:"generation_token_budget"`
+	ChunkSize             int       `json:"chunk_size"`
+	ChunkOverlap          int       `json:"chunk_overlap"`
+	MaxChunks             int       `json:"max_chunks"`
+	TopK                  int       `json:"top_k"`
+	SimilarityThreshold   float64   `json:"similarity_threshold"`
+	RerankEnabled         bool      `json:"rerank_enabled"`
+	RerankThreshold       float64   `json:"rerank_threshold"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 func toRAGConfigResponse(c *entity.RAGConfig) RAGConfigResponse {
@@ -203,14 +205,15 @@ func toRAGConfigResponse(c *entity.RAGConfig) RAGConfigResponse {
 		return RAGConfigResponse{}
 	}
 	return RAGConfigResponse{
-		ChunkSize:           c.ChunkSize,
-		ChunkOverlap:        c.ChunkOverlap,
-		MaxChunks:           c.MaxChunks,
-		TopK:                c.TopK,
-		SimilarityThreshold: c.SimilarityThreshold,
-		RerankEnabled:       c.RerankEnabled,
-		RerankThreshold:     c.RerankThreshold,
-		UpdatedAt:           c.UpdatedAt,
+		GenerationTokenBudget: c.GenerationTokenBudget,
+		ChunkSize:             c.ChunkSize,
+		ChunkOverlap:          c.ChunkOverlap,
+		MaxChunks:             c.MaxChunks,
+		TopK:                  c.TopK,
+		SimilarityThreshold:   c.SimilarityThreshold,
+		RerankEnabled:         c.RerankEnabled,
+		RerankThreshold:       c.RerankThreshold,
+		UpdatedAt:             c.UpdatedAt,
 	}
 }
 

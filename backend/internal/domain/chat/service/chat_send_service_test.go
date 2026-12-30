@@ -477,15 +477,15 @@ func TestGenerationBudget(t *testing.T) {
 	t.Run("扣除提示词与问题", func(t *testing.T) {
 		prompt := string(make([]rune, 1000)) // '\x00' → 500 token
 		query := "test"                      // 1 token
-		got := generationBudget(prompt, query)
-		if want := constants.TokenBudgetGenerate - 501; got != want {
+		got := generationBudget(constants.DefaultGenerationTokenBudget, prompt, query)
+		if want := constants.DefaultGenerationTokenBudget - 501; got != want {
 			t.Errorf("期望 %d，实际 %d", want, got)
 		}
 	})
 
 	t.Run("提示词超出预算时不能继续分配片段", func(t *testing.T) {
 		// 40000 rune ≈ 20000 token > 预算 → 必须收敛到下限而不是负数
-		got := generationBudget(string(make([]rune, 40000)), "test")
+		got := generationBudget(16000, string(make([]rune, 40000)), "test")
 		if got != 0 {
 			t.Errorf("期望下限 %d，实际 %d", 0, got)
 		}

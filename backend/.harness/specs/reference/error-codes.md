@@ -171,6 +171,7 @@ owner: backend-team
 ### RAG 参数
 | 错误码 | HTTP | 说明 |
 |--------|------|------|
+| `CONFIG_RAG_GENERATION_TOKEN_BUDGET_RANGE` | 422 | generation_token_budget 范围 8192-131072 |
 | `CONFIG_RAG_CHUNK_SIZE_RANGE` | 422 | chunk_size 范围 200-2000 |
 | `CONFIG_RAG_CHUNK_OVERLAP_RANGE` | 422 | chunk_overlap 范围 0-500 |
 | `CONFIG_RAG_OVERLAP_TOO_LARGE` | 422 | chunk_overlap 必须小于 chunk_size |

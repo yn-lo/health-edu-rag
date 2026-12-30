@@ -309,7 +309,8 @@ func buildChatRouter(
 		deptResolver, inputSafety, outputSafety, safetyReviewer, assessor, outputReviewer, knowledgeSearcher,
 		llmClient,
 		conversationRepo, messageRepo, crisisRepo, crisisNotifier,
-		infra.Locker, infra.TxMgr, ring, turnRegistry, promptProvider, chatCfg.ClarificationEnabled,
+		infra.Locker, infra.TxMgr, ring, turnRegistry, promptProvider,
+		configSvc.GenerationTokenBudget, chatCfg.ClarificationEnabled,
 	)
 	convSvc := chatservice.NewConversationService(chunkRepo, conversationRepo, messageRepo)
 	crisisSvc := chatservice.NewCrisisService(crisisRepo)

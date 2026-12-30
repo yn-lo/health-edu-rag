@@ -164,7 +164,7 @@ func TestRepeatSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
 		for _, available := range []bool{false, true} {
 			a := rag.Assessment{StandaloneQuery: "复述第二条", Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "周一"},
 				Requests: []rag.Request{{Purpose: purpose, Question: "第二条是什么"}}}
-			st := &ragStreamState{}
+			st := &ragStreamState{generationTokenBudget: constants.DefaultGenerationTokenBudget}
 			history := downstreamWindow([]*entity.Message{{Role: "user", Content: "列两条"},
 				{Role: "assistant", ResultCode: constants.ResultAnswered, Content: "1. 携带证件[资料1]\n2. 周一开放[资料1]"}}, &a, st)
 			k := &mockKnowledgeSearcher{}
@@ -207,7 +207,7 @@ func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
 				calls++
 				m.rawDraft = strings.Replace(matched, "周一开放", "错误原稿", 1)
 				if tc.name == "over budget" {
-					m.rawDraft = strings.Replace(m.rawDraft, "错误原稿", strings.Repeat("错误原稿", constants.TokenBudgetGenerate/4), 1)
+					m.rawDraft = strings.Replace(m.rawDraft, "错误原稿", strings.Repeat("错误原稿", constants.DefaultGenerationTokenBudget/4), 1)
 				}
 				if calls > 1 {
 					if tc.name == "source changed" {
@@ -218,6 +218,12 @@ func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
 			}
 			msg := &mockMessagePort{}
 			s := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, m, k, &mockConversationPort{}, msg, &mockCrisisPort{})
+			s.inputBudget = func(context.Context) (int, error) {
+				if calls != 0 {
+					t.Fatal("revision reloaded the generation budget")
+				}
+				return constants.DefaultGenerationTokenBudget, nil
+			}
 			out := &mockSSEWriter{}
 			if err := s.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
 				t.Fatal(err)

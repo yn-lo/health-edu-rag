@@ -216,5 +216,7 @@ func ComposeSystemPrompt(persona string) string {
 
 // Token 预算阈值（REQ-CHAT-006-A）。
 const (
-	TokenBudgetGenerate = 16000 // 生成场景 token 上限
+	DefaultGenerationTokenBudget = 32 * 1024
+	MinGenerationTokenBudget     = 8 * 1024
+	MaxGenerationTokenBudget     = 128 * 1024
 )
