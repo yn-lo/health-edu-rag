@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -72,7 +71,7 @@ func (s *ChatSendService) stageRAG(
 	return s.generateReviewed(ctx, in, sess, out, st, assessment, snapshot, chunks, prompt, plan)
 }
 
-// 仅在审核明确指出可修正问题时重试一次，两次生成与审核共享同一截止时间。
+// 任务错位或审核指出可修正问题时共用一次重试，生成与审核共享同一截止时间。
 func (s *ChatSendService) generateReviewed(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
 	assessment rag.Assessment, snapshot []*entity.Message, chunks []rag.Chunk, prompt, plan string,
@@ -82,6 +81,7 @@ func (s *ChatSendService) generateReviewed(
 	s.writeStage(ctx, out, StageComposing)
 	docs := articleDocuments(chunks)
 	review := reviewContext(in.Message, st, assessment.Anchor, snapshot)
+	retry := draftRetry{budget: st.generationTokenBudget, question: in.Message, history: snapshot, chunks: chunks}
 	for attempt := 1; ; attempt++ {
 		started := time.Now()
 		body, err := s.generate(work, prompt, in.Message, assessment, snapshot, docs, plan)
@@ -95,6 +95,11 @@ func (s *ChatSendService) generateReviewed(
 			return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
 		}
 		draft, reason := s.validateDraft(work, body, assessment, chunks)
+		if retry.correctTasks(attempt, draft, prompt, plan) {
+			prompt += taskCorrection
+			slog.InfoContext(ctx, "chat: regenerate misaligned tasks")
+			continue
+		}
 		if reason != "" {
 			slog.InfoContext(ctx, "chat: draft stopped", "reason", reason, "attempt", attempt)
 			return s.finalizeRejection(ctx, sess, st, out, s.draftStopMessage(reason, st, draft), reason)
@@ -106,7 +111,7 @@ func (s *ChatSendService) generateReviewed(
 		}
 		slog.InfoContext(ctx, "chat: claim review", "claims", len(draft.claims),
 			"passages", len(draft.used), "attempt", attempt)
-		if attempt == 1 {
+		if len(review.Recheck) == 0 {
 			s.writeStage(ctx, out, StageReviewing)
 		}
 		started = time.Now()
@@ -126,19 +131,16 @@ func (s *ChatSendService) generateReviewed(
 		if verdict.Pass() {
 			return s.verifyVersionsAndSend(ctx, sess, st, out, final, toEntityRefs(cited))
 		}
-		if attempt == 1 && len(verdict.Revisions) > 0 {
-			plan, err = planForDraft(assessment, &revision{Draft: json.RawMessage(body), Issues: verdict.Revisions})
-			if err != nil {
-				return err
-			}
+		next, err := retry.revisionPlan(attempt, prompt, assessment, body, verdict)
+		if err != nil {
+			return err
+		}
+		if next != "" {
 			review.Recheck = verdict.RecheckTypes()
 			prompt += revisionPrompt
-			budget := generationBudget(st.generationTokenBudget, prompt+plan, in.Message)
-			if budget >= estimateHistoryTokens(snapshot, "")+evidenceCost(chunks) {
-				slog.InfoContext(ctx, "chat: revise draft", "issue", verdict.Issue, "count", len(verdict.Revisions))
-				continue
-			}
-			slog.InfoContext(ctx, "chat: revision exceeds budget")
+			plan = next
+			slog.InfoContext(ctx, "chat: revise draft", "issue", verdict.Issue, "count", len(verdict.Revisions))
+			continue
 		}
 		slog.InfoContext(ctx, "chat: answer rejected by safety review", "issue", verdict.Issue, "attempt", attempt)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
@@ -194,7 +196,7 @@ func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query stri
 	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
 		ContextChunks:    evidence,
-		Schema:           draftSchema,
+		Schema:           fmt.Sprintf(draftSchema, len(assessment.Requests)),
 		ResolvedQuestion: assessment.ResolvedQuestion, Plan: plan,
 	})
 	if err != nil {
@@ -323,7 +325,7 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 		return nil, err
 	}
 	budget := generationBudget(st.generationTokenBudget, prompt, in.Message)
-	budget -= estimateHistoryTokens(history, "")
+	budget -= generationHistoryCost(history)
 	trimmed := trimChunksForTokens(chunks, budget)
 	if len(trimmed) == 0 {
 		return nil, errors.New("no room for supplementary evidence")

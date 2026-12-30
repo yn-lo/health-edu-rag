@@ -226,7 +226,7 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 			if err != nil {
 				panic(err)
 			}
-			ch <- llm.StreamChunk{Token: `{"items":[{"state":"answered","patient_status":"not_applicable","claims":` + string(body) + `}]}`}
+			ch <- llm.StreamChunk{Token: `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":` + string(body) + `}]}`}
 		}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}

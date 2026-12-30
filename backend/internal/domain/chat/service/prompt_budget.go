@@ -54,6 +54,14 @@ func estimateHistoryTokens(history []*entity.Message, currentQuery string) int {
 	return total
 }
 
+func generationHistoryCost(history []*entity.Message) int {
+	total := 0
+	for _, m := range history {
+		total += estimateTokens("历史 " + m.Role + " " + strconv.Quote(m.Content))
+	}
+	return total
+}
+
 // trimHistoryForTokens 按患者提问逐轮丢弃最早历史，始终保留本轮问题。
 func trimHistoryForTokens(history []*entity.Message, currentQuery string, budget int) []*entity.Message {
 	for len(history) > 0 && estimateHistoryTokens(history, currentQuery) > budget {

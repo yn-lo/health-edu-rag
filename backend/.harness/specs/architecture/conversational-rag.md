@@ -36,7 +36,7 @@ owner: backend-team
 
 按历史指定来源、补检和首检命中顺序排列候选文章。同篇同版只批量读取一次已发布的有效原文，核实命中片段仍在。全院生成输入预算 generation_token_budget 默认 32768 Token，允许 8192 至 131072。超级管理员在知识检索页修改，科室管理员只读。每轮初稿与修正使用同一预算快照，按估算扣除提示词、计划、问题和历史。先保留预算内的直接命中，再按候选顺序优先展开全文。全文放不下时依次尝试完整命中章节、同节相邻段、原命中。无标题时跳过整节扩展。每篇在生成上下文中只出现一组，组内保留全局唯一的可引用片段号。审核只读取实际引用的片段。可用原文未覆盖必要条件时，收窄或停笔。
 
-生成模型接收本轮原话、脱敏原始患者窗口、需要的助手历史、计划及本轮片段。保留生成模型配置。使用严格 JSON Schema（internal/domain/chat/service/draft.schema.json）输出 items 数组，按请求顺序逐项生成。每项固定输出 state、patient_status 和 claims。一般资料用 answered、not_applicable 和 fact 陈述。个人许可类只接受 conditional 下的一条 prerequisite 陈述，患者条件标为 met、unmet 或 unknown，后两种由服务端附加核实提示。每条陈述须有文本 text 和非空片段号数组 refs。模型不能自行生成引用标记。conditional 只解释条件，禁止先无条件许可再追加限制。needs_context 与 unsupported 使用 not_applicable 和空 claims，只给受控缺口，不为缺口伪造引用。Go 统一处理无正文终态与部分回答。原样复述必须与实际展示片段一致，允许引用重新编号。来源不支持时不能原样重发错误。
+生成端把脱敏历史按角色逐条引用为背景，最后明确本轮原话与任务。历史不形成新的待答消息。保留生成模型配置。使用严格 JSON Schema（internal/domain/chat/service/draft.schema.json.tmpl）把 items 数组长度固定为本轮请求数。每项必须返回按顺序分配的 task_id。数量或编号错位时在原预算内只重试一次，不回传错稿，与审核修订共用一次重试机会。一般资料用 answered、not_applicable 和 fact 陈述。个人许可类只接受 conditional 下的一条 prerequisite 陈述，患者条件标为 met、unmet 或 unknown，后两种由服务端附加核实提示。每条陈述须有文本 text 和非空片段号数组 refs。模型不能自行生成引用标记。conditional 只解释条件，禁止先无条件许可再追加限制。needs_context 仅附受控的 missing 和 progress。unsupported 使用 not_applicable 和空 claims。Go 统一处理无正文终态与部分回答。原样复述必须与实际展示片段一致，允许引用重新编号。来源不支持时不能原样重发错误。
 
 Go 校验输出结构、题项对应、内部通道、引用及本地安全限制。保留结论到原片段映射，按实际引用合并为对外文章序号。Go 为每条陈述分配 id，将片段按首次使用顺序重排，审核中的 refs 对应这个序列。患者端保留文章级编号，同篇只合并真正用到的片段，原文间断保留标志。无引用、非法编号、截断和格式错误均关闭生成正文路径。
 

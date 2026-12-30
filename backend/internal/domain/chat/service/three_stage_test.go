@@ -61,18 +61,18 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 
 func TestStructuredDraftGuard(t *testing.T) {
 	for _, tc := range []struct{ purpose, raw, reason string }{
-		{"permission", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"可以。","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
-		{"permission", `{"items":[{"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","text":"需先满足条件。","refs":[1]}]}]}`, ""},
-		{"education", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[{"kind":"fact","text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.RejectReasonClarify},
-		{"education", `{"items":[{"state":"needs_context","missing":"subject","progress":false}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"needs_context","missing":"患者原话","progress":false}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"needs_context","missing":"stage","progress":false,"claims":[]}]}`, constants.RejectReasonReviewRejected},
-		{"repeat", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
-		{"repeat", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项","refs":[3]}]}]}`, ""},
-		{"education", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"<think>泄漏","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"state":"unsupported","state":"answered","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonReviewRejected},
+		{"permission", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"可以。","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"permission", `{"items":[{"task_id":1,"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","text":"需先满足条件。","refs":[1]}]}]}`, ""},
+		{"education", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"task_id":1,"state":"unsupported","patient_status":"not_applicable","claims":[{"kind":"fact","text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false}]}`, constants.RejectReasonClarify},
+		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"subject","progress":false}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"患者原话","progress":false}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false,"claims":[]}]}`, constants.RejectReasonReviewRejected},
+		{"repeat", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"repeat", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项","refs":[3]}]}]}`, ""},
+		{"education", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"<think>泄漏","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"education", `{"items":[{"task_id":1,"state":"unsupported","state":"answered","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonReviewRejected},
 	} {
 		a := rag.Assessment{Requests: []rag.Request{{Purpose: tc.purpose}}, Anchor: &rag.Anchor{Quote: "第一项"}}
 		draft, reason := assembleDraft(tc.raw, a, make([]rag.Chunk, 3))
@@ -87,7 +87,7 @@ func TestPartialDraftAndGroupedDisplay(t *testing.T) {
 	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}, {Purpose: "education"}}}
 	chunks := []rag.Chunk{{ArticleID: "2"}, {ArticleID: "1", Content: "乙", Index: 2},
 		{ArticleID: "1", Content: "丙", Index: 3}, {ArticleID: "1", Content: "丁", Index: 4}}
-	draft, reason := assembleDraft(`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[2]},{"kind":"fact","text":"丁","refs":[4]}]},{"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, a, chunks)
+	draft, reason := assembleDraft(`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[2]},{"kind":"fact","text":"丁","refs":[4]}]},{"task_id":2,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, a, chunks)
 	body := draft.body
 	if reason != "" || !strings.Contains(body, "第2项") {
 		t.Fatal(body, reason)
@@ -101,7 +101,7 @@ func TestPartialDraftAndGroupedDisplay(t *testing.T) {
 
 func TestDraftPrerequisite(t *testing.T) {
 	a := rag.Assessment{Requests: []rag.Request{{Purpose: "permission"}}}
-	const raw = `{"items":[{"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","refs":[1],"text":"须先完成登记。"}]}]}`
+	const raw = `{"items":[{"task_id":1,"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","refs":[1],"text":"须先完成登记。"}]}]}`
 	chunks := []rag.Chunk{{Content: "须先完成登记。"}}
 	got, reason := assembleDraft(raw, a, chunks)
 	if reason != "" || !strings.HasPrefix(got.body, "须先完成登记。[资料1]") || !strings.Contains(got.body, "确认") || len(got.claims) != 1 {
@@ -126,9 +126,9 @@ func TestClarifyAfterEvidence(t *testing.T) {
 		name, raw, code, reason string
 		enabled                 bool
 	}{
-		{"missing stage", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultClarify, constants.RejectReasonClarify, true},
-		{"no evidence", `{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.ResultRejected, constants.RejectReasonNoKnowledge, true},
-		{"disabled", `{"items":[{"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultRejected, constants.RejectReasonClarify, false},
+		{"missing stage", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultClarify, constants.RejectReasonClarify, true},
+		{"no evidence", `{"items":[{"task_id":1,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.ResultRejected, constants.RejectReasonNoKnowledge, true},
+		{"disabled", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultRejected, constants.RejectReasonClarify, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "不同阶段的要求不同"}}}

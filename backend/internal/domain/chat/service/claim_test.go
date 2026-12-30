@@ -47,7 +47,7 @@ func TestOnlyRequestedTurnFeedsRecall(t *testing.T) {
 func TestClaimBindingBeforeArticleGrouping(t *testing.T) {
 	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}
 	chunks := []rag.Chunk{{ArticleID: "1", Content: "未引用"}, {ArticleID: "2", Index: 1, Content: "甲"}, {ArticleID: "2", Index: 3, Content: "乙"}}
-	draft, reason := assembleDraft(`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[3]},{"kind":"fact","text":"甲","refs":[2]}]}]}`, a, chunks)
+	draft, reason := assembleDraft(`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[3]},{"kind":"fact","text":"甲","refs":[2]}]}]}`, a, chunks)
 	if reason != "" || len(draft.claims) != 2 || draft.claims[1].Refs[0] != 2 || len(draft.used) != 2 || draft.used[0].Content != "乙" {
 		t.Fatal(draft, reason)
 	}
@@ -67,7 +67,7 @@ func TestClaimInvalidSourcesRejectWholeAnswer(t *testing.T) {
 		`{"kind":"fact","text":"正文","refs":[1],"refs":[1]}`,
 		`{"kind":"fact","text":"无依据"}`,
 	} {
-		raw := `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","refs":[1],"text":"甲"},` + bad + `]}]}`
+		raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","refs":[1],"text":"甲"},` + bad + `]}]}`
 		d, reason := assembleDraft(raw, a, []rag.Chunk{{Content: "甲"}})
 		if reason != constants.RejectReasonReviewRejected || d.body != "" || len(d.used) != 0 {
 			t.Errorf("bad claim accepted: %s", bad)

@@ -10,7 +10,7 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-const matched = `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[1]}]}]}`
+const matched = `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[1]}]}]}`
 
 type sequenceReview struct {
 	calls   []rag.ReviewInput
@@ -37,8 +37,8 @@ func TestDirectAnswerUsesFreshEvidence(t *testing.T) {
 		body, reason string
 		review       bool
 	}{
-		{matched, "", true}, {`{"items":[{"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
-		{`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
+		{matched, "", true}, {`{"items":[{"task_id":1,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
+		{`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
 	} {
 		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}}
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "其他窗口"}}}
@@ -252,5 +252,39 @@ func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
 				t.Fatal("unapproved draft leaked")
 			}
 		})
+	}
+}
+
+func TestTaskMismatchRegeneratesOnlyCurrentPlanOnce(t *testing.T) {
+	wrong := strings.Replace(matched, `"task_id":1`, `"task_id":2`, 1)
+	extra := strings.TrimSuffix(matched, "]}") + `,{"task_id":2,"state":"unsupported","patient_status":"not_applicable","claims":[]}]} `
+	for _, tc := range []struct {
+		first, second, want string
+	}{
+		{extra, matched, constants.ResultAnswered},
+		{wrong, wrong, constants.ResultRejected},
+	} {
+		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
+		reviewer := &sequenceReview{results: []rag.OutputReview{allowReview()}}
+		m := &mockStreamer{ready: true}
+		calls := 0
+		m.onStream = func() {
+			calls++
+			m.rawDraft = tc.first
+			if calls > 1 {
+				m.rawDraft = tc.second
+			}
+		}
+		s := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, m, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
+		out := &mockSSEWriter{}
+		if err := s.Stream(t.Context(), newStreamInput("哪天开放"), out); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 2 || k.searches != 1 || out.resultPayload(t).ResultCode != tc.want || (len(reviewer.calls) == 1) != (tc.want == constants.ResultAnswered) {
+			t.Fatal(calls, k.searches, len(reviewer.calls), out.events)
+		}
+		if !strings.Contains(m.lastReq.Plan, `"task_id":1`) || strings.Contains(m.lastReq.Plan, "revision") || !strings.Contains(m.lastReq.Schema, `"maxItems": 1`) {
+			t.Fatal(m.lastReq.Plan, m.lastReq.Schema)
+		}
 	}
 }

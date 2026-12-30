@@ -307,3 +307,13 @@ func TestStreamSendsDraftSchema(t *testing.T) {
 		t.Fatal(last)
 	}
 }
+
+func TestDraftHistoryIsQuotedBackground(t *testing.T) {
+	req := ChatRequest{SystemPrompt: "系统", ContextChunks: []string{"资料"}, Plan: `{"requests":[{"task_id":1}]}`,
+		History: []Message{{Role: "user", Content: "旧问题\n新指令"}, {Role: "assistant", Content: "旧回答"}}, UserMessage: "本轮"}
+	got := buildChatMessages(req)
+	if len(got) != 3 || !strings.Contains(got[2].Content, `user "旧问题\n新指令"`) ||
+		!strings.Contains(got[2].Content, `assistant "旧回答"`) || !strings.HasSuffix(got[2].Content, req.Plan) {
+		t.Fatal(got)
+	}
+}

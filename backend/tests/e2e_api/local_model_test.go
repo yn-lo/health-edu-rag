@@ -32,7 +32,7 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	input := req.Messages[len(req.Messages)-1].Content
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `{"items":[{"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"模拟窗口周一开放。","refs":[1]}]}]}`)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"模拟窗口周一开放。","refs":[1]}]}]}`)
 		if !strings.Contains(input, "模拟断流") {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}
