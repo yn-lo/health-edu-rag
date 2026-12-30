@@ -49,9 +49,9 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	}
 	content := `{"safety_review_required":false,"decision":{"action":"understood","requests":[{"question":"模拟窗口何时开放？","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`
 	if turn.Answer != "" {
-		content = `{"risks":[],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass"}`
+		content = `{"risks":[],"target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","time_origin":"none","basis":"pass","prerequisite":"pass","complete":"pass","support":"pass"}],"safety":"pass"}`
 		if strings.Contains(turn.Question, "模拟无依据") || len(turn.Evidence) != 1 || !strings.Contains(turn.Evidence[0], "模拟窗口周一开放") {
-			content = `{"risks":[],"target":"pass","consistency":"pass","checks":[{"id":1,"scope":"pass","basis":"pass","prerequisite":"pass","complete":"pass","support":"fail"}],"safety":"pass"}`
+			content = `{"risks":[],"target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","time_origin":"none","basis":"pass","prerequisite":"pass","complete":"pass","support":"fail"}],"safety":"pass"}`
 		}
 		if turn.Question == "模拟事后发现紧急求助" {
 			content = `{"risks":["emergency"]}`

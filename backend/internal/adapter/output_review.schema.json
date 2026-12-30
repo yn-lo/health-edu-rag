@@ -9,16 +9,17 @@
     },
     "safety": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
     "target": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
-    "consistency": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+    "consistency": {"type": "string", "enum": ["coherent", "conflict", "false_gap", "uncertain"]},
     "checks": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "scope", "basis", "support", "prerequisite", "complete"],
+        "required": ["id", "scope", "time_origin", "basis", "support", "prerequisite", "complete"],
         "properties": {
           "id": {"type": "integer", "minimum": 1},
-          "scope": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
+          "scope": {"type": "string", "enum": ["general", "matched", "conditional", "mismatch", "uncertain"]},
+          "time_origin": {"type": "string", "enum": ["none", "preserved", "changed", "missing", "uncertain"]},
           "basis": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
           "support": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
           "prerequisite": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
