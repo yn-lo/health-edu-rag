@@ -12,6 +12,7 @@ import (
 	"health-edu-rag/internal/domain/wiki/entity"
 	"health-edu-rag/internal/platform/postgres"
 	"health-edu-rag/internal/shared/constants"
+	"health-edu-rag/internal/shared/rag"
 )
 
 // ChunkRepo 文章切片仓储。
@@ -123,7 +124,6 @@ func (r *ChunkRepo) DeleteInactiveByArticle(ctx context.Context, articleID int64
 // ChunkSearchHit 检索命中结果（含文章标题与相关性分数）。
 // ArticleTitle 由 JOIN articles 填充；Score 为向量相似度（1-cosine_distance）。
 type ChunkSearchHit struct {
-	PreviousTail string
 	entity.ArticleChunk
 	ApplicablePopulation string
 	ArticleTitle         string
@@ -142,11 +142,7 @@ type ChunkSearchHit struct {
 // 标题与风险等级同样取已审核快照 published_*：待审核的标题/降级后的 risk 不得影响引用展示与答案审核策略（P1）。
 const chunkSearchColumns = `c.id, c.article_id, c.chunk_index, c.content, c.content_hash,
 	c.embedding, c.embedding_model, c.is_active, c.version, c.created_at,
-	a.published_title, a.published_content_risk, a.published_applicable_population,
- COALESCE((SELECT right(p.content,180) FROM article_chunks p
-   WHERE p.article_id=c.article_id AND p.version=c.version AND p.is_active
-     AND p.chunk_index=c.chunk_index-1 AND p.embedding IS NOT NULL
-   ORDER BY p.id DESC LIMIT 1),'')`
+	a.published_title, a.published_content_risk, a.published_applicable_population`
 
 // deptVisibilitySQL 生成科室可见性子条件：deptIDs 为 nil/空时不限制，非空时
 // 允许文章所属科室命中 OR 文章被 approved 引用授权给该科室。
@@ -243,7 +239,7 @@ func scanChunkSearchHits(rows pgx.Rows) ([]ChunkSearchHit, error) {
 		if err := rows.Scan(
 			&hit.ID, &hit.ArticleID, &hit.ChunkIndex, &hit.Content, &hit.ContentHash,
 			&hit.Embedding, &hit.EmbeddingModel, &hit.IsActive, &hit.Version, &hit.CreatedAt,
-			&hit.ArticleTitle, &hit.ContentRisk, &hit.ApplicablePopulation, &hit.PreviousTail,
+			&hit.ArticleTitle, &hit.ContentRisk, &hit.ApplicablePopulation,
 			&hit.Score,
 		); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -306,4 +302,33 @@ func (r *ChunkRepo) SummaryByTitle(ctx context.Context, deptID int64, title stri
 		return nil, err
 	}
 	return hits, nil
+}
+
+// ReadCitations 从当前可见快照重读历史引文。展示时同篇片段合并，只留首个片段号，
+// 因此按文章、版本和完整片段正文定位，不能只恢复首片或将旧助手回复用作证据。
+func (r *ChunkRepo) ReadCitations(ctx context.Context, deptID int64, refs []rag.Citation) ([]ChunkSearchHit, error) {
+	ids, texts := make([]string, 0, len(refs)), make([]string, 0, len(refs))
+	versions := make([]int, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.ArticleID)
+		versions = append(versions, ref.Version)
+		texts = append(texts, ref.Content)
+	}
+	args := []any{ids, versions, texts, constants.ArticleStatusPublished, constants.ArticleStatusPending}
+	visibility := deptVisibilitySQL([]int64{deptID}, &args)
+	q := "SELECT " + chunkSearchColumns + `, 0::float8 AS score
+ FROM unnest($1::text[], $2::integer[], $3::text[]) WITH ORDINALITY AS ref(id, version, body, ord)
+ JOIN articles a ON a.id=ref.id::bigint AND a.published_version=ref.version
+ JOIN article_chunks c ON c.article_id=a.id AND c.version=ref.version
+ WHERE NOT a.is_deleted AND (a.status=$4 OR (a.status=$5 AND a.published_at IS NOT NULL))
+ AND EXISTS (SELECT 1 FROM departments d WHERE d.id=ANY($6) AND d.is_active)
+ AND c.is_active AND c.embedding IS NOT NULL AND c.content!=''
+ AND strpos(E'\n'||ref.body||E'\n', E'\n'||c.content||E'\n')>0
+ AND ` + readableSnapshotSQL + " AND " + visibility + " ORDER BY ref.ord,c.chunk_index"
+	rows, err := postgres.Q(ctx, r.pool).Query(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read cited chunks: %w", err)
+	}
+	defer rows.Close()
+	return scanChunkSearchHits(rows)
 }

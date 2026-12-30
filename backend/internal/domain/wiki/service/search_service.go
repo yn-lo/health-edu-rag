@@ -17,6 +17,7 @@ import (
 // 一般问题走向量检索，指定文章摘要单独按已发布标题读取。
 type ChunkSearcher interface {
 	rag.SourceChecker
+	ReadCitations(context.Context, int64, []rag.Citation) ([]repository.ChunkSearchHit, error)
 	SummaryByTitle(ctx context.Context, deptID int64, title string) ([]repository.ChunkSearchHit, error)
 	SearchByVector(
 		ctx context.Context, embedding []float32, topK int, deptIDs []int64,
@@ -62,6 +63,14 @@ func NewSearchService(
 
 func (s *SearchService) CurrentVersions(ctx context.Context, ids []string, deptID int64) (map[string]int, error) {
 	return s.chunks.CurrentVersions(ctx, ids, deptID)
+}
+
+func (s *SearchService) ReadCitations(ctx context.Context, deptID int64, refs []rag.Citation) ([]rag.Chunk, error) {
+	hits, err := s.chunks.ReadCitations(ctx, deptID, refs)
+	if err != nil {
+		return nil, err
+	}
+	return toRAGChunks(hits), nil
 }
 
 const defaultSimilarityThreshold = 0.5
@@ -280,7 +289,7 @@ func toRAGChunks(hits []repository.ChunkSearchHit) []rag.Chunk {
 	out := make([]rag.Chunk, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, rag.Chunk{
-			ChunkID: fmt.Sprintf("%d", h.ID), Index: h.ChunkIndex, PreviousTail: h.PreviousTail,
+			ChunkID: fmt.Sprintf("%d", h.ID), Index: h.ChunkIndex,
 			ArticleID:    fmt.Sprintf("%d", h.ArticleID),
 			ArticleTitle: h.ArticleTitle, ArticleVersion: h.Version, ApplicablePopulation: h.ApplicablePopulation,
 			Content:     h.Content,

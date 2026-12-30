@@ -42,7 +42,6 @@ type DepartmentResolver interface {
 // Chunk 检索命中的知识切片。对应 wiki 域 article_chunks。
 // 字段对齐 GET /api/chat/conversations/{id}/messages 响应中的 references。
 type Chunk struct {
-	PreviousTail         string  `json:"-"` // 同版上一片末尾只提供章节语境，不进入对外引用。
 	Index                int     `json:"-"`
 	ApplicablePopulation string  `json:"-"`
 	ChunkID              string  `json:"chunk_id"`
@@ -65,10 +64,18 @@ type SearchQuery struct {
 	TopK         int    // 检索数量
 }
 
+// Citation 只来自服务端历史记录，合并引文可能对应同一文章的多个片段。
+type Citation struct {
+	ArticleID string
+	Version   int
+	Content   string
+}
+
 // KnowledgeSearcher 跨域：wiki 域实现。
 // 向量检索 + 可选 Rerank（REQ-WIKI-014）。
 type KnowledgeSearcher interface {
 	SourceChecker
+	ReadCitations(context.Context, int64, []Citation) ([]Chunk, error)
 	SearchSimilarChunks(ctx context.Context, q SearchQuery) ([]Chunk, error)
 }
 

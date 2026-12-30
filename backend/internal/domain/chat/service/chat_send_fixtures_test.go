@@ -54,6 +54,10 @@ func (m *mockDeptResolver) ResolveDefault(_ context.Context) (rag.Department, er
 // --- mockKnowledgeSearcher ---
 
 type mockKnowledgeSearcher struct {
+	citations   []rag.Citation
+	recallDept  int64
+	recalled    []rag.Chunk
+	recallErr   error
 	query       rag.SearchQuery
 	current     map[string]int
 	versionErr  error
@@ -64,6 +68,11 @@ type mockKnowledgeSearcher struct {
 	lastQuery   string
 	searches    int
 	onSearch    func() // 检索被调用时的钩子（用于断言调用时序）
+}
+
+func (m *mockKnowledgeSearcher) ReadCitations(_ context.Context, dept int64, refs []rag.Citation) ([]rag.Chunk, error) {
+	m.recallDept, m.citations = dept, refs
+	return m.recalled, m.recallErr
 }
 
 func (m *mockKnowledgeSearcher) CurrentVersions(_ context.Context, ids []string, dept int64) (map[string]int, error) {

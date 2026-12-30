@@ -207,24 +207,32 @@ func sendVerifiedAnswer(ctx context.Context, sess *Session, st *ragStreamState,
 	return out.Write(EventDone, donePayload())
 }
 
-// 改写命中优先，空补检不丢弃原话命中。指定文章不得扩大范围。
-func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
-	st *ragStreamState, a rag.Assessment, history []*entity.Message, prompt string) ([]rag.Chunk, error) {
-	s.writeStage(ctx, out, StageRetrieving)
-	started := time.Now()
-	chunks, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
-		Query: in.Message, DeptID: sess.DeptID, SummaryTitle: summaryTitle(in.Message)})
-	logStage(ctx, StageRetrieving, started, 1)
-	if err != nil {
-		return nil, err
-	}
+func supplementaryQuery(a rag.Assessment) string {
 	query := strings.TrimSpace(a.StandaloneQuery)
 	// 单纯复述或改述时，用已核对的展示原文找回依据。历史文本本身不进入本轮证据。
 	if a.Anchor != nil && len(a.Requests) == 1 &&
 		(a.Requests[0].Purpose == "repeat" || a.Requests[0].Purpose == "rephrase") {
 		query = a.Anchor.Quote
+	} else if a.Anchor != nil && !strings.Contains(query, a.Anchor.Quote) {
+		query = a.Anchor.Quote + " " + query
 	}
-	if query != "" && query != strings.TrimSpace(in.Message) && summaryTitle(in.Message) == "" {
+	return query
+}
+
+// 改写命中优先，空补检不丢弃原话命中。指定文章不得扩大范围。
+func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
+	st *ragStreamState, a rag.Assessment, history []*entity.Message, prompt string) ([]rag.Chunk, error) {
+	s.writeStage(ctx, out, StageRetrieving)
+	started := time.Now()
+	title := summaryTitle(in.Message)
+	chunks, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
+		Query: in.Message, DeptID: sess.DeptID, SummaryTitle: title})
+	logStage(ctx, StageRetrieving, started, 1)
+	if err != nil {
+		return nil, err
+	}
+	query := supplementaryQuery(a)
+	if query != "" && query != strings.TrimSpace(in.Message) && title == "" {
 		started = time.Now()
 		hits, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{Query: query, DeptID: sess.DeptID})
 		logStage(ctx, StageRetrieving, started, 2)
@@ -232,6 +240,14 @@ func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, se
 			return nil, err
 		}
 		chunks = append(hits, chunks...)
+	}
+	if len(st.recall) > 0 && title == "" {
+		recalled, err := s.knowledge.ReadCitations(ctx, *sess.DeptID, st.recall)
+		if err != nil {
+			return nil, fmt.Errorf("read cited passages: %w", err)
+		}
+		slog.InfoContext(ctx, "chat: citation recall", "count", len(recalled))
+		chunks = append(recalled, chunks...)
 	}
 	if selected := st.selectedSource; selected != nil {
 		chunks = slices.DeleteFunc(chunks, func(c rag.Chunk) bool {

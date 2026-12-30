@@ -78,6 +78,7 @@ type Assessment struct {
 	MedicationChange     bool   `json:"medication_change_request"`
 	OutOfDomain          bool   `json:"out_of_domain"`
 	ContextSufficient    bool   `json:"context_sufficient"`
+	SourceTurn           int
 	RelatedTurns         []int  `json:"related_turns"`
 	ResolvedQuestion     string `json:"resolved_question"`
 

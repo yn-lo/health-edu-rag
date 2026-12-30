@@ -158,3 +158,26 @@ func TestPlanCannotManufacturePatientFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestSpecificHistoryAndListReference(t *testing.T) {
+	in := rag.AssessInput{Message: "第二项怎么办", History: []rag.AssessTurn{
+		{Turn: 1, Role: "user", Content: "准备材料"}, {Turn: 1, Role: "assistant", Content: "1. 甲\n2. 乙"},
+	}}
+	raw := `{"action":"understood","safety_review_required":false,"turns":[1],"source_turn":1,
+ "anchor":{"turn":1,"item":2},"requests":[{"question":"乙怎么办","purpose":"followup","topic":"登记","stage":"办理前"}]}`
+	f := &fakeJSONCompleter{raw: raw}
+	a, err := NewLLMAssessor(f).Decide(t.Context(), in)
+	if err != nil || a.SourceTurn != 1 || a.Anchor == nil || a.Anchor.Item != 2 || a.StandaloneQuery != "办理前 登记 乙怎么办" {
+		t.Fatalf("invalid plan: %+v %v", a, err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(raw, `"source_turn":1`, `"source_turn":2`, 1),
+		strings.Replace(raw, `"item":2`, `"item":0`, 1),
+		strings.Replace(raw, `"topic":"登记"`, `"topic":["登记"]`, 1),
+	} {
+		f.raw = invalid
+		if _, err = NewLLMAssessor(f).Decide(t.Context(), in); !errors.Is(err, rag.ErrAssessmentInvalid) {
+			t.Error("accepted", invalid)
+		}
+	}
+}

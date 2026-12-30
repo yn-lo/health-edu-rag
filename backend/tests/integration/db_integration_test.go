@@ -39,6 +39,7 @@ import (
 	wikirepo "health-edu-rag/internal/domain/wiki/repository"
 	"health-edu-rag/internal/platform/postgres"
 	"health-edu-rag/internal/shared/contenthash"
+	"health-edu-rag/internal/shared/rag"
 	"health-edu-rag/internal/tasks"
 )
 
@@ -393,6 +394,29 @@ func TestRetrievalVisibility(t *testing.T) {
 				IsActive: true, Version: chunkVersion,
 			}); err != nil {
 				t.Fatalf("插入切片 %s 失败: %v", s.name, err)
+			}
+		}
+
+		// 历史回查与向量检索须使用相同的可见性约束，且不得重用错版或未引用的片段。
+		for _, spec := range specs {
+			ref := rag.Citation{ArticleID: fmt.Sprint(ids[spec.name]), Version: 1, Content: "另一段\n【原文不连续】\n集成校验切片"}
+			got, err := chunkRepo.ReadCitations(ctx, deptID, []rag.Citation{ref})
+			if err != nil || (len(got) == 1) != spec.wantPlain {
+				t.Fatalf("回查 %s: %d err=%v", spec.name, len(got), err)
+			}
+			if !spec.wantPlain {
+				continue
+			}
+			for _, tc := range []struct {
+				dept    int64
+				version int
+				text    string
+			}{{-1, 1, ref.Content}, {deptID, 2, ref.Content}, {deptID, 1, "未引用"}} {
+				ref.Version, ref.Content = tc.version, tc.text
+				got, err = chunkRepo.ReadCitations(ctx, tc.dept, []rag.Citation{ref})
+				if err != nil || len(got) != 0 {
+					t.Fatalf("unexpected recall %s: %+v, err=%v", spec.name, tc, err)
+				}
 			}
 		}
 

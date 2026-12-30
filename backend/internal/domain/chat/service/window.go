@@ -20,7 +20,7 @@ func displayText(s string) string {
 
 func locateDisplay(text string, a rag.Anchor) (string, bool) {
 	quote := displayText(a.Quote)
-	if quote == "" {
+	if quote == "" && a.Item == 0 {
 		return "", false
 	}
 	if a.Item == 0 {
@@ -41,7 +41,7 @@ func locateDisplay(text string, a rag.Anchor) (string, bool) {
 	if i == -1 {
 		i = len(items)
 	}
-	if i <= 0 || i > len(items) || !strings.Contains(items[i-1], quote) {
+	if i <= 0 || i > len(items) || items[i-1] == "" || !strings.Contains(items[i-1], quote) {
 		return "", false
 	}
 	return items[i-1], true
@@ -62,25 +62,49 @@ func downstreamWindow(history []*entity.Message, a *rag.Assessment, st *ragStrea
 			related = append(related, m)
 		}
 		anchored := a.Anchor != nil && a.Anchor.Turn == turn
-		if anchored && m.ResultCode == constants.ResultAnswered {
-			body, _, _ := strings.Cut(m.Content, "\n历史资料1：")
-			if quote, ok := locateDisplay(body, *a.Anchor); ok {
-				a.Anchor.Quote = quote
-				st.display = &rag.AssessTurn{Turn: turn, Role: m.Role, Content: body, Action: m.ResultCode}
-			}
+		if m.ResultCode == constants.ResultAnswered {
+			st.selectPassages(m, a, turn)
 		}
-		if focus || anchored {
+		if focus || anchored || a.SourceTurn == turn {
 			window = append(window, m)
 		}
 	}
 	if a.Target != "" {
 		st.selectedSource = selectHistoryArticle(related, a.Target)
+		if ref := st.selectedSource; ref != nil {
+			st.recall = []rag.Citation{citation(*ref)}
+		}
 	}
 	if (a.Anchor != nil && st.display == nil) || (a.Target != "" && st.selectedSource == nil) {
 		a.RecommendedAction = rag.ActionClarify
 		a.ClarificationQuestion = "subject"
 	}
 	return window
+}
+
+func citation(ref entity.Reference) rag.Citation {
+	return rag.Citation{ArticleID: ref.ArticleID, Version: ref.ArticleVersion, Content: ref.Content}
+}
+
+// 列表定位优先于同主题回查。序号由服务端按用户实际看到的正文解析。
+func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, turn int) {
+	if a.Anchor != nil {
+		if a.Anchor.Turn != turn {
+			return
+		}
+		body, _, _ := strings.Cut(m.Content, "\n历史资料1：")
+		quote, ok := locateDisplay(body, *a.Anchor)
+		if !ok {
+			return
+		}
+		a.Anchor.Quote = quote
+		st.display = &rag.AssessTurn{Turn: turn, Role: m.Role, Content: body, Action: m.ResultCode}
+	} else if a.SourceTurn != turn {
+		return
+	}
+	for _, ref := range m.ReferencedChunks {
+		st.recall = append(st.recall, citation(ref))
+	}
 }
 
 func boundHistory(history []*entity.Message, budget int) (window []*entity.Message, start string) {

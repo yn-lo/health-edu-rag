@@ -109,9 +109,6 @@ func chunkContents(chunks []rag.Chunk) []string {
 		if previous.ArticleID != "" && previous.ArticleID == c.ArticleID && c.Index > previous.Index+1 {
 			body = "【原文不连续】" + body
 		}
-		if c.PreviousTail != "" && (previous.ArticleID != c.ArticleID || c.Index != previous.Index+1) {
-			body = "上文末尾（仅用于判断适用范围，不能引用）：" + c.PreviousTail + "\n可引用原文：" + body
-		}
 		if c.ApplicablePopulation != "" {
 			body = "适用人群：" + c.ApplicablePopulation + "\n" + body
 		}
