@@ -93,3 +93,13 @@ func TestSafetyOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestIndependentQuestionCannotBeReplacedBySearchTopic(t *testing.T) {
+	for _, raw := range []string{`{"action":"answer","risks":[]}`, `{"action":"retrieve","risks":[],"query":"搜索词","question":"模型选定的对象"}`} {
+		f := &fakeJSONCompleter{raw: raw}
+		a, err := NewLLMAssessor(f).Decide(t.Context(), rag.AssessInput{Message: "独立问题"})
+		if err != nil || a.ResolvedQuestion != "独立问题" || len(a.RelatedTurns) > 0 {
+			t.Errorf("独立问题被覆盖: %+v %v", a, err)
+		}
+	}
+}

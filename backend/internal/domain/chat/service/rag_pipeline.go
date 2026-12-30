@@ -78,6 +78,8 @@ func (s *ChatSendService) stageRAG(
 	checked := s.safetyOut.Validate(work, body)
 	final, cited := normalizeCitations(checked.Final, chunks)
 	if checked.Blocked || len(cited) == 0 {
+		slog.InfoContext(ctx, "chat: output validation rejected", "blocked", checked.Blocked,
+			"valid_citations", len(cited) > 0)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
 			constants.RejectReasonReviewRejected)
 	}
