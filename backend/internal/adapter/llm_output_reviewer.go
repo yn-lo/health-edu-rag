@@ -59,7 +59,18 @@ func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput
 	if err != nil {
 		return rag.OutputReview{}, fmt.Errorf("%w: call: %w", rag.ErrOutputReviewUnavailable, err)
 	}
-	return decodeOutputReview(raw, len(in.Claims))
+	out, err := decodeOutputReview(raw, len(in.Claims))
+	if err != nil || !out.Pass() {
+		return out, err
+	}
+	for _, claim := range in.Claims {
+		if !matchesSchedule(claim, in.Evidence) {
+			out.BoundaryOK = false
+			out.Issue = "time_origin"
+			out.Revisions = append(out.Revisions, rag.ReviewIssue{ClaimID: claim.ID, Type: out.Issue})
+		}
+	}
+	return out, nil
 }
 
 type timingCheck struct {
