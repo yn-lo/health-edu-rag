@@ -2,10 +2,13 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,5 +204,130 @@ func TestIsRetryable(t *testing.T) {
 				t.Errorf("isRetryable(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestChatPoolSharesCursorAcrossStages(t *testing.T) {
+	slots := make(chan int, 6)
+	members := make([]*Client, 0, 3)
+	for i := range 3 {
+		members = append(members, newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			slots <- i
+			var body struct{ Stream bool }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			if body.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}`)
+		}, "chat"))
+	}
+	pool := NewChatPool(members, nil)
+	for i := range 6 {
+		if i%3 == 1 {
+			ch, err := pool.StreamChat(t.Context(), ChatRequest{UserMessage: "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := false
+			for part := range ch {
+				if part.Err != nil {
+					t.Fatal(part.Err)
+				}
+				done = done || part.Done
+			}
+			if !done {
+				t.Fatal("no final chunk")
+			}
+		} else if _, err := pool.CompleteJSON(t.Context(), "sys", "hello", time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-slots; got != i%3 {
+			t.Fatalf("call %d reached %d", i, got)
+		}
+	}
+}
+
+func TestChatPoolSkipsLimitedKeys(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		var calls [3]atomic.Int32
+		members := make([]*Client, 0, 3)
+		for i := range 3 {
+			members = append(members, newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				calls[i].Add(1)
+				if i != 2 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprint(w, `{"error":{"message":"limited"}}`)
+					return
+				}
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}`)
+			}, "chat"))
+		}
+		pool := NewChatPool(members, nil)
+		if stream {
+			ch, err := pool.StreamChat(t.Context(), ChatRequest{UserMessage: "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for part := range ch {
+				if part.Err != nil {
+					t.Fatal(part.Err)
+				}
+			}
+		} else if _, err := pool.CompleteJSON(t.Context(), "sys", "hello", time.Second); err != nil {
+			t.Fatal(err)
+		}
+		for i := range calls {
+			if calls[i].Load() != 1 {
+				t.Fatalf("slot %d called %d times", i, calls[i].Load())
+			}
+		}
+		if !slices.Equal(pool.candidates(), members[2:]) {
+			t.Fatal("limited member still active")
+		}
+		members[2].recordFailure(&apiStatusError{Code: 429})
+		members[0].breaker.success()
+		if len(pool.candidates()) != 0 {
+			t.Fatal("all cooled keys must stay out")
+		}
+		members[1].breaker.limitedUntil = time.Now().Add(-time.Second)
+		if !slices.Equal(pool.candidates(), members[1:2]) {
+			t.Fatal("cooled key did not recover")
+		}
+	}
+}
+
+func TestChatPoolConcurrentRotation(t *testing.T) {
+	clients := make([]*Client, 0, 4)
+	for range 4 {
+		clients = append(clients, newTestClient(t, func(http.ResponseWriter, *http.Request) {}, "chat"))
+	}
+	pool := NewChatPool(clients[:3], clients[3:])
+	var counts [3]atomic.Int32
+	var wg sync.WaitGroup
+	for range 300 {
+		wg.Go(func() {
+			order := pool.candidates()
+			if len(order) != 4 || order[3] != clients[3] {
+				t.Error("backup was promoted")
+				return
+			}
+			counts[order[0].poolSlot-1].Add(1)
+		})
+	}
+	wg.Wait()
+	for i := range counts {
+		if counts[i].Load() != 100 {
+			t.Fatalf("slot %d received %d", i, counts[i].Load())
+		}
 	}
 }

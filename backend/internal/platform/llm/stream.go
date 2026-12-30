@@ -75,7 +75,7 @@ func (c *Client) streamChatOne(ctx context.Context, req ChatRequest) (<-chan Str
 		return nil, err
 	}
 
-	slog.InfoContext(ctx, "chat: draft model", "model", c.cfg.ChatModel)
+	slog.InfoContext(ctx, "chat: draft model", "model", c.cfg.ChatModel, "pool_slot", c.poolSlot)
 	ch := make(chan StreamChunk)
 	go func() {
 		defer close(ch)

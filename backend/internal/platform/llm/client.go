@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sashabaranov/go-openai"
@@ -33,6 +34,9 @@ type Client struct {
 	fallbacks []*Client
 	// breaker 本客户端的熔断状态（每 provider 独立）。
 	breaker circuitBreaker
+	// 同一聊天池的结构化判定和流式生成共用游标。槽位从 1 开始，0 表示普通主备。
+	poolSlot int
+	next     atomic.Uint64
 }
 
 // HTTP transport 超时加固参数（newOpenAIClient 用）。

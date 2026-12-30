@@ -54,13 +54,16 @@ type circuitBreaker struct {
 	mu        sync.Mutex
 	fails     int
 	openUntil time.Time
+	// 限流独立计时，较早发出的并发请求成功时不能提前结束冷却。
+	limitedUntil time.Time
 }
 
 // allow 返回当前是否允许调用（冷却期结束或从未熔断）。
 func (b *circuitBreaker) allow() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return !time.Now().Before(b.openUntil)
+	now := time.Now()
+	return !now.Before(b.openUntil) && !now.Before(b.limitedUntil)
 }
 
 // success 重置连续失败计数。
@@ -99,6 +102,23 @@ func NewFailoverClient(clients ...*Client) *Client {
 	return primary
 }
 
+// NewChatPool 组装已就绪的同级聊天客户端，组外备用只参与故障转移。
+func NewChatPool(peers, backups []*Client) *Client {
+	if len(peers) > 1 {
+		for i, peer := range peers {
+			peer.poolSlot = i + 1
+		}
+	}
+	return NewFailoverClient(append(peers, backups...)...)
+}
+
+func (c *Client) maxAttempts() int {
+	if c.poolSlot != 0 {
+		return 1
+	}
+	return maxAttemptsPerProvider
+}
+
 // ProviderCount 返回主备链中的可用 provider 数量（含主用）。
 func (c *Client) ProviderCount() int {
 	if c == nil {
@@ -118,10 +138,11 @@ func (c *Client) allClients() []*Client {
 }
 
 // candidates 返回本次调用可尝试的 provider 顺序：先过滤未就绪，再跳过熔断冷却中的 provider。
-// 若全部处于熔断冷却，则仍返回首个可用 provider（避免单 provider 场景永久不可用）。
+// 池内只轮询未熔断的密钥。普通主备链保留全部熔断时的主用探测。
 func (c *Client) candidates() []*Client {
 	ready := make([]*Client, 0, 1+len(c.fallbacks))
 	allowed := make([]*Client, 0, 1+len(c.fallbacks))
+	poolSize := 0
 	for _, cc := range c.allClients() {
 		if cc == nil || !cc.IsReady() {
 			continue
@@ -129,9 +150,19 @@ func (c *Client) candidates() []*Client {
 		ready = append(ready, cc)
 		if cc.breaker.allow() {
 			allowed = append(allowed, cc)
+			if cc.poolSlot != 0 {
+				poolSize++
+			}
 		}
 	}
-	if len(allowed) > 0 {
+	if poolSize > 1 {
+		start := (c.next.Add(1) - 1) % uint64(poolSize)
+		// ready 已经不再使用，用作本次请求的旋转缓冲区，不修改共享客户端顺序。
+		ready = append(ready[:0], allowed[start:poolSize]...)
+		ready = append(ready, allowed[:start]...)
+		return append(ready, allowed[poolSize:]...)
+	}
+	if len(allowed) > 0 || c.poolSlot != 0 {
 		return allowed
 	}
 	if len(ready) > 0 {
@@ -156,19 +187,34 @@ func isRetryable(err error) bool {
 	if errors.Is(err, ErrNotConfigured) || errors.Is(err, context.Canceled) {
 		return false
 	}
+	return retryableStatus(httpStatus(err))
+}
+
+func (c *Client) recordFailure(err error) {
+	if c.poolSlot != 0 && httpStatus(err) == http.StatusTooManyRequests {
+		b := &c.breaker
+		b.mu.Lock()
+		b.limitedUntil = time.Now().Add(breakerCooldown)
+		b.mu.Unlock()
+		return
+	}
+	c.breaker.failure()
+}
+
+func httpStatus(err error) int {
 	var apiErr *openai.APIError
 	if errors.As(err, &apiErr) {
-		return retryableStatus(apiErr.HTTPStatusCode)
+		return apiErr.HTTPStatusCode
 	}
 	var reqErr *openai.RequestError
 	if errors.As(err, &reqErr) {
-		return retryableStatus(reqErr.HTTPStatusCode)
+		return reqErr.HTTPStatusCode
 	}
 	var statusErr *apiStatusError
 	if errors.As(err, &statusErr) {
-		return retryableStatus(statusErr.Code)
+		return statusErr.Code
 	}
-	return true
+	return 0
 }
 
 // retryableStatus 按 HTTP 状态码判定是否可重试；0 表示网络层错误。
@@ -218,7 +264,7 @@ func withFailover[T any](ctx context.Context, c *Client, fn func(*Client) (T, er
 	var lastErr error
 	attempts := 0
 	for _, cc := range cands {
-		for try := 0; try < maxAttemptsPerProvider; try++ {
+		for try := 0; try < cc.maxAttempts(); try++ {
 			if attempts >= failoverMaxAttempts {
 				break
 			}
@@ -239,9 +285,10 @@ func withFailover[T any](ctx context.Context, c *Client, fn func(*Client) (T, er
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				return zero, err
 			}
-			cc.breaker.failure()
+			cc.recordFailure(err)
 			slog.WarnContext(ctx, "llm: provider call failed",
-				"provider", cc.providerLabel(), "attempt", attempts, "retryable", isRetryable(err), "err", err)
+				"provider", cc.providerLabel(), "pool_slot", cc.poolSlot, "attempt", attempts,
+				"retryable", isRetryable(err), "status", httpStatus(err))
 			if !isRetryable(err) {
 				break
 			}
@@ -283,7 +330,7 @@ func (c *Client) pumpWithFailover(
 	var lastErr error
 	attempts := 0
 	for _, cc := range cands {
-		for try := 0; try < maxAttemptsPerProvider && attempts < failoverMaxAttempts; try++ {
+		for try := 0; try < cc.maxAttempts() && attempts < failoverMaxAttempts; try++ {
 			if !waitBeforeAttempt(ctx, attempts) {
 				return // 客户端取消：保持"取消不投递错误"的既有语义
 			}
@@ -341,9 +388,10 @@ func abortOnClientError(ctx context.Context, cc *Client, err error, attempts int
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return true
 	}
-	cc.breaker.failure()
+	cc.recordFailure(err)
 	slog.WarnContext(ctx, "llm: stream attempt failed",
-		"provider", cc.providerLabel(), "attempt", attempts, "retryable", isRetryable(err), "err", err)
+		"provider", cc.providerLabel(), "pool_slot", cc.poolSlot, "attempt", attempts,
+		"retryable", isRetryable(err), "status", httpStatus(err))
 	return false
 }
 

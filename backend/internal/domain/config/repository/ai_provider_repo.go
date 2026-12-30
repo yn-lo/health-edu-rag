@@ -42,7 +42,7 @@ func (r *AIProviderRepo) List(ctx context.Context, providerType string, isActive
 		q += " AND is_active = $" + fmt.Sprintf("%d", len(args))
 	}
 	// 按故障转移优先级排序：数值越小越优先；相同优先级保持"新建优先"的历史语义。
-	q += " ORDER BY priority ASC, created_at DESC"
+	q += " ORDER BY priority ASC, created_at DESC, id DESC"
 
 	rows, err := r.pool.Query(ctx, q, args...)
 	if err != nil {

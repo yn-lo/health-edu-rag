@@ -57,6 +57,9 @@ func buildChainWithFallback(
 	}
 
 	primary := built[0]
+	if capability == "chat" {
+		return buildChatPool(built), nil
+	}
 	clients := make([]*llm.Client, 0, len(built))
 	clients = append(clients, primary.c)
 	for _, pc := range built[1:] {
@@ -69,6 +72,22 @@ func buildChainWithFallback(
 		clients = append(clients, pc.c)
 	}
 	return llm.NewFailoverClient(clients...), nil
+}
+
+// 只有与主聊天配置同优先级、同端点、同模型的密钥轮询。其他提供商仍按原顺序备用。
+func buildChatPool(built []providerClient) *llm.Client {
+	first := built[0].p
+	var peers, backups []*llm.Client
+	for _, v := range built {
+		p := v.p
+		if p.Priority == first.Priority && p.ModelName == first.ModelName &&
+			p.APIURL == first.APIURL && p.IsFullURL == first.IsFullURL {
+			peers = append(peers, v.c)
+		} else {
+			backups = append(backups, v.c)
+		}
+	}
+	return llm.NewChatPool(peers, backups)
 }
 
 // buildClientFromEntity 解密 API Key + 构造 llm.Client。
