@@ -24,7 +24,7 @@ func TestGroundListFollowupUsesVisibleReply(t *testing.T) {
 			{Role: "assistant", Content: tc.body, SafetyChecked: true, ResultCode: tc.code,
 				ReferencedChunks: []entity.Reference{{ArticleTitle: "标题甲"}, {ArticleTitle: "标题乙"}}},
 		})
-		input := rag.AssessInput{Message: "第二个怎么准备？", History: toAssessTurns(h)}
+		input := rag.AssessInput{Message: "第二个怎么准备？", History: toAssessTurns(h, "known")}
 		if tc.code == constants.ResultAnswered && tc.want == "" {
 			input.Message = "刚才说的第二个怎么准备？"
 		}
@@ -76,7 +76,7 @@ func TestHistoryItemOnlyRecallsOwnSources(t *testing.T) {
 		{Role: "user", Content: "列两条"},
 		{Role: "assistant", Content: body, ResultCode: constants.ResultAnswered, SafetyChecked: true, ReferencedChunks: refs},
 	})
-	turn := toAssessTurns(h)[1]
+	turn := toAssessTurns(h, "known")[1]
 	if h[1].Content != body || turn.Content != "1. 甲\n2. 乙" || len(turn.ReferenceTitles) != 3 || turn.ReferenceTitles[1] != "另一项" {
 		t.Fatal("文章元数据不应成为可复述的历史正文")
 	}
@@ -106,6 +106,17 @@ func TestReferenceNumberIsScopedToSourceTurn(t *testing.T) {
 			if a.Action() != rag.ActionClarify || st.selectedSource != nil {
 				t.Fatal(turn, a)
 			}
+		}
+	}
+}
+
+func TestSessionPositionOmittedAfterHistoryCut(t *testing.T) {
+	h := []*entity.Message{{Role: "user", Content: "第一问"}, {Role: "user", Content: "第二问"}}
+	for _, tc := range []struct{ budget, first int }{{100, 1}, {5, 0}} {
+		window, start := boundHistory(h, tc.budget)
+		turns := toAssessTurns(window, start)
+		if len(turns) == 0 || turns[0].Turn != 1 || turns[0].SessionTurn != tc.first {
+			t.Fatal(start, turns)
 		}
 	}
 }

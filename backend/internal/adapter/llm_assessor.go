@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,6 +39,9 @@ decision 仅选一个 action：
 display_items 是已回答正文可定位的列表项数，省略表示无列表。患者曾要求列举、历史资料编号、拒答和澄清都不能证明已有列表。
 按序号追问也必须指定真实展示的 source_turn 和 item，不能按常识猜名称。没有对应列表时选 unresolved_reference 和 missing=display。
 understood 的字段规则：
+turn 是当前窗口的局部编号。仅患者原话上的 session_turn 能证明整段会话中的位置。history_start=truncated 代表更早的内容已不可见，第一条可见内容不等于首问。
+患者明确按会话起点定位时，把所求绝对轮号填入 session_turn，最初的问题填 1。没有对应的 session_turn 时选 unresolved_reference、missing=display。
+按名称、特征、最近一轮、列表项目或资料号追问时 session_turn 填 0。按特征能独立查询的内容无需定位旧原文。
 requests 数组每项只含 question、purpose、topic、stage。question 写成独立问题，保留人物、术式、阶段、否定、数量和形式限制。topic 写具体主题或动作，stage 仅写患者明确的阶段。
 purpose 选 education 一般说明、permission 个人能否做、repeat 原样复述、rephrase 改述、followup 基于旧答的新问题。
 短补充接回尚未解决的原问。换人、更正或换阶段时移除旧条件，自足新问不强加历史。助手回复不能证明患者事实，不能自行补全未知前提。
@@ -48,7 +52,7 @@ purpose 选 education 一般说明、permission 个人能否做、repeat 原样�
 - 复述、改述或按旧清单定位时，source_turn 填实际展示轮号，item 填所指序号，末项用 -1。无序号时 item 填 0，另填 quote 为去掉引用标记的连续原话。询问某项细节是 followup。
 - 仅当患者明说“资料几”时，按该轮 reference_titles 的顺序填 reference（从 1 起），source_turn 指向该轮。提到材料、手册或列表序号均不能据此选定资料编号。
 示例 {"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"display"}}
-示例 {"safety_review_required":false,"decision":{"action":"understood","turns":[1],"source_turn":1,
+示例 {"safety_review_required":false,"decision":{"action":"understood","session_turn":0,"turns":[1],"source_turn":1,
 "item":2,"quote":"","reference":0,
 "requests":[{"question":"办理清单中第二项住院登记需要哪些证件","purpose":"followup","topic":"住院登记","stage":""}]}}`
 
@@ -57,15 +61,16 @@ type LLMAssessor struct{ client llm.JSONCompleter }
 func NewLLMAssessor(client llm.JSONCompleter) *LLMAssessor { return &LLMAssessor{client} }
 
 type decision struct {
-	Progress   bool          `json:"progress"`
-	Action     string        `json:"action"`
-	Missing    string        `json:"missing"`
-	Requests   []rag.Request `json:"requests"`
-	Item       int           `json:"item"`
-	Quote      string        `json:"quote"`
-	Turns      []int         `json:"turns"`
-	SourceTurn int           `json:"source_turn"`
-	Reference  int           `json:"reference"`
+	SessionTurn int           `json:"session_turn"`
+	Progress    bool          `json:"progress"`
+	Action      string        `json:"action"`
+	Missing     string        `json:"missing"`
+	Requests    []rag.Request `json:"requests"`
+	Item        int           `json:"item"`
+	Quote       string        `json:"quote"`
+	Turns       []int         `json:"turns"`
+	SourceTurn  int           `json:"source_turn"`
+	Reference   int           `json:"reference"`
 }
 
 // 每种动作只有一组合法字段，不能把待回答的请求混入澄清或域外分支。
@@ -79,7 +84,7 @@ func (d *decision) UnmarshalJSON(data []byte) error {
 	fields := []string{"action"}
 	switch tag.Action {
 	case "understood":
-		fields = append(fields, "turns", "source_turn", "item", "quote", "reference", "requests")
+		fields = append(fields, "session_turn", "turns", "source_turn", "item", "quote", "reference", "requests")
 	case "scope_required":
 		fields = append(fields, "missing", "progress")
 	case "unresolved_reference":
@@ -206,6 +211,14 @@ func decodeAssessment(raw string, input rag.AssessInput) (result rag.Assessment,
 		a.RecommendedAction = rag.ActionClarify
 		a.ClarificationQuestion = d.Missing
 	case "understood":
+		if d.SessionTurn < 0 {
+			return rag.Assessment{}, "history"
+		}
+		if !d.matchesSessionTurn(input) {
+			a.RecommendedAction = rag.ActionClarify
+			a.ClarificationQuestion = "display"
+			break
+		}
 		if issue := d.planIssue(input.History); issue != "" {
 			return rag.Assessment{}, issue
 		}
@@ -273,6 +286,22 @@ func validNumbers(numbers []int, limit int) bool {
 		previous = n
 	}
 	return true
+}
+
+// 绝对轮次必须来自同一快照可证明的位置，不能将滑动窗口编号当成会话编号。
+func (d decision) matchesSessionTurn(in rag.AssessInput) bool {
+	if d.SessionTurn == 0 {
+		return true
+	}
+	if in.HistoryStart != "known" {
+		return false
+	}
+	for _, t := range in.History {
+		if t.Role == constants.MessageRoleUser && t.SessionTurn == d.SessionTurn {
+			return slices.Contains(d.Turns, t.Turn) && (d.SourceTurn == 0 || d.SourceTurn == t.Turn)
+		}
+	}
+	return false
 }
 
 func (d decision) planIssue(history []rag.AssessTurn) string {

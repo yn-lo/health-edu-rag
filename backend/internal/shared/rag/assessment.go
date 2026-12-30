@@ -55,6 +55,7 @@ type AssessInput struct {
 
 // AssessTurn 的角色、轮号及引用标题来自服务端快照。
 type AssessTurn struct {
+	SessionTurn     int      `json:"session_turn,omitempty"`
 	Turn            int      `json:"turn"`
 	Role            string   `json:"role"`
 	Content         string   `json:"content"`

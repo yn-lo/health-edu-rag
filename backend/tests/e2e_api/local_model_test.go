@@ -47,7 +47,7 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
-	content := `{"safety_review_required":false,"decision":{"action":"understood","requests":[{"question":"模拟窗口何时开放？","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`
+	content := `{"safety_review_required":false,"decision":{"action":"understood","session_turn":0,"requests":[{"question":"模拟窗口何时开放？","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`
 	if turn.Answer != "" {
 		content = `{"risks":[],"safety":"pass","overall":"pass","checks":[{"id":1,"result":"pass"}]}`
 		if strings.Contains(turn.Question, "模拟无依据") || len(turn.Evidence) != 1 || !strings.Contains(turn.Evidence[0], "模拟窗口周一开放") {

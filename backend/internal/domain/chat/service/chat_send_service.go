@@ -282,7 +282,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v28")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v29")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -327,7 +327,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 	budget := decisionTokenBudget - estimateTokens(in.Message) - decisionOverhead
 	history, st.historyStart = boundHistory(history, budget/2)
 	input := rag.AssessInput{HistoryStart: st.historyStart, Message: in.Message,
-		Department: sess.DeptName, History: toAssessTurns(history)}
+		Department: sess.DeptName, History: toAssessTurns(history, st.historyStart)}
 	s.writeStage(ctx, out, StageUnderstanding)
 	started := time.Now()
 	assessment, err := rag.AssessQuestion(ctx, input, flagged, s.safetyReviewer, s.assessor)
@@ -520,7 +520,7 @@ const decisionTokenBudget = 16000
 // decisionOverhead 留出判定指令、风险字段和 JSON 封装的估算空间。
 const decisionOverhead = 4500
 
-func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
+func toAssessTurns(history []*entity.Message, start string) []rag.AssessTurn {
 	out := make([]rag.AssessTurn, 0, len(history))
 	turn := 0
 	for _, m := range history {
@@ -528,6 +528,9 @@ func toAssessTurns(history []*entity.Message) []rag.AssessTurn {
 			turn++
 		}
 		entry := rag.AssessTurn{Turn: turn, Role: m.Role, Content: m.Content, Action: m.ResultCode}
+		if start == "known" && m.Role == constants.MessageRoleUser {
+			entry.SessionTurn = turn
+		}
 		if m.ResultCode == constants.ResultAnswered {
 			entry.Content = displayText(m.Content)
 			entry.DisplayItems = len(displayItems(m.Content))
