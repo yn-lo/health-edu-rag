@@ -29,6 +29,7 @@ type ReviewInput struct {
 	Selection    *Anchor       `json:"selected_display,omitempty"`
 	Recheck      []string      `json:"recheck,omitempty"`
 	Target       *AssessTurn   `json:"previous_display,omitempty"`
+	SubjectTurns []int         `json:"subject_turns,omitempty"`
 	PatientFacts []string      `json:"patient_facts,omitempty"`
 	Question     string        `json:"current_question"`
 	Tasks        []ReviewTask  `json:"tasks"`

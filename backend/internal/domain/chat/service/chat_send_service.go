@@ -282,7 +282,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v29")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v30")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -314,7 +314,7 @@ func (s *ChatSendService) proceedAfterAssessment(
 func (s *ChatSendService) loadSnapshotAndAssess(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState, flagged bool,
 ) ([]*entity.Message, rag.Assessment, error) {
-	history, err := sess.store.History(ctx, constants.HistoryTurns+1, nil)
+	history, err := sess.store.History(ctx, anonymousMaxMessages/2, nil)
 	if err != nil {
 		return nil, rag.Assessment{}, fmt.Errorf("%w: load history: %w", rag.ErrSafetyReview, err)
 	}
@@ -325,9 +325,10 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 		st.previousClarification = history[len(history)-1].Content
 	}
 	budget := decisionTokenBudget - estimateTokens(in.Message) - decisionOverhead
-	history, st.historyStart = boundHistory(history, budget/2)
-	input := rag.AssessInput{HistoryStart: st.historyStart, Message: in.Message,
-		Department: sess.DeptName, History: toAssessTurns(history, st.historyStart)}
+	state := buildConversation(history, budget/2)
+	st.historyStart = state.start
+	input := rag.AssessInput{HistoryStart: state.start, Message: in.Message,
+		Department: sess.DeptName, History: toAssessTurns(state.messages, state.start)}
 	s.writeStage(ctx, out, StageUnderstanding)
 	started := time.Now()
 	assessment, err := rag.AssessQuestion(ctx, input, flagged, s.safetyReviewer, s.assessor)
@@ -336,7 +337,7 @@ func (s *ChatSendService) loadSnapshotAndAssess(
 		return nil, rag.Assessment{}, err
 	}
 	groundListFollowup(input, &assessment)
-	window := downstreamWindow(history, &assessment, st)
+	window := downstreamWindow(state.messages, &assessment, st)
 	return window, assessment, nil
 }
 
@@ -389,7 +390,8 @@ func visibleHistory(messages []*entity.Message) []*entity.Message {
 		default:
 			continue
 		}
-		history = append(history, &entity.Message{Role: m.Role, Content: text, ResultCode: m.ResultCode,
+		history = append(history, &entity.Message{Role: m.Role, Content: text, TurnID: m.TurnID,
+			ResultCode:       m.ResultCode,
 			ReferencedChunks: m.ReferencedChunks})
 	}
 	return history

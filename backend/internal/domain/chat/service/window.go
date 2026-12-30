@@ -188,24 +188,32 @@ func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, t
 	}
 }
 
-func boundHistory(history []*entity.Message, budget int) (window []*entity.Message, start string) {
-	start = "known"
-	turns := 0
-	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role != constants.MessageRoleUser {
-			continue
-		}
-		turns++
-		if turns > constants.HistoryTurns {
-			history = history[i+1:]
-			start = "truncated"
-			break
-		}
+// conversationState 在同一次请求内由可信记录重建。旧轮保留患者原话，近期才保留助手展示与引文。
+// 本地轮号在预算裁剪后分配，所有阶段共享同一患者顺序，不能把窗口起点冒充会话起点。
+type conversationState struct {
+	messages []*entity.Message
+	start    string
+}
+
+func buildConversation(history []*entity.Message, budget int) conversationState {
+	start := "known"
+	if len(history) >= anonymousMaxMessages {
+		start = "truncated"
 	}
 	visible := visibleHistory(history)
+	// 从新到旧按患者发言计轮，未完成的问答也占一轮。
+	turns := 0
+	for i := len(visible) - 1; i >= 0; i-- {
+		if visible[i].Role == constants.MessageRoleUser {
+			turns++
+		} else if turns >= constants.HistoryTurns {
+			visible[i] = nil
+		}
+	}
+	visible = slices.DeleteFunc(visible, func(m *entity.Message) bool { return m == nil })
 	kept := trimHistoryForTokens(visible, "", budget)
 	if len(kept) < len(visible) {
 		start = "truncated"
 	}
-	return kept, start
+	return conversationState{messages: kept, start: start}
 }

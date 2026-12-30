@@ -15,18 +15,19 @@ func TestWindowBoundaryAndIndependentHistory(t *testing.T) {
 		h = append(h, &entity.Message{Role: "user", Content: "原话"},
 			&entity.Message{Role: "assistant", Content: "答复", ResultCode: constants.ResultRejected, SafetyChecked: true})
 	}
-	window, start := boundHistory(h, 1000)
-	if start != "truncated" || len(window) != constants.HistoryTurns*2 {
+	state := buildConversation(h, 1000)
+	window, start := state.messages, state.start
+	if start != "known" || len(window) != constants.HistoryTurns*2+1 || window[1].Role != "user" {
 		t.Fatal(start, len(window))
 	}
-	if _, start = boundHistory(h[:2], 1000); start != "known" {
-		t.Fatal(start)
+	if got := buildConversation(append(h, h...), 1000); got.start != "truncated" {
+		t.Fatal(got.start)
 	}
-	if _, start = boundHistory(h[:2], 1); start != "truncated" {
-		t.Fatal(start)
+	if got := buildConversation(h[:2], 1); got.start != "truncated" {
+		t.Fatal(got.start)
 	}
 	a := rag.Assessment{ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}
-	if got := downstreamWindow(window, &a, &ragStreamState{}); len(got) != constants.HistoryTurns || got[0].Role != "user" {
+	if got := downstreamWindow(window, &a, &ragStreamState{}); len(got) != constants.HistoryTurns+1 || got[0].Role != "user" {
 		t.Fatal(got)
 	}
 }

@@ -81,6 +81,7 @@ type Assessment struct {
 	OutOfDomain          bool   `json:"out_of_domain"`
 	ContextSufficient    bool   `json:"context_sufficient"`
 	SourceTurn           int
+	SubjectTurns         []int
 	RelatedTurns         []int  `json:"related_turns"`
 	ResolvedQuestion     string `json:"resolved_question"`
 

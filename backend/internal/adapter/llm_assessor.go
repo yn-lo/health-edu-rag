@@ -47,12 +47,15 @@ purpose 选 education 一般说明、permission 个人能否做、repeat 原样�
 短补充接回尚未解决的原问。换人、更正或换阶段时移除旧条件，自足新问不强加历史。助手回复不能证明患者事实，不能自行补全未知前提。
 短追问优先绑定患者刚描述的主题和真实可见列表。已得到的条件保留在 question。
 无对应信息时 turns 用 []，source_turn、item、reference 用 0，quote、topic、stage 用空字符串。
-- turns 写必要历史轮号，升序，包含确认人物、术式的轮次。普通承接用 turns 保留语境。需要回查同人同阶段同主题的资料时，source_turn 填对应已回答轮号，否则填 0。
+- subject_turns 按升序只列当前人物仍有效的患者原话轮号。一般知识或未提供人物背景填 []。切换人物、阶段或更正时排除其他人的经历和已失效的条件。比较时另一方只作对照。
+- turns 按升序列理解当前话题需要的历史轮号，可包含比较对象。较早的记录可能只有患者原话，只据此确认患者说过什么。
+需要回查同人同阶段同主题的资料时，source_turn 填对应已回答轮号，否则填 0。
 问新细节、整组内容或用特征找名称时不要把主题或概括当作旧答原句，item=0 且 quote 为空。
 - 复述、改述或按旧清单定位时，source_turn 填实际展示轮号，item 填所指序号，末项用 -1。无序号时 item 填 0，另填 quote 为去掉引用标记的连续原话。询问某项细节是 followup。
 - 仅当患者明说“资料几”时，按该轮 reference_titles 的顺序填 reference（从 1 起），source_turn 指向该轮。提到材料、手册或列表序号均不能据此选定资料编号。
 示例 {"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"display"}}
-示例 {"safety_review_required":false,"decision":{"action":"understood","session_turn":0,"turns":[1],"source_turn":1,
+示例 {"safety_review_required":false,"decision":{"action":"understood","session_turn":0,"subject_turns":[],
+"turns":[1],"source_turn":1,
 "item":2,"quote":"","reference":0,
 "requests":[{"question":"办理清单中第二项住院登记需要哪些证件","purpose":"followup","topic":"住院登记","stage":""}]}}`
 
@@ -61,16 +64,17 @@ type LLMAssessor struct{ client llm.JSONCompleter }
 func NewLLMAssessor(client llm.JSONCompleter) *LLMAssessor { return &LLMAssessor{client} }
 
 type decision struct {
-	SessionTurn int           `json:"session_turn"`
-	Progress    bool          `json:"progress"`
-	Action      string        `json:"action"`
-	Missing     string        `json:"missing"`
-	Requests    []rag.Request `json:"requests"`
-	Item        int           `json:"item"`
-	Quote       string        `json:"quote"`
-	Turns       []int         `json:"turns"`
-	SourceTurn  int           `json:"source_turn"`
-	Reference   int           `json:"reference"`
+	SubjectTurns []int         `json:"subject_turns"`
+	SessionTurn  int           `json:"session_turn"`
+	Progress     bool          `json:"progress"`
+	Action       string        `json:"action"`
+	Missing      string        `json:"missing"`
+	Requests     []rag.Request `json:"requests"`
+	Item         int           `json:"item"`
+	Quote        string        `json:"quote"`
+	Turns        []int         `json:"turns"`
+	SourceTurn   int           `json:"source_turn"`
+	Reference    int           `json:"reference"`
 }
 
 // 每种动作只有一组合法字段，不能把待回答的请求混入澄清或域外分支。
@@ -84,7 +88,8 @@ func (d *decision) UnmarshalJSON(data []byte) error {
 	fields := []string{"action"}
 	switch tag.Action {
 	case "understood":
-		fields = append(fields, "session_turn", "turns", "source_turn", "item", "quote", "reference", "requests")
+		fields = append(fields, "session_turn", "subject_turns", "turns", "source_turn",
+			"item", "quote", "reference", "requests")
 	case "scope_required":
 		fields = append(fields, "missing", "progress")
 	case "unresolved_reference":
@@ -167,7 +172,7 @@ func correctionHint(kind string) string {
 	case "clarification":
 		return "先核对是否已给出对象的特征、用途或可承接的语境。能查证时保留原有线索，不要补造名称或原话。无法确定对象仍问 subject；依赖未展示的内容仍问 display。"
 	case "history":
-		return "历史轮号只可选 history 真实存在的 turn，按升序去重。无关时 turns=[]，source_turn=0。"
+		return "subject_turns 和 turns 的历史轮号只可选 history 真实存在的 turn，按升序去重。无关时 turns=[]，source_turn=0。"
 	case "anchor":
 		return "定位展示内容必须指定其真实来源轮次。无定位时 item=0、quote 为空；必须依赖旧答且无法定位时选 unresolved_reference 和 missing=display。"
 	case "reference":
@@ -252,6 +257,7 @@ func (d decision) plan(message string, a *rag.Assessment) {
 		a.ResolvedQuestion = strings.Join(questions, "；")
 	}
 	a.RelatedTurns = d.Turns
+	a.SubjectTurns = d.SubjectTurns
 	a.SourceTurn = d.SourceTurn
 	if d.Reference != 0 {
 		a.Target = fmt.Sprintf("历史资料%d", d.Reference)
@@ -318,7 +324,7 @@ func (d decision) planIssue(history []rag.AssessTurn) string {
 	if len(history) > 0 {
 		last = history[len(history)-1].Turn
 	}
-	if !validNumbers(d.Turns, last) || d.SourceTurn < 0 || d.SourceTurn > last {
+	if !validNumbers(d.SubjectTurns, last) || !validNumbers(d.Turns, last) || d.SourceTurn < 0 || d.SourceTurn > last {
 		return "history"
 	}
 	if !d.validAnchor() {

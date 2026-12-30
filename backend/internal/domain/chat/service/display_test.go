@@ -113,7 +113,8 @@ func TestReferenceNumberIsScopedToSourceTurn(t *testing.T) {
 func TestSessionPositionOmittedAfterHistoryCut(t *testing.T) {
 	h := []*entity.Message{{Role: "user", Content: "第一问"}, {Role: "user", Content: "第二问"}}
 	for _, tc := range []struct{ budget, first int }{{100, 1}, {5, 0}} {
-		window, start := boundHistory(h, tc.budget)
+		state := buildConversation(h, tc.budget)
+		window, start := state.messages, state.start
 		turns := toAssessTurns(window, start)
 		if len(turns) == 0 || turns[0].Turn != 1 || turns[0].SessionTurn != tc.first {
 			t.Fatal(start, turns)

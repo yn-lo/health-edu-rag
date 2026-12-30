@@ -45,7 +45,7 @@ func TestStrictUnderstandingSchema(t *testing.T) {
 }
 
 func TestAbsentReferenceIsZero(t *testing.T) {
-	const raw = `{"safety_review_required":false,"decision":{"action":"understood","session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
+	const raw = `{"safety_review_required":false,"decision":{"action":"understood","subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
 	result, kind := decodeAssessment(raw, rag.AssessInput{Message: "窗口何时开放"})
 	if kind != "" || result.Target != "" || result.Action() != rag.ActionRetrieve {
 		t.Fatalf("zero reference: %+v %s", result, kind)

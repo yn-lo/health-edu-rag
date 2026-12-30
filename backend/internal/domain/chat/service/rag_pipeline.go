@@ -81,6 +81,7 @@ func (s *ChatSendService) generateReviewed(
 	s.writeStage(ctx, out, StageComposing)
 	docs := articleDocuments(chunks)
 	review := reviewContext(in.Message, st, assessment.Anchor, snapshot)
+	review.SubjectTurns = assessment.SubjectTurns
 	retry := draftRetry{budget: st.generationTokenBudget, question: in.Message, history: snapshot, chunks: chunks}
 	for attempt := 1; ; attempt++ {
 		started := time.Now()

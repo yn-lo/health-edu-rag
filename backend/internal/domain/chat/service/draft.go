@@ -71,6 +71,7 @@ type draftTask struct {
 type draftPlan struct {
 	Revision     *revision   `json:"revision,omitempty"`
 	HistoryStart string      `json:"history_start"`
+	SubjectTurns []int       `json:"subject_turns,omitempty"`
 	Requests     []draftTask `json:"requests"`
 	Anchor       *rag.Anchor `json:"anchor,omitempty"`
 }
@@ -80,7 +81,7 @@ func planForDraft(a rag.Assessment, fix *revision) (string, error) {
 	for i, request := range a.Requests {
 		tasks[i] = draftTask{TaskID: i + 1, Request: request}
 	}
-	raw, err := json.Marshal(draftPlan{fix, a.HistoryStart, tasks, a.Anchor})
+	raw, err := json.Marshal(draftPlan{fix, a.HistoryStart, a.SubjectTurns, tasks, a.Anchor})
 	return string(raw), err
 }
 
