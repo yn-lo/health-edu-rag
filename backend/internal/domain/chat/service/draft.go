@@ -117,6 +117,7 @@ func (r draftRetry) revisionPlan(attempt int, prompt string, a rag.Assessment,
 }
 
 type boundDraft struct {
+	tasks        []rag.ReviewTask
 	taskMismatch bool
 	missing      string
 	progress     bool
@@ -133,7 +134,8 @@ func (d *boundDraft) bind(item draftItem, chunks []rag.Chunk, indices map[int]in
 		if text == "" || strings.Contains(text, "[资料") || internalChannel.MatchString(text) || len(c.Refs) == 0 {
 			return "", false
 		}
-		claim := rag.ReviewClaim{ID: len(d.claims) + 1, Text: text, Kind: c.Kind, PatientStatus: item.PatientStatus}
+		claim := rag.ReviewClaim{ID: len(d.claims) + 1, TaskID: item.TaskID,
+			Text: text, Kind: c.Kind, PatientStatus: item.PatientStatus}
 		for _, n := range c.Refs {
 			if n < 1 || n > len(chunks) {
 				return "", false
@@ -211,6 +213,7 @@ func assembleDraft(raw string, a rag.Assessment, chunks []rag.Chunk) (draft boun
 		if !item.validFor(task) {
 			return boundDraft{}, constants.RejectReasonReviewRejected
 		}
+		draft.tasks = append(draft.tasks, rag.ReviewTask{ID: item.TaskID, Purpose: task.Purpose, State: item.State})
 		var text string
 		switch item.State {
 		case "answered", "conditional":

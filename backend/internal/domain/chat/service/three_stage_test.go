@@ -88,6 +88,11 @@ func TestPartialDraftAndGroupedDisplay(t *testing.T) {
 	chunks := []rag.Chunk{{ArticleID: "2"}, {ArticleID: "1", Content: "乙", Index: 2},
 		{ArticleID: "1", Content: "丙", Index: 3}, {ArticleID: "1", Content: "丁", Index: 4}}
 	draft, reason := assembleDraft(`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[2]},{"kind":"fact","text":"丁","refs":[4]}]},{"task_id":2,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, a, chunks)
+	if len(draft.tasks) != 2 || draft.tasks[0].ID != 1 || draft.tasks[0].Purpose != "education" ||
+		draft.tasks[1].ID != 2 || draft.tasks[1].State != "unsupported" || len(draft.claims) != 2 ||
+		draft.claims[0].TaskID != 1 || draft.claims[1].TaskID != 1 {
+		t.Fatal("任务和陈述对应错误", draft)
+	}
 	body := draft.body
 	if reason != "" || !strings.Contains(body, "第2项") {
 		t.Fatal(body, reason)

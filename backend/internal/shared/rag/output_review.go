@@ -6,8 +6,16 @@ import (
 	"slices"
 )
 
+// ReviewTask 只描述本轮的输出结构，不传递模型推测的问题、患者情况或安全结论。
+type ReviewTask struct {
+	ID      int    `json:"task_id"`
+	Purpose string `json:"purpose"`
+	State   string `json:"state"`
+}
+
 // ReviewClaim 指向本轮实际引用的片段序号，与患者看到的合并后文章编号分开。
 type ReviewClaim struct {
+	TaskID        int    `json:"task_id"`
 	Kind          string `json:"kind"`
 	PatientStatus string `json:"patient_status"`
 	ID            int    `json:"id"`
@@ -17,12 +25,13 @@ type ReviewClaim struct {
 
 // ReviewInput 使用原始患者窗口、已核实的指代与实际引用。复审只传问题类别，不复用旧稿编号。
 type ReviewInput struct {
-	Question     string        `json:"current_question"`
 	HistoryStart string        `json:"history_start"`
 	Selection    *Anchor       `json:"selected_display,omitempty"`
 	Recheck      []string      `json:"recheck,omitempty"`
 	Target       *AssessTurn   `json:"previous_display,omitempty"`
 	PatientFacts []string      `json:"patient_facts,omitempty"`
+	Question     string        `json:"current_question"`
+	Tasks        []ReviewTask  `json:"tasks"`
 	Answer       string        `json:"answer"`
 	Claims       []ReviewClaim `json:"claims"`
 	Evidence     []string      `json:"evidence"`

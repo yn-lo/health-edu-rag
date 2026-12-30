@@ -185,7 +185,7 @@ func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput, 
 	if s.outputReviewer == nil {
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 	}
-	in.Answer, in.Claims = final, draft.claims
+	in.Answer, in.Tasks, in.Claims = final, draft.tasks, draft.claims
 	in.Evidence = numberedEvidence(chunkContents(draft.used))
 	return s.outputReviewer.ReviewAnswer(ctx, in)
 }
