@@ -231,3 +231,42 @@ func TestSemanticCorrectionUsesOnlyOriginalInputAndKnownIssue(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeClarificationKeepsRiskAndUsesControlledSlots(t *testing.T) {
+	for _, slot := range []string{"procedure", "stage", "subject", "display", "unknown"} {
+		raw := `{"safety_review_required":true,"decision":{"action":"scope_required","progress":true,"missing":"` + slot + `"}}`
+		a, kind := decodeAssessment(raw, rag.AssessInput{Message: "康复该如何安排"})
+		if slot == "procedure" || slot == "stage" {
+			if kind != "" || a.Action() != rag.ActionClarify || !a.SafetyReviewRequired || a.ClarificationQuestion != slot || !a.ClarificationProgress || len(a.Requests) != 0 {
+				t.Fatal(slot, kind, a)
+			}
+		} else if kind == "" {
+			t.Fatal(slot)
+		}
+	}
+}
+
+func TestClarificationReconsidersAvailableCluesOnce(t *testing.T) {
+	const subject = `{"safety_review_required":false,"decision":{"action":"unresolved_reference","missing":"subject"}}`
+	const understood = `{"safety_review_required":false,"decision":{"action":"understood","turns":[1],"source_turn":1,"item":0,"quote":"","reference":0,"requests":[{"question":"登记后领取的凭证叫什么","purpose":"followup","topic":"登记凭证","stage":""}]}}`
+	input := rag.AssessInput{Message: "登记后发我的那张纸叫什么", History: []rag.AssessTurn{
+		{Turn: 1, Role: "user", Content: "讲一下登记"}, {Turn: 1, Role: "assistant", Action: "ANSWERED", Content: "请先办理登记。"},
+	}}
+	for _, tc := range []struct {
+		raw, next, want string
+		calls           int
+	}{
+		{subject, understood, rag.ActionRetrieve, 2},
+		{subject, subject, rag.ActionClarify, 2},
+		{strings.NewReplacer(`"quote":""`, `"quote":"PRIVATE"`, "followup", "repeat").Replace(understood), "", rag.ActionRetrieve, 1},
+		{strings.Replace(understood, `"quote":""`, `"quote":"PRIVATE"`, 1), understood, rag.ActionRetrieve, 2},
+		{strings.Replace(subject, "subject", "display", 1), understood, rag.ActionClarify, 1},
+		{understood, "", rag.ActionRetrieve, 1},
+	} {
+		f := &fakeJSONCompleter{raw: tc.raw, correction: tc.next}
+		a, err := NewLLMAssessor(f).Decide(t.Context(), input)
+		if err != nil || a.Action() != tc.want || f.calls != tc.calls || a.SafetyReviewRequired != (tc.calls == 2) || strings.Contains(f.prompt+f.input, "PRIVATE") {
+			t.Fatal(tc, err, f.calls, a)
+		}
+	}
+}

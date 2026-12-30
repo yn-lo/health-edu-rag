@@ -86,6 +86,7 @@ type Assessment struct {
 	Target string `json:"target"`
 
 	StandaloneQuery       string   `json:"standalone_query"`
+	ClarificationProgress bool     `json:"-"`
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`
 	// RecommendedAction 建议只能收紧处置，不能覆盖已有风险。

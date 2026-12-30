@@ -47,6 +47,16 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["action", "missing", "progress"],
+          "properties": {
+            "action": {"type": "string", "enum": ["scope_required"]},
+            "progress": {"type": "boolean"},
+            "missing": {"type": "string", "enum": ["procedure", "stage"]}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["action"],
           "properties": {"action": {"type": "string", "enum": ["out_of_scope"]}}
         }

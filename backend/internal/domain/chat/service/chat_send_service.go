@@ -282,7 +282,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v24")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v25")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -444,7 +444,7 @@ func clarificationFor(slot string) string {
 	return rag.ClarificationPrompt() + question
 }
 
-// 检索前只澄清无法定位的指代。看到证据后可追问一个确实影响答案的条件。
+// 仅当患者补充了信息且确实需要另一条件时，允许继续澄清。
 func (s *ChatSendService) clarificationReply(previous, slot string, progress bool) (msg, code string) {
 	if !s.clarificationEnabled {
 		return "暂时无法确定您想了解的具体事项，无法依据院内资料作答。", constants.ResultRejected
@@ -487,7 +487,8 @@ func (s *ChatSendService) dispatchByAssessment(
 			assessment.Restriction(), constants.ResultRejected, constants.RejectReasonRestrictedCare, st)
 	}
 	if action == rag.ActionClarify {
-		msg, code := s.clarificationReply(st.previousClarification, assessment.ClarificationQuestion, false)
+		msg, code := s.clarificationReply(st.previousClarification,
+			assessment.ClarificationQuestion, assessment.ClarificationProgress)
 		return s.handleFixedReply(ctx, in, sess, out, msg, code, constants.RejectReasonClarify, st)
 	}
 	return s.stageRAG(ctx, in, sess, out, st, assessment, history)
