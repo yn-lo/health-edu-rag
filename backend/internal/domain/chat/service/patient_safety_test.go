@@ -24,6 +24,8 @@ func TestUnverifiedTextNeverLeavesService(t *testing.T) {
 		review                    rag.OutputReview
 		truncate, noDone, missing bool
 	}{
+		{"mixed channels", "草稿</think>周日开放。[资料1]", pass, false, false, false},
+		{"internal channel", "<THINK>周日开放。[资料1]", pass, false, false, false},
 		{"no citation", "周日开放。", pass, false, false, false},
 		{"invalid citation", "周日开放。[资料1][资料9]", pass, false, false, false},
 		{"wrong evidence", "周日开放。[资料1]", rag.OutputReview{BoundaryOK: true, Issue: "evidence"}, false, false, false},

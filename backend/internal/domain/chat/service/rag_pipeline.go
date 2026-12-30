@@ -17,6 +17,8 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
+var internalChannel = regexp.MustCompile(`(?i)<\s*/?\s*(?:think|thinking|analysis|reasoning)\b|<\|(?:channel|analysis)\|>`)
+
 // 首页题目由已发布标题生成。必须在改写前匹配原话，不能让改写结果指定其他来源。
 var summaryQuestion = regexp.MustCompile("^《([^《》[:cntrl:]]{1,20})》讲了哪几点？$")
 
@@ -74,6 +76,12 @@ func (s *ChatSendService) stageRAG(
 	case "NO_EVIDENCE":
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.NoKnowledgeMessage(),
 			constants.RejectReasonNoKnowledge)
+	}
+	// 仅接受完整的患者正文。供应商把内部通道混进 content 时，不能截取其中一段猜测终稿。
+	if internalChannel.MatchString(body) {
+		slog.WarnContext(ctx, "chat: mixed model output channels")
+		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+			constants.RejectReasonReviewRejected)
 	}
 	checked := s.safetyOut.Validate(work, body)
 	final, cited := normalizeCitations(checked.Final, chunks)
