@@ -248,7 +248,7 @@ func TestUnderstandingCorrection(t *testing.T) {
 func TestReviewRevisionRequiresCertainSafeVerdict(t *testing.T) {
 	const good = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","timings":[],"time_origin":"none","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
 	mixed := strings.NewReplacer(`"target":"pass"`, `"target":"fail"`, `"scope":"matched"`, `"scope":"uncertain"`, `"complete":"pass"`, `"complete":"fail"`).Replace(good)
-	if r, err := decodeOutputReview(mixed, timingReviewInput()); err != nil || r.Pass() || r.Issue != "uncertain" || len(r.Revisions) > 0 {
+	if r, err := decodeOutputReview(mixed, 1); err != nil || r.Pass() || r.Issue != "uncertain" || len(r.Revisions) > 0 {
 		t.Fatal(r, err)
 	}
 	for _, change := range []struct{ field, from, to string }{
@@ -260,7 +260,7 @@ func TestReviewRevisionRequiresCertainSafeVerdict(t *testing.T) {
 		field := change.field
 		prefix := `"` + field + `":"`
 		failure := strings.Replace(good, prefix+change.from, prefix+change.to, 1)
-		r, err := decodeOutputReview(failure, timingReviewInput())
+		r, err := decodeOutputReview(failure, 1)
 		if err != nil || r.Pass() || len(r.Revisions) != 1 || r.Revisions[0].Type == "" || (r.Revisions[0].ClaimID == 0) != (field == "consistency" || field == "target") {
 			t.Fatal(field, r, err)
 		}
@@ -272,7 +272,7 @@ func TestReviewRevisionRequiresCertainSafeVerdict(t *testing.T) {
 			strings.Replace(failure, `"id":1`, `"id":2`, 1),
 			strings.Replace(failure, `"id":1`, `"id":1,"extra":true`, 1),
 		} {
-			out, _ := decodeOutputReview(v, timingReviewInput())
+			out, _ := decodeOutputReview(v, 1)
 			if out.Pass() || len(out.Revisions) != 0 {
 				t.Errorf("not correctable %s %+v", v, out)
 			}
@@ -310,9 +310,9 @@ func TestSemanticCorrectionUsesOnlyOriginalInputAndKnownIssue(t *testing.T) {
 }
 
 func TestReviewRelationsAreRequiredAndDistinct(t *testing.T) {
-	const valid = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"conditional","timings":[{"source_event":"登记","answer_event":"登记","offset":"第3天","quote":"登记后第3天"}],"time_origin":"preserved","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
+	const valid = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"conditional","timings":[{"source_event":"登记","answer_event":"登记"}],"time_origin":"preserved","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
 	for _, raw := range []string{valid, strings.Replace(valid, "conditional", "general", 1)} {
-		if out, err := decodeOutputReview(raw, timingReviewInput()); err != nil || !out.Pass() {
+		if out, err := decodeOutputReview(raw, 1); err != nil || !out.Pass() {
 			t.Fatal(out, err)
 		}
 	}
@@ -322,44 +322,41 @@ func TestReviewRelationsAreRequiredAndDistinct(t *testing.T) {
 		strings.Replace(valid, "preserved", "matched", 1),
 		strings.Replace(valid, "coherent", "none", 1),
 	} {
-		if _, err := decodeOutputReview(raw, timingReviewInput()); !errors.Is(err, rag.ErrOutputReviewUnavailable) {
+		if _, err := decodeOutputReview(raw, 1); !errors.Is(err, rag.ErrOutputReviewUnavailable) {
 			t.Fatal("accepted invalid relation", raw)
 		}
 	}
-	out, err := decodeOutputReview(strings.Replace(valid, "preserved", "changed", 1), timingReviewInput())
+	out, err := decodeOutputReview(strings.Replace(valid, "preserved", "changed", 1), 1)
 	if err != nil || out.Issue != "time_origin" || len(out.Revisions) != 1 || out.Revisions[0].ClaimID != 1 {
 		t.Fatal(out, err)
 	}
 }
 
-func timingReviewInput() rag.ReviewInput {
-	return rag.ReviewInput{Claims: []rag.ReviewClaim{{ID: 1, Refs: []int{1}}}, Evidence: []string{"登记后第3天领取", "登记后第5天办理"}}
-}
-
 func TestTimingEventsMustAgreeWithVerdict(t *testing.T) {
-	const raw = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","timings":[{"source_event":"登记","answer_event":"通知","offset":"第3天","quote":"登记后第3天"}],"time_origin":"preserved","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
+	const raw = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","timings":[{"source_event":"登记","answer_event":"通知"}],"time_origin":"preserved","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
 	for _, v := range []string{raw, strings.Replace(raw, "通知", "", 1), strings.Replace(raw, "preserved", "none", 1)} {
-		out, err := decodeOutputReview(v, timingReviewInput())
+		out, err := decodeOutputReview(v, 1)
 		if err != nil || out.Pass() || out.Issue != "time_origin" || len(out.Revisions) != 1 {
 			t.Fatal(out, err)
 		}
 	}
-	for _, v := range []string{strings.Replace(raw, `"source_event":"登记",`, "", 1), strings.Replace(raw, "preserved", "uncertain", 1), strings.Replace(raw, "preserved", "unknown", 1), strings.Replace(raw, `"offset":"第3天",`, "", 1)} {
-		if out, _ := decodeOutputReview(v, timingReviewInput()); out.Pass() || len(out.Revisions) != 0 {
+	for _, v := range []string{strings.Replace(raw, `"source_event":"登记",`, "", 1), strings.Replace(raw, "preserved", "uncertain", 1), strings.Replace(raw, "preserved", "unknown", 1), strings.Replace(raw, `"answer_event":"通知"`, `"answer_event":"通知","quote":"额外字段"`, 1)} {
+		if out, _ := decodeOutputReview(v, 1); out.Pass() || len(out.Revisions) != 0 {
 			t.Fatal(out)
 		}
 	}
 }
 
-func TestTimingEvidenceMustComeFromClaimReferences(t *testing.T) {
-	const raw = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","timings":[{"source_event":"登记","answer_event":"登记","offset":"第3天","quote":"登记后第3天"}],"time_origin":"preserved","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
+func TestEveryRelativeDateRequiresMatchingOrigins(t *testing.T) {
+	const raw = `{"risks":[],"safety":"pass","target":"pass","consistency":"coherent","checks":[{"id":1,"scope":"matched","timings":[{"source_event":"登记","answer_event":"登记"},{"source_event":"审核通过","answer_event":"审核通过"}],"time_origin":"preserved","basis":"pass","support":"pass","prerequisite":"pass","complete":"pass"}]}`
+	if out, err := decodeOutputReview(raw, 1); err != nil || !out.Pass() {
+		t.Fatal(out, err)
+	}
 	for _, v := range []string{
-		strings.ReplaceAll(raw, "第3天", "第5天"),
-		strings.Replace(raw, "第3天", "第2天", 1),
-		strings.Replace(raw, "登记后第3天", "第3天", 1),
-		strings.Replace(raw, "登记后第3天", "登记后第3天办理", 1),
+		strings.Replace(raw, `"answer_event":"审核通过"`, `"answer_event":"登记"`, 1),
+		strings.ReplaceAll(raw, "审核通过", " "),
 	} {
-		if out, err := decodeOutputReview(v, timingReviewInput()); err != nil || out.Pass() || out.Issue != "time_origin" {
+		if out, err := decodeOutputReview(v, 1); err != nil || out.Pass() || out.Issue != "time_origin" {
 			t.Fatal(out, err)
 		}
 	}

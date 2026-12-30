@@ -24,10 +24,8 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["quote", "offset", "source_event", "answer_event"],
+              "required": ["source_event", "answer_event"],
               "properties": {
-                "quote": {"type": "string", "maxLength": 96},
-                "offset": {"type": "string"},
                 "source_event": {"type": "string"},
                 "answer_event": {"type": "string"}
               }

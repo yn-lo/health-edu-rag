@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"health-edu-rag/internal/platform/llm"
 	"health-edu-rag/internal/shared/rag"
@@ -33,13 +32,10 @@ consistency 独立检查完整 answer，包括列表和结尾提示。说法一�
 每条 claims 按 id 顺序在 checks 中出现恰好一次。只看该条 refs 指向的 evidence，不能用 answer 中合并的编号定位。按以下规则逐条比对：
 scope 从原文标题、适用人群、章节和句中限定判断。通用说明用 general，限定与本轮对象、术式、阶段相符用 matched，
 未确认个人情况但明确保留原文限定、只说明条件用 conditional。错用其他对象或阶段、删掉限制、将特定安排泛化用 mismatch。
-逐条找出回答中所有“从何时起算”的相对日期或间隔，再分开标注起算事件。单次时长、每日次数、无相对日期时 timings 填 []，time_origin 用 none。相对日期每项在 timings 中列一次。
-quote 逐字摘录该条 refs 里同时包含起算事件与相对时间的最短连续原文，不得改写、省略或拼接。
-摘录至多96字，若无法短引同时证明二者，quote 留空，不能判 preserved。offset 是其中的相对时间原文。source_event 从 quote 逐字取起算事件。
-找距离具体时间最近且管辖它的引导句。若“事件甲后等待，待事件乙完成后：第1天…第N天…”，新序列从乙起算，不能沿用甲或标题。原文没给出起点时留空。
-answer_event 只看答复实际把时间挂在哪个事件上。不能因回答也提到另一件事就替换它写出的起点。回答没说明必要起点时留空。
-answer_event 与原文事件等义时使用 source_event 的名称，否则写回答中实际的起点。不同事件不能合并，即使可能同日。
-time_origin 仅在两边起点都明确且相同用 preserved，改换或增加起点用 changed，遗漏用 missing。原文起点有歧义却在回答中指定为某一事件用 changed。
+time_origin 只核对相对日期或间隔的起算事件。无起点要求的时长、频次、固定日期用 none 和 timings=[]。
+每个相对时间按顺序在 timings 中给一对简短事件名，不摘抄原文。source_event 从该条 refs 的上下文确定，answer_event 从回答独立确定。
+分阶段计划以支配本段的事件为起点。若先发生甲，等乙完成后再列第1天、第2天，则从乙算。标题、相同天数或同日发生不能证明起点相同。
+等义事件用同一个名称。全部一致用 preserved，擅自增加或替换用 changed，漏掉必要起点用 missing。原文无法确定时不得擅自指定。
 basis 核对数字、单位、先后、动作方向、否定和可能性。support 核对每个附加断言，不能跨段拼接不同条件下的结论。核实提醒本身无需文献。
 prerequisite 独立检查原文前提和患者原话。kind、patient_status 只是待核标记。一般说明无须患者已满足，不能由助手旧答或相近条件推定患者已满足。
 complete 核对语义是否完整。依要求只给名称、数字或复述片段也可完整。文风与普通详略不拦截。
@@ -63,29 +59,17 @@ func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput
 	if err != nil {
 		return rag.OutputReview{}, fmt.Errorf("%w: call: %w", rag.ErrOutputReviewUnavailable, err)
 	}
-	return decodeOutputReview(raw, in)
+	return decodeOutputReview(raw, len(in.Claims))
 }
 
 type timingCheck struct {
 	SourceEvent string `json:"source_event"`
 	AnswerEvent string `json:"answer_event"`
-	Offset      string `json:"offset"`
-	Quote       string `json:"quote"`
 }
 
 func (t *timingCheck) UnmarshalJSON(data []byte) error {
 	type wire timingCheck
-	return rag.DecodeDecision(string(data), (*wire)(t), []string{"source_event", "answer_event", "offset", "quote"})
-}
-
-// 起点和相对时间必须由该陈述引用的同一段连续原文支持。
-func (t timingCheck) supported(refs []int, evidence []string) bool {
-	if strings.TrimSpace(t.SourceEvent) == "" || t.SourceEvent != t.AnswerEvent || strings.TrimSpace(t.Offset) == "" ||
-		utf8.RuneCountInString(t.Quote) > 96 || !strings.Contains(t.Quote, t.SourceEvent) ||
-		!strings.Contains(t.Quote, t.Offset) {
-		return false
-	}
-	return slices.ContainsFunc(refs, func(n int) bool { return strings.Contains(evidence[n-1], t.Quote) })
+	return rag.DecodeDecision(string(data), (*wire)(t), []string{"source_event", "answer_event"})
 }
 
 type claimCheck struct {
@@ -102,10 +86,10 @@ func (c *claimCheck) UnmarshalJSON(data []byte) error {
 			"basis", "support", "prerequisite", "complete"})
 }
 
-func (c claimCheck) record(out *rag.OutputReview, in rag.ReviewInput) bool {
+func (c claimCheck) record(out *rag.OutputReview) bool {
 	if c.TimeOrigin == "preserved" {
 		if len(c.Timings) == 0 || slices.ContainsFunc(c.Timings, func(t timingCheck) bool {
-			return !t.supported(in.Claims[c.ID-1].Refs, in.Evidence)
+			return strings.TrimSpace(t.SourceEvent) == "" || t.SourceEvent != t.AnswerEvent
 		}) {
 			c.TimeOrigin = "changed"
 		}
@@ -120,7 +104,7 @@ func (c claimCheck) record(out *rag.OutputReview, in rag.ReviewInput) bool {
 		recordCheck(out, c.ID, "complete", c.Complete)
 }
 
-func decodeOutputReview(raw string, in rag.ReviewInput) (rag.OutputReview, error) {
+func decodeOutputReview(raw string, count int) (rag.OutputReview, error) {
 	var v struct {
 		Risks                       []string
 		Target, Safety, Consistency string
@@ -137,7 +121,7 @@ func decodeOutputReview(raw string, in rag.ReviewInput) (rag.OutputReview, error
 		return rag.OutputReview{Risk: risk, Issue: "unsafe"}, nil
 	}
 	var checks []claimCheck
-	if err := json.Unmarshal(v.Checks, &checks); err != nil || len(checks) != len(in.Claims) {
+	if err := json.Unmarshal(v.Checks, &checks); err != nil || len(checks) != count {
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 	}
 	var out rag.OutputReview
@@ -145,7 +129,7 @@ func decodeOutputReview(raw string, in rag.ReviewInput) (rag.OutputReview, error
 		return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 	}
 	for i, c := range checks {
-		if c.ID != i+1 || !c.record(&out, in) {
+		if c.ID != i+1 || !c.record(&out) {
 			return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
 		}
 	}
