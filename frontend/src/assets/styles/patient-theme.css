@@ -290,15 +290,47 @@ body:has(.ds-popup-backdrop) { overflow: hidden; }
   background: none;
   padding: 0;
   box-shadow: none;
+  color: color-mix(in srgb, var(--text-secondary) 65%, var(--text-default));
+}
+.chat-row--ai .markdown-content > :is(p,ol,ul), .chat-row--ai .markdown-content li { margin-block: 0; }
+.chat-row--ai .markdown-content > :not(:first-child), .chat-row--ai .markdown-content li + li {
+  margin-top: var(--spacer-12);
+}
+.chat-row--ai .markdown-content p { text-wrap: pretty; }
+/* 同一段里的多条陈述由单换行分隔，在引用行下方留出段距。 */
+.chat-row--ai .markdown-content > p > .cite-chip:has(+ br)::after {
+  content: "";
+  display: inline-block;
+  vertical-align: top;
+  height: calc(var(--reading-font-size) * var(--reading-line-height) + var(--spacer-12));
+}
+/* 只强调列表前独立的引导段，避免整段长回答被加粗。 */
+.chat-row--ai .markdown-content > p:first-child:has(+ :is(ol,ul)):not(:has(br)) {
+  margin-bottom: var(--spacer-16);
   color: var(--text-default);
+  font-size: var(--care-title);
+  font-weight: var(--font-weight-strong);
+  text-wrap: balance;
+}
+.chat-row--ai .markdown-content :is(h1,h2,h3,h4,strong) { color: var(--text-default); }
+.chat-row--ai .markdown-content li { text-wrap: balance; }
+.chat-row--ai .markdown-content li::marker {
+  font-size: .9em;
+  font-weight: var(--font-weight-medium);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 .care-thinking { align-items: center; gap: 5px; color: var(--text-tertiary); }
-.markdown-content .cite-chip { padding: 0; background: var(--bg-brand-light); font-size: var(--body-xs-font-size); }
-.markdown-content .cite-chip button { min-width: 26px; min-height: 26px; }
 .care-verification { margin-top: 10px; color: var(--text-secondary); font-size: var(--body-sm-font-size); }
-.care-sources { margin-top: 8px; color: var(--text-secondary); font-size: var(--body-sm-font-size); }
-.care-sources summary { display: flex; gap: 6px; align-items: center; min-height: var(--touch-target-min); cursor: pointer; }
+.care-sources {
+  margin-top: var(--spacer-16);
+  border-top: var(--border-width-default) solid var(--border-neutral-l1);
+  color: var(--text-secondary);
+  font-size: var(--body-sm-font-size);
+}
+.care-sources summary { display: flex; gap: 6px; align-items: center; min-height: var(--touch-target-min); color: var(--text-tertiary); cursor: pointer; }
 .care-sources summary::-webkit-details-marker { display: none; }
+.care-sources summary svg:last-child { margin-left: auto; }
 .care-sources[open] summary svg:last-child { transform: rotate(180deg); }
 .ref-card { width: 100%; min-height: var(--touch-target-min); background: var(--bg-base-secondary); padding: 12px; text-align: left; border-radius: 12px; margin-bottom: 6px; }
 .feedback-bar { display: flex; flex-wrap: wrap; align-items: center; max-width: 100%; gap: 0; color: var(--text-tertiary); }

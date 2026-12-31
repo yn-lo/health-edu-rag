@@ -66,6 +66,40 @@ test('点击引用查看对应版本', { tag: '@verified' }, async ({ page }) =>
   await expect(page.getByText('本版资料原文')).toBeVisible()
 })
 
+test('AI 回答在手机各档字号下保留层次，资料角标与句尾同行', async ({ page }) => {
+  const sources = [{ ...references[0], content: '门诊预约须知' }]
+  const answer = '请到预约科室的候诊区报到。[资料1]\n1. 打开预约记录，核对就诊时间、院区和楼层。[资料1]\n2. 到候诊区报到。[资料1]'
+  const body = frame('conversation', { conversation_id: 'reading' }) + frame('references', sources) +
+    frame('answer_replaced', { mode: 'replace', text: answer }) +
+    frame('result', { turn_id: 't', user_message_id: 'u', assistant_message_id: 'a', result_code: 'ANSWERED', references: sources }) +
+    'event: done\ndata: [DONE]\n\n'
+  await page.route(stream, route => route.fulfill({ contentType: 'text/event-stream', body }))
+  await ask(page, '预约挂号后，到医院怎么报到？')
+  const reply = page.locator('.chat-row--ai .markdown-content')
+  const step = reply.locator('li').first()
+  for (const [size, px, width] of [['标准', 17, 412], ['大字', 21, 375], ['特大字', 24, 320]] as const) {
+    await page.setViewportSize({ width, height: 680 })
+    await page.getByRole('button', { name: '调整字号' }).click()
+    await page.getByRole('button', { name: size, exact: true }).click()
+    await page.getByRole('button', { name: '完成' }).click()
+    await expect(step).toHaveCSS('font-size', px + 'px')
+    await expect(reply.locator('p')).toHaveCSS('font-size', (px + 1) + 'px')
+    await expect(page.locator('.chat-row--user p')).toHaveCSS('font-weight', '400')
+    expect(await reply.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(await step.evaluate(el => {
+      const chip = el.querySelector('sup')!
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      range.setEndBefore(chip)
+      const line = Array.from(range.getClientRects()).at(-1)!
+      const button = chip.querySelector('button')!.getBoundingClientRect()
+      return button.width >= 26 && button.height >= 26 && button.top + button.height / 2 < line.bottom
+    })).toBe(true)
+  }
+  await step.getByRole('button', { name: '查看资料 1' }).click()
+  await expect(page.locator('.ref-card')).toBeFocused()
+})
+
 test('引用资料已更新时拒绝展示新版', { tag: '@stale' }, async ({ page }) => {
   const { id, version, card } = await verified(page)
   await page.route('**/api/wiki/articles/' + id, route => route.fulfill({

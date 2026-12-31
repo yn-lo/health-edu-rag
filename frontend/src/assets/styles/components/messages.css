@@ -119,27 +119,45 @@
 
 /* ── 引用角标 `[资料N]`：正文内可点击小徽章 ──────────────── */
 .markdown-content .cite-chip {
-  display: inline-block;
-  min-width: 14px;
-  padding: 0 3px;
-  margin: 0 1px;
-  border-radius: var(--radius-8);
-  background: var(--bg-brand-light);
-  color: var(--text-brand);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 15px;
+  font-size: var(--body-xs-font-size);
+  font-weight: var(--font-weight-strong);
   text-align: center;
-  vertical-align: 2px;
-  cursor: pointer;
   user-select: none;
+}
+.markdown-content [data-cite-article] {
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--text-brand) 75%, var(--text-default));
+  line-height: 1;
+  vertical-align: middle;
+  top: -.25em;
+}
+/* 连接符只参与排版，把行内按钮留在句尾，不写入复制或朗读文本。 */
+.markdown-content [data-cite-article]::before {
+  content: "\2060";
+}
+.cite-chip button {
+  --cite-size: max(var(--badge-size-lg), 1.38em);
+  box-sizing: content-box;
+  min-width: var(--cite-size);
+  min-height: var(--cite-size);
+  padding: var(--spacer-4);
+  border-radius: var(--radius-full);
+  background: var(--bg-brand-light) content-box;
+  cursor: pointer;
   transition: transform var(--micro-duration) var(--micro-ease);
 }
-.markdown-content .cite-chip:active {
+.cite-chip button:active {
   transform: scale(0.92);
 }
 .markdown-content .cite-chip--plain {
-  cursor: default;
+  display: inline-block;
+  min-width: 14px;
+  margin: 0 1px;
+  color: var(--text-brand);
+  line-height: 15px;
+  vertical-align: 2px;
+  border-radius: var(--radius-8);
+  background: var(--bg-brand-light);
   opacity: 0.75;
 }
 
