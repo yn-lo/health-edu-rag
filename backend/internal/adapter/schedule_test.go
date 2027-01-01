@@ -23,7 +23,7 @@ func TestReviewBindsOrdinalDatesToCitedSchedule(t *testing.T) {
 		{"审核通过后第1天登记，审核通过后第3～4天领取。", true},
 		{"通常需3～4天。", true},
 	} {
-		f := &fakeJSONCompleter{raw: passingReview}
+		f := fixedReview(passingReview, safeAnswer)
 		in := rag.ReviewInput{
 			Answer: tc.answer, Claims: []rag.ReviewClaim{{ID: 1, Text: tc.answer, Refs: []int{1}}},
 			Evidence: []string{"先登记；审核通过后：① 第1天登记。② 第3～4天领取。", "登记后：第3～4天领取。"},

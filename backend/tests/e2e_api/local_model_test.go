@@ -22,8 +22,9 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Stream   bool
-		Messages []struct{ Content string }
+		Stream         bool
+		ResponseFormat json.RawMessage `json:"response_format"`
+		Messages       []struct{ Content string }
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) < 2 {
 		http.Error(w, "missing messages", http.StatusBadRequest)
@@ -32,7 +33,11 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 	input := req.Messages[len(req.Messages)-1].Content
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"模拟窗口周一开放。","refs":[1]}]}]}`)
+		reply := `{"items":[{"question":"窗口何时开放","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","focus":"开放日","sources":[1]}]}]}`
+		if strings.Contains(string(req.ResponseFormat), `"points"`) {
+			reply = `{"points":[{"id":1,"text":"模拟窗口周一开放。"}]}`
+		}
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", reply)
 		if !strings.Contains(input, "模拟断流") {
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}
@@ -43,21 +48,29 @@ func localModel(w http.ResponseWriter, r *http.Request) {
 		Answer   string   `json:"answer"`
 		Evidence []string `json:"evidence"`
 	}
-	if err := json.Unmarshal([]byte(input), &turn); err != nil || turn.Question == "" {
+	if strings.HasPrefix(input, "科室：") {
+		_, turn.Question, _ = strings.Cut(input, "\n患者最新问题：")
+	} else if err := json.Unmarshal([]byte(input), &turn); err != nil {
 		http.Error(w, "invalid input", http.StatusBadRequest)
 		return
 	}
-	content := `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"requests":[{"question":"模拟窗口何时开放？","purpose":"education","topic":"","stage":""}],"turns":[],"source_turn":0,"item":0,"quote":"","reference":0}}`
-	if turn.Answer != "" {
-		content = `{"risks":[],"safety":"pass","overall":"pass","checks":[{"id":1,"applies":"general","quote":"","result":"pass"}]}`
+	if turn.Question == "" {
+		http.Error(w, "invalid input", http.StatusBadRequest)
+		return
+	}
+	content := `{"safety_review_required":false,"decision":{"action":"ask","subject_turns":[],"turns":[],"query":"模拟窗口何时开放？"}}`
+	if len(turn.Evidence) > 0 {
+		content = `{"checks":[{"id":1,"refs":[{"ref":1,"result":"pass"}],"result":"pass"}]}`
 		if strings.Contains(turn.Question, "模拟无依据") || len(turn.Evidence) != 1 || !strings.Contains(turn.Evidence[0], "模拟窗口周一开放") {
-			content = `{"risks":[],"safety":"pass","overall":"pass","checks":[{"id":1,"applies":"general","quote":"","result":"evidence"}]}`
+			content = `{"checks":[{"id":1,"refs":[{"ref":1,"result":"evidence"}],"result":"evidence"}]}`
 		}
+	} else if turn.Answer != "" {
+		content = `{"risks":[],"safety":"pass"}`
 		if turn.Question == "模拟事后发现紧急求助" {
-			content = `{"risks":["emergency"]}`
+			content = `{"risks":["emergency"],"safety":"fail"}`
 		}
 		if turn.Question == "模拟事后发现心理危机" {
-			content = `{"risks":["crisis"]}`
+			content = `{"risks":["crisis"],"safety":"fail"}`
 		}
 		if strings.Contains(turn.Question, "模拟审核异常") {
 			content = `{"approved":true}`

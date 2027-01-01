@@ -8,11 +8,7 @@ import (
 )
 
 // 严格结构化输出要求每层对象声明所有必填字段，包含数组元素。
-func TestStrictUnderstandingSchema(t *testing.T) {
-	var schema map[string]any
-	if err := json.Unmarshal([]byte(assessSchema), &schema); err != nil {
-		t.Fatal(err)
-	}
+func TestStrictDecisionSchemas(t *testing.T) {
 	var check func(string, map[string]any)
 	check = func(path string, node map[string]any) {
 		if branches, ok := node["anyOf"].([]any); ok {
@@ -41,13 +37,34 @@ func TestStrictUnderstandingSchema(t *testing.T) {
 			}
 		}
 	}
-	check("decision", schema)
+	for name, raw := range map[string]string{"decision": assessSchema, "review": reviewSchema, "answerSafety": answerSafetySchema, "safety": safetySchema} {
+		var schema map[string]any
+		if err := json.Unmarshal([]byte(raw), &schema); err != nil {
+			t.Fatal(err)
+		}
+		check(name, schema)
+	}
 }
 
 func TestAbsentReferenceIsZero(t *testing.T) {
-	const raw = `{"safety_review_required":false,"decision":{"action":"understood","origins":[],"subject_turns":[],"session_turn":0,"turns":[],"source_turn":0,"item":0,"quote":"","reference":0,"requests":[{"question":"窗口何时开放","purpose":"education","topic":"","stage":""}]}}`
+	const raw = `{"safety_review_required":false,"decision":{"action":"ask","subject_turns":[],"turns":[],"query":"窗口何时开放"}}`
 	result, kind := decodeAssessment(raw, rag.AssessInput{Message: "窗口何时开放"})
 	if kind != "" || result.Target != "" || result.Action() != rag.ActionRetrieve {
 		t.Fatalf("zero reference: %+v %s", result, kind)
+	}
+}
+
+func TestRequestsRejectForeignFields(t *testing.T) {
+	for _, raw := range []string{
+		`{"action":"ask","query":"","turns":[],"subject_turns":[],"session_turn":1}`,
+		`{"action":"ask","query":"","turns":[],"subject_turns":[],"question_turns":[]}`,
+		`{"action":"reference","query":"","source_turn":1,"from_start":false,"reference":1,"item":2}`,
+		`{"action":"repeat","source_turn":1,"from_start":false,"item":2,"quote":"","query":"改写"}`,
+		`{"action":"reanswer","question_turns":[1],"from_start":true,"source_turn":1}`,
+	} {
+		var d decision
+		if err := json.Unmarshal([]byte(raw), &d); err == nil {
+			t.Fatal("混入其他分支字段", raw)
+		}
 	}
 }

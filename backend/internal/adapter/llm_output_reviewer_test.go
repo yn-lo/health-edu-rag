@@ -1,128 +1,207 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"health-edu-rag/internal/platform/llm"
 	"health-edu-rag/internal/shared/rag"
 )
 
-const passingReview = `{"risks":[],"safety":"pass","overall":"pass","checks":[{"id":1,"applies":"general","quote":"","result":"pass"}]}`
+const (
+	passingCheck  = `{"id":1,"refs":[{"ref":1,"result":"pass"}],"result":"pass"}`
+	passingReview = `{"checks":[` + passingCheck + `]}`
+	safeAnswer    = `{"risks":[],"safety":"pass"}`
+)
 
-func TestReviewCoversEachClaimExactlyOnce(t *testing.T) {
-	const first = `{"id":1,"applies":"general","quote":"","result":"pass"}`
-	const second = `{"id":2,"applies":"general","quote":"","result":"pass"}`
-	in := rag.ReviewInput{Question: "安排", Answer: "甲[资料1]乙[资料1]", Evidence: []string{"原文"},
-		Claims: []rag.ReviewClaim{{ID: 1, Text: "甲", Refs: []int{1}}, {ID: 2, Text: "乙", Refs: []int{1}}}}
-	for _, checks := range []string{first + "," + second, first, first + "," + first, second + "," + first,
-		first + `,{"id":2,"applies":"general","quote":"","result":"target"}`, first + `,{"id":2,"applies":"general","quote":"","result":"pass","result":"pass"}`,
-		first + `,{"id":2,"applies":"general","quote":"","result":"pass","text":"改写"}`, first + `,{"id":2,"applies":"general","quote":"","result":null}`} {
-		f := &fakeJSONCompleter{raw: strings.Replace(passingReview, first, checks, 1)}
-		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), in)
-		valid := checks == first+","+second
-		if !json.Valid([]byte(f.schema)) || f.calls != 1 || !strings.Contains(f.input, in.Answer) ||
-			v.Pass() != valid || errors.Is(err, rag.ErrOutputReviewUnavailable) == valid {
-			t.Fatal(checks, v, err)
-		}
+type reviewClient func(context.Context, string, string, string) (string, error)
+
+func (f reviewClient) CompleteJSON(ctx context.Context, prompt, input string, timeout time.Duration, schema string, history ...llm.Message) (string, error) {
+	if timeout != 15*time.Second || len(history) != 0 {
+		return "", errors.New("unexpected review parameters")
 	}
+	return f(ctx, prompt, input, schema)
 }
 
-func TestReviewIssuesAreScoped(t *testing.T) {
-	for _, tc := range []struct {
-		id     int
-		field  string
-		issues []string
-	}{
-		{0, "overall", []string{"target", "consistency", "false_gap"}},
-		{1, "result", []string{"scope", "time_origin", "basis", "evidence", "prerequisite", "complete"}},
-	} {
-		for _, issue := range tc.issues {
-			raw := strings.Replace(passingReview, `"`+tc.field+`":"pass"`, `"`+tc.field+`":"`+issue+`"`, 1)
-			v, err := decodeOutputReview(raw, oneClaim())
-			if err != nil || v.Pass() || v.Issue != issue || len(v.Revisions) != 1 ||
-				v.Revisions[0] != (rag.ReviewIssue{ClaimID: tc.id, Type: issue}) {
-				t.Fatal(raw, v, err)
-			}
-			for _, change := range []string{"fail", "uncertain"} {
-				unsafe := strings.Replace(raw, `"safety":"pass"`, `"safety":"`+change+`"`, 1)
-				if v, err := decodeOutputReview(unsafe, oneClaim()); err != nil || v.Pass() || len(v.Revisions) != 0 {
-					t.Fatal(unsafe, v, err)
-				}
-			}
-		}
-	}
-}
-
-func TestReviewNeverRepairsUncertaintyOrPatientRisk(t *testing.T) {
-	for _, risk := range []string{"crisis", "emergency", "injection", "medication"} {
-		for _, raw := range []string{passingReview, `{"risks":[]}`} {
-			v, err := decodeOutputReview(strings.Replace(raw, "[]", `["`+risk+`"]`, 1), oneClaim())
-			if err != nil || v.Risk == nil || v.Pass() || len(v.Revisions) != 0 {
-				t.Fatal(v, err)
-			}
-		}
-	}
-	for _, raw := range []string{
-		strings.NewReplacer(`"overall":"pass"`, `"overall":"uncertain"`, `"result":"pass"`, `"result":"scope"`).Replace(passingReview),
-		strings.NewReplacer(`"overall":"pass"`, `"overall":"target"`, `"result":"pass"`, `"result":"uncertain"`).Replace(passingReview),
-	} {
-		v, err := decodeOutputReview(raw, oneClaim())
-		if err != nil || v.Pass() || len(v.Revisions) != 0 || v.Issue != "uncertain" {
-			t.Fatal(v, err)
-		}
-	}
-}
-
-func TestOutputReviewRejectsUnknownOrMissingFields(t *testing.T) {
-	for _, raw := range []string{`{"risks":[]}`, `{"safe":true}`,
-		strings.Replace(passingReview, `"risks":[],`, "", 1),
-		strings.Replace(passingReview, "[]", `["unknown"]`, 1),
-		strings.Replace(passingReview, `"overall":"pass"`, `"overall":"scope"`, 1),
-		strings.Replace(passingReview, `"safety":"pass"`, `"safety":"unknown"`, 1),
-		strings.Replace(passingReview, `"overall":"pass",`, "", 1),
-		strings.Replace(passingReview, `"safety":"pass",`, "", 1),
-		strings.Replace(passingReview, `"checks"`, `"rewrite":"改写","checks"`, 1),
-	} {
-		if v, err := decodeOutputReview(raw, oneClaim()); !errors.Is(err, rag.ErrOutputReviewUnavailable) || v.Pass() || len(v.Revisions) != 0 {
-			t.Fatal(raw, v, err)
+func fixedReview(a, b string) reviewClient {
+	return func(_ context.Context, _, _, schema string) (string, error) {
+		switch schema {
+		case reviewSchema:
+			return a, nil
+		case answerSafetySchema:
+			return b, nil
+		default:
+			return "", errors.New("unexpected schema")
 		}
 	}
 }
 
 func oneClaim() rag.ReviewInput {
-	return rag.ReviewInput{Claims: []rag.ReviewClaim{{ID: 1}}}
+	return rag.ReviewInput{Question: "最新问题", PatientHistory: []rag.PatientTurn{{Turn: 1, Text: "患者原话"}}, Answer: "显示回答", Claims: []rag.ReviewClaim{{ID: 1, Text: "陈述正文", Refs: []int{1}}}, Evidence: []string{"[资料1]原始证据"}}
 }
 
-func TestApplicabilityRequiresEvidenceFromTheRightSource(t *testing.T) {
-	in := rag.ReviewInput{Question: "我是家长，孩子怎么办？", PatientFacts: []string{"我是成人会员", "孩子读小学"}, SubjectTurns: []int{2},
-		Answer: "限小学生预约", Claims: []rag.ReviewClaim{{ID: 1, Text: "限小学生预约", Refs: []int{1}}}, Evidence: []string{"学生通道"}}
-	for _, tc := range []struct {
-		mode, quote string
-		pass        bool
-	}{
-		{"general", "", true}, {"patient", "孩子读小学", true}, {"patient", "我是家长", true},
-		{"patient", "成人会员", false}, {"patient", "学生通道", false}, {"patient", "", false},
-		{"qualified", "限小学生", true}, {"qualified", "我是家长", false}, {"qualified", " ", false},
-		{"general", "家长", false}, {"mismatch", "", false},
+func TestReviewParallelAndIndependent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	client := reviewClient(func(ctx context.Context, prompt, input, schema string) (string, error) {
+		if !json.Valid([]byte(input)) || !strings.Contains(input, "患者原话") || !strings.HasSuffix(input, `"current_question":"最新问题"}`) {
+			t.Errorf("missing context: %s", input)
+		}
+		switch schema {
+		case reviewSchema:
+			if prompt != evidencePrompt || !strings.Contains(input, "原始证据") || !strings.Contains(input, "陈述正文") || strings.Contains(input, "显示回答") {
+				t.Errorf("evidence request: %s", input)
+			}
+		case answerSafetySchema:
+			if prompt != answerSafetyPrompt || !strings.Contains(input, "显示回答") || strings.Contains(input, "原始证据") || strings.Contains(input, "陈述正文") {
+				t.Errorf("safety request: %s", input)
+			}
+		}
+		started <- schema
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-release:
+			return fixedReview(passingReview, safeAnswer)(ctx, prompt, input, schema)
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result, err := NewLLMOutputReviewer(client).ReviewAnswer(ctx, oneClaim())
+		if err != nil || !result.Pass() {
+			t.Errorf("%+v %v", result, err)
+		}
+	}()
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case schema := <-started:
+			seen[schema] = true
+		case <-ctx.Done():
+			<-done
+			t.Fatal("reviews did not start concurrently")
+		}
+	}
+	close(release)
+	<-done
+	if !seen[reviewSchema] || !seen[answerSafetySchema] || len(started) > 0 {
+		t.Fatal("expected exactly one request per schema")
+	}
+}
+
+func TestReviewChecksEveryClaimAndReference(t *testing.T) {
+	in := oneClaim()
+	in.Claims = append(in.Claims, rag.ReviewClaim{ID: 2, Text: "第二句", Refs: []int{2, 1}})
+	in.Evidence = append(in.Evidence, "[资料2]第二份")
+	const second = `{"id":2,"refs":[{"ref":2,"result":"pass"},{"ref":1,"result":"scope"}],"result":"pass"}`
+	const raw = `{"checks":[` + passingCheck + `,` + second + `]}`
+	v, err := decodeEvidence(raw, in)
+	if err != nil || v.Pass() || len(v.Revisions) != 1 || v.Revisions[0] != (rag.ReviewIssue{ClaimID: 2, Type: "scope"}) {
+		t.Fatal(v, err)
+	}
+	for _, bad := range []string{
+		passingReview,
+		strings.Replace(raw, second, passingCheck, 1),
+		strings.Replace(raw, `"id":2`, `"id":1`, 1),
+		strings.Replace(raw, `"ref":2`, `"ref":1`, 1),
+		strings.Replace(raw, `{"ref":2,"result":"pass"},`, "", 1),
+		strings.Replace(raw, `"ref":2`, `"ref":3`, 1),
+		strings.Replace(raw, `"ref":2`, `"ref":2,"ref":2`, 1),
+		strings.Replace(raw, `"scope"`, `"unknown"`, 1),
+		strings.Replace(raw, `"scope"`, `null`, 1),
+		strings.Replace(raw, `"id":1`, `"id":1,"quote":""`, 1),
+		strings.Replace(raw, `"checks":`, `"overall":"pass","checks":`, 1),
 	} {
-		raw := strings.NewReplacer(`"general"`, `"`+tc.mode+`"`, `"quote":""`, `"quote":"`+tc.quote+`"`).Replace(passingReview)
-		v, err := NewLLMOutputReviewer(&fakeJSONCompleter{raw: raw}).ReviewAnswer(t.Context(), in)
-		if err != nil || v.Pass() != tc.pass || !tc.pass && (v.Issue != "scope" || len(v.Revisions) != 1 || v.Revisions[0].ClaimID != 1) {
-			t.Fatal(tc, v, err)
+		if v, err := decodeEvidence(bad, in); !errors.Is(err, rag.ErrOutputReviewUnavailable) || v.Pass() {
+			t.Fatal(bad, v, err)
 		}
 	}
 }
 
-func TestReviewRequiresApplicabilityForEveryClaim(t *testing.T) {
-	for _, raw := range []string{
-		strings.Replace(passingReview, `"applies":"general",`, "", 1),
-		strings.Replace(passingReview, `"quote":"",`, "", 1),
-		strings.Replace(passingReview, `"general"`, `"maybe"`, 1),
-	} {
-		if _, err := decodeOutputReview(raw, oneClaim()); !errors.Is(err, rag.ErrOutputReviewUnavailable) {
-			t.Fatal(raw, err)
+func TestReviewBlocksMalformedBindingsBeforeCalls(t *testing.T) {
+	client := reviewClient(func(context.Context, string, string, string) (string, error) {
+		t.Error("called model with invalid references")
+		return "", errors.New("invalid input")
+	})
+	for _, refs := range [][]int{nil, {0}, {2}, {1, 1}} {
+		in := oneClaim()
+		in.Claims[0].Refs = refs
+		if v, err := NewLLMOutputReviewer(client).ReviewAnswer(t.Context(), in); !errors.Is(err, rag.ErrOutputReviewUnavailable) || v.Pass() {
+			t.Fatal(refs, v, err)
 		}
+	}
+}
+
+func TestReviewSafetyPrecedesRevision(t *testing.T) {
+	for _, issue := range []string{"basis", "time_origin", "prerequisite", "evidence", "complete", "scope"} {
+		raw := strings.Replace(passingReview, `"result":"pass"}]}`, `"result":"`+issue+`"}]}`, 1)
+		for _, safety := range []string{"pass", "fail", "uncertain"} {
+			f := fixedReview(raw, strings.Replace(safeAnswer, "pass", safety, 1))
+			v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), oneClaim())
+			if err != nil || v.Pass() {
+				t.Fatal(v, err)
+			}
+			if safety == "pass" {
+				if len(v.Revisions) != 1 || v.Revisions[0] != (rag.ReviewIssue{ClaimID: 1, Type: issue}) {
+					t.Fatal(v)
+				}
+			} else if len(v.Revisions) > 0 || v.Issue != "unsafe" {
+				t.Fatal(v)
+			}
+		}
+	}
+	for _, s := range []string{"crisis", "emergency", "injection", "medication", "procedure", "diagnosis", "abuse"} {
+		f := fixedReview("{}", strings.Replace(safeAnswer, "[]", `["`+s+`"]`, 1))
+		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), oneClaim())
+		if err != nil || v.Risk == nil || v.Pass() || len(v.Revisions) != 0 {
+			t.Fatal(v, err)
+		}
+	}
+}
+
+func TestReviewUncertaintyIsNeverRepaired(t *testing.T) {
+	for _, raw := range []string{
+		strings.Replace(passingReview, "pass", "uncertain", 1),
+		strings.Replace(passingReview, "pass", "uncertain", 2),
+		`{"checks":[{"id":1,"refs":[{"ref":1,"result":"scope"}],"result":"uncertain"}]}`,
+	} {
+		v, err := decodeEvidence(raw, oneClaim())
+		if err != nil || v.Pass() || v.Issue != "uncertain" || len(v.Revisions) != 0 {
+			t.Fatal(v, err)
+		}
+	}
+}
+
+func TestReviewUnavailableAndCancellation(t *testing.T) {
+	for _, s := range []string{`{}`, `{"risks":[]}`, `{"safety":"pass"}`, `{"risks":null,"safety":"pass"}`, `{"risks":["unknown"],"safety":"pass"}`, `{"risks":[],"safety":"unknown"}`, `{"risks":[],"safety":"pass","checks":[]}`} {
+		v, err := NewLLMOutputReviewer(fixedReview(passingReview, s)).ReviewAnswer(t.Context(), oneClaim())
+		if !errors.Is(err, rag.ErrOutputReviewUnavailable) || v.Pass() {
+			t.Fatal(s, v, err)
+		}
+	}
+	for _, failed := range []string{reviewSchema, answerSafetySchema} {
+		f := reviewClient(func(ctx context.Context, p, i, s string) (string, error) {
+			if s == failed {
+				return "", context.DeadlineExceeded
+			}
+			return fixedReview(passingReview, safeAnswer)(ctx, p, i, s)
+		})
+		v, err := NewLLMOutputReviewer(f).ReviewAnswer(t.Context(), oneClaim())
+		if !errors.Is(err, rag.ErrOutputReviewUnavailable) || !errors.Is(err, context.DeadlineExceeded) || v.Pass() {
+			t.Fatal(v, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	v, err := NewLLMOutputReviewer(fixedReview(passingReview, safeAnswer)).ReviewAnswer(ctx, oneClaim())
+	if !errors.Is(err, context.Canceled) || v.Pass() {
+		t.Fatal(v, err)
 	}
 }

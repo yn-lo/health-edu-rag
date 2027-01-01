@@ -35,9 +35,9 @@ func estimateHistoryTokens(history []*entity.Message, currentQuery string) int {
 }
 
 func generationHistoryCost(history []*entity.Message) int {
-	total := 0
-	for _, m := range history {
-		total += tokenbudget.Estimate("历史 " + m.Role + " " + strconv.Quote(m.Content))
+	total := llm.MessageTokenCost("【辅助信息】\n")
+	for _, m := range toLLMMessages(history) {
+		total += llm.MessageTokenCost(m.Content)
 	}
 	return total
 }

@@ -146,9 +146,6 @@ func (m *mockAssessor) Decide(_ context.Context, input rag.AssessInput) (rag.Ass
 	if a.StandaloneQuery == "" {
 		a.StandaloneQuery = message
 	}
-	if len(a.Requests) == 0 {
-		a.Requests = []rag.Request{{Question: message, Purpose: "education"}}
-	}
 	a.HistoryStart = input.HistoryStart
 	return a, nil
 }
@@ -190,8 +187,9 @@ type mockStreamer struct {
 	truncated bool     // true 时 Done 片段标记 Truncated（模拟 LLM 因长度限制截断）
 	// noDone true 时投递完 tokens 后**直接关闭 channel 且不发 Done**
 	// （模拟上游提前断流：代理/网络在 finish_reason 之前关闭连接）。
-	noDone  bool
-	lastReq llm.ChatRequest
+	noDone         bool
+	lastReq        llm.ChatRequest
+	lastExpression llm.ChatRequest
 	// onStream 非 nil 时在投递 token 前调用（并发用例用于阻塞生成阶段制造重叠）。
 	onStream func()
 }
@@ -201,19 +199,23 @@ func (m *mockStreamer) IsReady() bool { return m.ready }
 func (m *mockStreamer) InputBudget(limit int) (int, error) { return limit, nil }
 
 func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
-	m.lastReq = req
+	express := req.Schema == expressionSchema
+	if express {
+		m.lastExpression = req
+	} else {
+		m.lastReq = req
+	}
 	if m.streamErr != nil {
 		return nil, m.streamErr
 	}
 	ch := make(chan llm.StreamChunk)
 	go func() {
 		defer close(ch)
-		if m.onStream != nil {
+		if !express && m.onStream != nil {
 			m.onStream()
 		}
-		if m.rawDraft != "" {
-			ch <- llm.StreamChunk{Token: m.rawDraft}
-		} else if len(m.tokens) > 0 {
+		raw := m.rawDraft
+		if raw == "" && len(m.tokens) > 0 {
 			text := strings.Join(m.tokens, "")
 			matches := citeMarkerRe.FindAllStringSubmatch(text, -1)
 			refs := make([]int, 0, len(matches))
@@ -228,7 +230,10 @@ func (m *mockStreamer) StreamChat(_ context.Context, req llm.ChatRequest) (<-cha
 			if err != nil {
 				panic(err)
 			}
-			ch <- llm.StreamChunk{Token: `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":` + string(body) + `}]}`}
+			raw = `{"items":[{"question":"如何办理","state":"answered","patient_status":"not_applicable","claims":` + string(body) + `}]}`
+		}
+		if raw != "" {
+			ch <- llm.StreamChunk{Token: phaseFixture(raw, express)}
 		}
 		if m.midErr != nil {
 			ch <- llm.StreamChunk{Err: m.midErr}
@@ -768,4 +773,36 @@ func assertAppError(t *testing.T, err error, wantHTTP int, wantCode string) {
 	if wantCode != "" && appErr.Code != wantCode {
 		t.Errorf("期望 Code=%q，实际 %q", wantCode, appErr.Code)
 	}
+}
+
+// Existing scenarios describe assembled drafts. Emit the two response shapes
+// separately so the real service must bind the source ids to each point.
+func phaseFixture(raw string, express bool) string {
+	var d struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		return raw
+	}
+	var points []map[string]any
+	for _, it := range d.Items {
+		claims, _ := it["claims"].([]any)
+		for _, v := range claims {
+			c := v.(map[string]any)
+			points = append(points, map[string]any{"id": len(points) + 1, "text": c["text"]})
+			c["focus"] = "要点"
+			c["sources"] = c["refs"]
+			delete(c, "text")
+			delete(c, "refs")
+		}
+	}
+	var result any = d
+	if express {
+		result = map[string]any{"points": points}
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
 }

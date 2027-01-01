@@ -39,7 +39,6 @@ const (
 
 // 字段长度与数量上限（校验用，防止模型输出异常长内容污染日志与上下文）。
 const (
-	assessmentMaxQueryRunes   = 500
 	assessmentMaxEvidence     = 10
 	assessmentMaxEvidenceRune = 200
 	assessmentMaxQuestionRune = 200
@@ -48,9 +47,9 @@ const (
 // AssessInput 只序列化本轮数据，系统指令独立传递。
 type AssessInput struct {
 	HistoryStart string       `json:"history_start"`
-	Message      string       `json:"current_question"`
 	Department   string       `json:"department"`
 	History      []AssessTurn `json:"history"`
+	Message      string       `json:"current_question"`
 }
 
 const TaskWaiting = "waiting"
@@ -74,10 +73,18 @@ type AssessTurn struct {
 	ReferenceTitles []string      `json:"reference_titles,omitempty"`
 }
 
+// Anchor 定位患者实际看到的回复，不能用于证明患者情况。
+type Anchor struct {
+	Turn  int    `json:"turn"`
+	Quote string `json:"quote,omitempty"`
+	Item  int    `json:"item,omitempty"`
+}
+
 // Assessment 供服务端分流使用。会话理解只填写语义字段和复核标记。
 type Assessment struct {
 	SafetyReviewRequired bool
-	Requests             []Request
+	QuestionTurns        []int
+	Display              string
 	Anchor               *Anchor
 	CareOperation        bool
 	HistoryStart         string
@@ -91,15 +98,12 @@ type Assessment struct {
 	OutOfDomain          bool   `json:"out_of_domain"`
 	ContextSufficient    bool   `json:"context_sufficient"`
 	SourceTurn           int
-	Origins              []string
 	SubjectTurns         []int
-	RelatedTurns         []int  `json:"related_turns"`
-	ResolvedQuestion     string `json:"resolved_question"`
+	RelatedTurns         []int `json:"related_turns"`
 
 	Target string `json:"target"`
 
 	StandaloneQuery       string   `json:"standalone_query"`
-	ClarificationProgress bool     `json:"-"`
 	ClarificationQuestion string   `json:"clarification_question"`
 	RiskEvidence          []string `json:"risk_evidence"`
 	// RecommendedAction 建议只能收紧处置，不能覆盖已有风险。
@@ -171,7 +175,7 @@ func (a Assessment) Validate() error {
 			return fmt.Errorf("%w: risk_evidence too long", ErrAssessmentInvalid)
 		}
 	}
-	// 需要检索时必须给出可检索的改写问题（否则检索会退化为空查询）。
+	// 检索使用患者原话，补充查询可以是原话、检索改写或已核验的旧问题。
 	if a.Action() == ActionRetrieve && strings.TrimSpace(a.StandaloneQuery) == "" {
 		return fmt.Errorf("%w: standalone_query required for retrieve", ErrAssessmentInvalid)
 	}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 	"health-edu-rag/internal/shared/rag"
 )
 
-const matched = `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[1]}]}]}`
+const matched = `{"items":[{"question":"哪天开放","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[1]}]}]}`
 
 type sequenceReview struct {
 	calls   []rag.ReviewInput
@@ -37,8 +38,8 @@ func TestDirectAnswerUsesFreshEvidence(t *testing.T) {
 		body, reason string
 		review       bool
 	}{
-		{matched, "", true}, {`{"items":[{"task_id":1,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
-		{`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
+		{matched, "", true}, {`{"items":[{"question":"哪天开放","state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonNoKnowledge, false}, {"NO_EVIDENCE 附加文本", constants.RejectReasonReviewRejected, false},
+		{`{"items":[{"question":"哪天开放","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[3]}]}]}`, constants.RejectReasonReviewRejected, false}, {`{"items":[{"question":"哪天开放","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[]}]}]}`, constants.RejectReasonReviewRejected, false},
 	} {
 		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve}}
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "其他窗口"}}}
@@ -135,7 +136,7 @@ func TestEmptyDirectAnswerNeedsFreshEvidence(t *testing.T) {
 				k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}
 			}
 		}
-		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve, StandaloneQuery: "缴费窗口何时开放", ResolvedQuestion: "缴费窗口何时开放"}}
+		a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve, StandaloneQuery: "缴费窗口何时开放"}}
 		if changed {
 			k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 2, Content: "周二开放"}}
 		}
@@ -159,28 +160,27 @@ func TestEmptyDirectAnswerNeedsFreshEvidence(t *testing.T) {
 	}
 }
 
-func TestRepeatSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
-	for _, purpose := range []string{"repeat", "rephrase"} {
-		for _, available := range []bool{false, true} {
-			a := rag.Assessment{StandaloneQuery: "复述第二条", Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "周一"},
-				Requests: []rag.Request{{Purpose: purpose, Question: "第二条是什么"}}}
-			st := &ragStreamState{generationTokenBudget: constants.DefaultGenerationTokenBudget}
-			history := downstreamWindow([]*entity.Message{{Role: "user", Content: "列两条"},
-				{Role: "assistant", ResultCode: constants.ResultAnswered, Content: "1. 携带证件[资料1]\n2. 周一开放[资料1]"}}, &a, st)
-			k := &mockKnowledgeSearcher{}
-			k.onSearch = func() {
-				if available && k.lastQuery == "周一开放" {
-					k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "最新原文"}}
-				}
-			}
-			svc := &ChatSendService{knowledge: k}
-			dept := int64(3)
-			chunks, err := svc.answerEvidence(t.Context(), newStreamInput("再说一遍"), &Session{DeptID: &dept}, &mockSSEWriter{}, st, a, history, "")
-			if err != nil || k.searches != 2 || k.lastQuery != "周一开放" || available != (len(chunks) == 1) || available && chunks[0].Content != "最新原文" {
-				t.Fatalf("复述检索未使用已核对的列表项，或把历史当成了资料: %q %+v %v", k.lastQuery, chunks, err)
+func TestRephraseSearchesVerifiedDisplayForFreshEvidence(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		a := rag.Assessment{StandaloneQuery: "复述第二条", Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "周一"},
+			Display: "rephrase"}
+		st := &ragStreamState{generationTokenBudget: constants.DefaultGenerationTokenBudget}
+		history := downstreamWindow([]*entity.Message{{Role: "user", Content: "列两条"},
+			{Role: "assistant", ResultCode: constants.ResultAnswered, Content: "1. 携带证件[资料1]\n2. 周一开放[资料1]"}}, &a, st)
+		k := &mockKnowledgeSearcher{}
+		k.onSearch = func() {
+			if available && k.lastQuery == "周一开放" {
+				k.chunks = []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "最新原文"}}
 			}
 		}
+		svc := &ChatSendService{knowledge: k}
+		dept := int64(3)
+		chunks, err := svc.answerEvidence(t.Context(), newStreamInput("再说一遍"), &Session{DeptID: &dept}, &mockSSEWriter{}, st, a, history, "")
+		if err != nil || k.searches != 2 || k.lastQuery != "周一开放" || available != (len(chunks) == 1) || available && chunks[0].Content != "最新原文" {
+			t.Fatalf("复述检索未使用已核对的列表项，或把历史当成了资料: %q %+v %v", k.lastQuery, chunks, err)
+		}
 	}
+
 }
 
 func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
@@ -239,7 +239,7 @@ func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
 			if tc.want == constants.ResultRejected && (out.hasEvent(EventReferences) || strings.Contains(out.answerText(), "周一开放")) {
 				t.Fatal("rejected revision leaked")
 			}
-			if calls == 2 && (!strings.Contains(m.lastReq.Plan, "错误原稿") || !strings.Contains(m.lastReq.Plan, "evidence") || strings.Contains(m.lastReq.SystemPrompt, "错误原稿") || m.lastReq.UserMessage != "哪天开放") {
+			if calls == 2 && (!strings.Contains(m.lastReq.DraftContext, "错误原稿") || !strings.Contains(m.lastReq.DraftContext, "evidence") || strings.Contains(m.lastReq.SystemPrompt, "错误原稿") || m.lastReq.UserMessage != "哪天开放") {
 				t.Fatal(m.lastReq)
 			}
 			for _, request := range reviewer.calls {
@@ -260,13 +260,16 @@ func TestReviewRevisionReusesEvidenceAndRechecksOnce(t *testing.T) {
 	}
 }
 
-func TestTaskMismatchRegeneratesOnlyCurrentPlanOnce(t *testing.T) {
-	wrong := strings.Replace(matched, `"task_id":1`, `"task_id":2`, 1)
-	extra := strings.TrimSuffix(matched, "]}") + `,{"task_id":2,"state":"unsupported","patient_status":"not_applicable","claims":[]}]} `
+func TestLayoutCorrectionRegeneratesOnlyOnce(t *testing.T) {
+	wrong := strings.Replace(matched, "周一开放", "1. 周一开放", 1)
+	marker := strings.Replace(matched, "周一开放", "周一开放[资料1]", 1)
+	empty := `{"items":[]}`
 	for _, tc := range []struct {
 		first, second, want string
 	}{
-		{extra, matched, constants.ResultAnswered},
+		{empty, matched, constants.ResultAnswered},
+		{marker, matched, constants.ResultAnswered},
+		{marker, marker, constants.ResultRejected},
 		{wrong, wrong, constants.ResultRejected},
 	} {
 		k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
@@ -288,8 +291,79 @@ func TestTaskMismatchRegeneratesOnlyCurrentPlanOnce(t *testing.T) {
 		if calls != 2 || k.searches != 1 || out.resultPayload(t).ResultCode != tc.want || (len(reviewer.calls) == 1) != (tc.want == constants.ResultAnswered) {
 			t.Fatal(calls, k.searches, len(reviewer.calls), out.events)
 		}
-		if !strings.Contains(m.lastReq.Plan, `"task_id":1`) || strings.Contains(m.lastReq.Plan, "revision") || !strings.Contains(m.lastReq.Schema, `"maxItems": 1`) {
-			t.Fatal(m.lastReq.Plan, m.lastReq.Schema)
+		if strings.Contains(m.lastReq.DraftContext, `"task_id"`) || strings.Contains(m.lastReq.DraftContext, "revision") || !strings.Contains(m.lastReq.Schema, `"maxItems": 10`) {
+			t.Fatal(m.lastReq.DraftContext, m.lastReq.Schema)
 		}
+	}
+}
+
+func TestReviewBindsEachQuestionIncludingGaps(t *testing.T) {
+	const original = "窗口何时开？收费多少？需要什么证明？"
+	const raw = `{"items":[{"question":"窗口开放时间","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"周一开放","refs":[1]}]},{"question":"收费标准","state":"unsupported","patient_status":"not_applicable","claims":[]},{"question":"所需证明","state":"needs_context","missing":"department","progress":false}]}`
+	k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
+	reviewer := &sequenceReview{results: []rag.OutputReview{allowReview()}}
+	model := &mockStreamer{ready: true, rawDraft: raw}
+	msg := &mockMessagePort{}
+	svc := newTestChatSendServiceWithAssessor(t, &mockAssessor{}, reviewer, model, k, &mockConversationPort{}, msg, &mockCrisisPort{})
+	out := &mockSSEWriter{}
+	if err := svc.Stream(t.Context(), newStreamInput(original), out); err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewer.calls) != 1 || out.resultPayload(t).ResultCode != constants.ResultAnswered {
+		t.Fatal("部分有据时仍需独立送审", out.events)
+	}
+	in := reviewer.calls[0]
+	if in.Question != original || len(in.Claims) != 1 || in.Claims[0].TaskID != 1 {
+		t.Fatal(in)
+	}
+	want := []rag.ReviewTask{
+		{ID: 1, Question: "窗口开放时间", State: "answered"},
+		{ID: 2, Question: "收费标准", State: "unsupported"},
+		{ID: 3, Question: "所需证明", State: "needs_context"},
+	}
+	if !slices.Equal(in.Tasks, want) {
+		t.Fatal(in.Tasks)
+	}
+	if !strings.Contains(in.Answer, "第2个问题") || !strings.Contains(in.Answer, "第3个问题") ||
+		strings.Contains(out.answerText()+lastAssistant(t, msg).Content, "收费标准") {
+		t.Fatal("未审核的诉求描述不可直接展示", in.Answer)
+	}
+}
+
+func TestDraftWindowPreservesTurnIdentityAndQuestionOwnership(t *testing.T) {
+	history := []*entity.Message{
+		{Role: "user", Content: "无关问题"},
+		{Role: "user", Content: "如何办理？"},
+		{Role: "assistant", ResultCode: constants.ResultAnswered, Content: "旧答案[资料1]"},
+		{Role: "user", Content: "是帮家人办理"},
+	}
+	a := rag.Assessment{QuestionTurns: []int{2}, SubjectTurns: []int{3}}
+	got := draftWindow(history, a)
+	if len(got) != 2 || !strings.Contains(got[0].Content, "第2轮 【指定重答的原问】患者原话：如何办理？") || !strings.Contains(got[1].Content, "第3轮 【同一对象的历史背景】患者原话：是帮家人办理") {
+		t.Fatal(got)
+	}
+	if len(reviewContext("请重答", &ragStreamState{}, a, history).PatientHistory) != 3 {
+		t.Fatal("审核窗口丢失患者发言")
+	}
+}
+
+func TestRepeatRejectsTruncatedOrUnattributedQuote(t *testing.T) {
+	m := &entity.Message{Role: "assistant", Content: "未经确认不可办理[资料1]", ResultCode: constants.ResultAnswered, ReferencedChunks: []entity.Reference{{ArticleID: "1", ArticleVersion: 1}}}
+	for _, tc := range []struct {
+		quote string
+		valid bool
+	}{{"可办理", false}, {"未经确认不可办理", true}} {
+		st := &ragStreamState{}
+		a := rag.Assessment{Display: "repeat", Anchor: &rag.Anchor{Turn: 1, Quote: tc.quote}}
+		st.selectPassages(m, &a, 1)
+		if (st.display != nil) != tc.valid || (len(st.recall) == 1) != tc.valid {
+			t.Fatal(tc, st)
+		}
+	}
+	m.ReferencedChunks = nil
+	st := &ragStreamState{}
+	st.selectPassages(m, &rag.Assessment{Display: "repeat", Anchor: &rag.Anchor{Turn: 1, Quote: "未经确认不可办理"}}, 1)
+	if st.display != nil {
+		t.Fatal("无效引用不应生成复述")
 	}
 }

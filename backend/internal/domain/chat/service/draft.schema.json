@@ -1,0 +1,84 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question", "state", "patient_status", "claims"],
+            "properties": {
+              "question": {"type": "string", "minLength": 1, "maxLength": 100},
+              "state": {"type": "string", "enum": ["answered"]},
+              "patient_status": {"type": "string", "enum": ["not_applicable"]},
+              "claims": {
+                "type": "array", "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "sources", "focus"],
+                  "properties": {
+                    "kind": {"type": "string", "enum": ["fact", "list_item"]},
+                    "sources": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}},
+                    "focus": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question", "state", "patient_status", "claims"],
+            "properties": {
+              "question": {"type": "string", "minLength": 1, "maxLength": 100},
+              "state": {"type": "string", "enum": ["conditional"]},
+              "patient_status": {"type": "string", "enum": ["unknown", "met", "unmet"]},
+              "claims": {
+                "type": "array", "minItems": 1, "maxItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "sources", "focus"],
+                  "properties": {
+                    "kind": {"type": "string", "enum": ["prerequisite"]},
+                    "sources": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}},
+                    "focus": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question", "state", "patient_status", "claims"],
+            "properties": {
+              "question": {"type": "string", "minLength": 1, "maxLength": 100},
+              "state": {"type": "string", "enum": ["unsupported"]},
+              "patient_status": {"type": "string", "enum": ["not_applicable"]},
+              "claims": {"type": "array", "maxItems": 0, "items": {"type": "string"}}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question", "state", "missing", "progress"],
+            "properties": {
+              "question": {"type": "string", "minLength": 1, "maxLength": 100},
+              "state": {"type": "string", "enum": ["needs_context"]},
+              "missing": {"type": "string", "enum": ["procedure", "stage", "time", "department", "condition"]},
+              "progress": {"type": "boolean"}
+            }
+          }
+        ]
+      }
+    }
+  }
+}

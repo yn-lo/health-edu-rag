@@ -40,10 +40,7 @@ func groundListFollowup(input rag.AssessInput, a *rag.Assessment) {
 	}
 	a.SourceTurn = last.Turn
 	// 不能把模型推测的项目名送去补检或生成。
-	a.StandaloneQuery, a.ResolvedQuestion = input.Message, input.Message
-	if len(a.Requests) == 1 {
-		a.Requests[0] = rag.Request{Purpose: a.Requests[0].Purpose, Question: input.Message}
-	}
+	a.StandaloneQuery = input.Message
 }
 
 func followupOrdinal(message string, last rag.AssessTurn) (int, error) {
@@ -87,16 +84,9 @@ func displayItems(body string) []rag.DisplayItem {
 			}
 			line = m[2]
 		}
-		entry := rag.DisplayItem{Number: len(*dest) + 1, Text: displayText(line)}
-		if entry.Text == "" {
+		entry, ok := displayLine(line, len(*dest)+1)
+		if !ok {
 			return nil
-		}
-		for _, ref := range citeMarkerRe.FindAllStringSubmatch(line, -1) {
-			n, err := strconv.Atoi(ref[1])
-			if err != nil || n < 1 {
-				return nil
-			}
-			entry.Refs = append(entry.Refs, n)
 		}
 		*dest = append(*dest, entry)
 	}
@@ -105,6 +95,18 @@ func displayItems(body string) []rag.DisplayItem {
 		return rows
 	}
 	return items
+}
+
+func displayLine(line string, number int) (rag.DisplayItem, bool) {
+	entry := rag.DisplayItem{Number: number, Text: displayText(line)}
+	for _, ref := range citeMarkerRe.FindAllStringSubmatch(line, -1) {
+		n, err := strconv.Atoi(ref[1])
+		if err != nil || n < 1 {
+			return rag.DisplayItem{}, false
+		}
+		entry.Refs = append(entry.Refs, n)
+	}
+	return entry, entry.Text != ""
 }
 
 func locateDisplay(text string, a rag.Anchor) (rag.DisplayItem, bool) {
@@ -122,6 +124,45 @@ func locateDisplay(text string, a rag.Anchor) (rag.DisplayItem, bool) {
 	}
 	entry := items[i-1]
 	return entry, strings.Contains(entry.Text, quote)
+}
+
+// 生成只接收本次请求需要的背景。沿用理解时的轮号，缺少回复的患者原话也明确标注用途。
+func draftWindow(snapshot []*entity.Message, a rag.Assessment) []*entity.Message {
+	var history []*entity.Message
+	turn := 0
+	for i, m := range snapshot {
+		if m.Role != constants.MessageRoleUser {
+			continue
+		}
+		turn++
+		var reply *entity.Message
+		if i+1 < len(snapshot) && snapshot[i+1].Role == constants.MessageRoleAssistant {
+			reply = snapshot[i+1]
+		}
+		label := ""
+		switch {
+		case slices.Contains(a.QuestionTurns, turn):
+			label = "指定重答的原问"
+			reply = nil
+		case a.Anchor != nil && a.Anchor.Turn == turn:
+			label = "本轮指向的历史展示"
+		case slices.Contains(a.SubjectTurns, turn):
+			label = "同一对象的历史背景"
+		case slices.Contains(a.RelatedTurns, turn) || turn == a.SourceTurn:
+			label = "相关背景，注意区分人物"
+		default:
+			continue
+		}
+		prefix := "第" + strconv.Itoa(turn) + "轮 "
+		history = append(history, &entity.Message{Role: m.Role, Content: prefix + "【" + label + "】患者原话：" + m.Content})
+		if reply != nil && (reply.ResultCode == constants.ResultAnswered ||
+			reply.ResultCode == constants.ResultClarify) {
+			status := taskFromReply(reply, i+2 == len(snapshot)).status
+			history = append(history, &entity.Message{Role: reply.Role,
+				Content: prefix + "【历史回复 " + status + "】" + displayText(reply.Content)})
+		}
+	}
+	return history
 }
 
 // 服务端保留原始患者窗口。RelatedTurns 只定位旧回复，不能删除患者说过的内容。
@@ -170,6 +211,27 @@ func citation(ref entity.Reference) rag.Citation {
 	return rag.Citation{ArticleID: ref.ArticleID, Version: ref.ArticleVersion, Content: ref.Content}
 }
 
+func verifiedDisplay(m *entity.Message, a *rag.Assessment) (rag.DisplayItem, bool) {
+	entry, ok := locateDisplay(m.Content, *a.Anchor)
+	if !ok {
+		return rag.DisplayItem{}, false
+	}
+	// 原样复述只取服务器保存的完整展示项。不能将模型截取的半句当作原文。
+	if a.Display == "repeat" && entry.Number == 0 {
+		for _, line := range strings.Split(m.Content, "\n") {
+			if displayText(line) != entry.Text {
+				continue
+			}
+			entry, ok = displayLine(line, 1)
+			break
+		}
+	}
+	if a.Display == "repeat" && (!ok || len(entry.Refs) == 0 || slices.Max(entry.Refs) > len(m.ReferencedChunks)) {
+		return rag.DisplayItem{}, false
+	}
+	return entry, true
+}
+
 // 列表定位优先于同主题回查。序号由服务端按用户实际看到的正文解析。
 func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, turn int) {
 	var item rag.DisplayItem
@@ -177,7 +239,7 @@ func (st *ragStreamState) selectPassages(m *entity.Message, a *rag.Assessment, t
 		if a.Anchor.Turn != turn {
 			return
 		}
-		entry, ok := locateDisplay(m.Content, *a.Anchor)
+		entry, ok := verifiedDisplay(m, a)
 		if !ok {
 			return
 		}

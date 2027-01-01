@@ -146,7 +146,7 @@ func TestStream_EducationWithoutPatientDetails(t *testing.T) {
 			in.ConversationID, in.Message = &convID, "肺部手术"
 			assessor.assessment = rag.Assessment{
 				Intent: rag.IntentProcessInquiry, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
-				StandaloneQuery: followUp, ResolvedQuestion: followUp,
+				StandaloneQuery: followUp,
 			}
 			k.chunks = []rag.Chunk{{ArticleID: "2", ChunkID: "2", ArticleVersion: 1, Content: "肺部手术资料"}}
 			reviewer.called = false

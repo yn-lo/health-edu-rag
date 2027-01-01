@@ -32,13 +32,18 @@ func (c *Client) checkInput(messages []openai.ChatCompletionMessage, schema stri
 	if err != nil || limit == 0 {
 		return err
 	}
-	const messageOverhead = 8
 	used := tokenbudget.Estimate(schema)
 	for _, m := range messages {
-		used += messageOverhead + tokenbudget.Estimate(m.Content)
+		used += MessageTokenCost(m.Content)
 	}
 	if used > limit {
 		return errors.New("estimated input exceeds model token budget")
 	}
 	return nil
+}
+
+// MessageTokenCost 与聊天窗口预算共用每条原生消息的封装开销估算。
+func MessageTokenCost(content string) int {
+	const messageOverhead = 8
+	return messageOverhead + tokenbudget.Estimate(content)
 }

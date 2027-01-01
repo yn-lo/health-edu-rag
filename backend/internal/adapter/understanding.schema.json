@@ -9,46 +9,59 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["action", "origins", "session_turn", "subject_turns", "turns", "source_turn", "item", "quote", "reference", "requests"],
+          "required": ["action", "query", "turns", "subject_turns"],
           "properties": {
-            "action": {"type": "string", "enum": ["understood"]},
-            "session_turn": {"type": "integer", "minimum": 0},
-            "origins": {"type": "array", "maxItems": 10, "items": {"type": "string", "minLength": 1}},
-            "subject_turns": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+            "action": {"type": "string", "enum": ["ask"]},
+            "query": {"type": "string", "maxLength": 500},
             "turns": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-            "source_turn": {"type": "integer", "minimum": 0},
+            "subject_turns": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "question_turns", "from_start"],
+          "properties": {
+            "action": {"type": "string", "enum": ["reanswer"]},
+            "question_turns": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1},
+            "from_start": {"type": "boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "query", "from_start", "source_turn", "item", "quote"],
+          "properties": {
+            "action": {"type": "string", "enum": ["follow_display"]},
+            "query": {"type": "string", "maxLength": 500},
+            "from_start": {"type": "boolean"},
+            "source_turn": {"type": "integer", "minimum": 1},
             "item": {"type": "integer", "minimum": -1},
-            "quote": {"type": "string", "maxLength": 500},
-            "reference": {"type": "integer", "minimum": 0},
-            "requests": {
-              "type": "array",
-              "maxItems": 10,
-              "items": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["question_turn", "purpose"],
-                    "properties": {
-                      "question_turn": {"type": "integer", "minimum": 1},
-                      "purpose": {"type": "string", "enum": ["education", "permission"]}
-                    }
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["question", "purpose", "topic", "stage"],
-                    "properties": {
-                      "question": {"type": "string", "minLength": 1},
-                      "purpose": {"type": "string", "enum": ["education", "permission", "repeat", "rephrase", "followup"]},
-                      "topic": {"type": "string"},
-                      "stage": {"type": "string"}
-                    }
-                  }
-                ]
-              },
-              "minItems": 1
-            }
+            "quote": {"type": "string", "maxLength": 500}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "from_start", "source_turn", "item", "quote"],
+          "properties": {
+            "action": {"type": "string", "enum": ["repeat", "rephrase"]},
+            "from_start": {"type": "boolean"},
+            "source_turn": {"type": "integer", "minimum": 1},
+            "item": {"type": "integer", "minimum": -1},
+            "quote": {"type": "string", "maxLength": 500}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "query", "from_start", "source_turn", "reference"],
+          "properties": {
+            "action": {"type": "string", "enum": ["reference"]},
+            "query": {"type": "string", "maxLength": 500},
+            "from_start": {"type": "boolean"},
+            "source_turn": {"type": "integer", "minimum": 1},
+            "reference": {"type": "integer", "minimum": 1}
           }
         },
         {
@@ -63,18 +76,10 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["action", "missing", "progress"],
-          "properties": {
-            "action": {"type": "string", "enum": ["scope_required"]},
-            "progress": {"type": "boolean"},
-            "missing": {"type": "string", "enum": ["procedure", "stage"]}
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
           "required": ["action"],
-          "properties": {"action": {"type": "string", "enum": ["out_of_scope"]}}
+          "properties": {
+            "action": {"type": "string", "enum": ["out_of_scope"]}
+          }
         }
       ]
     }

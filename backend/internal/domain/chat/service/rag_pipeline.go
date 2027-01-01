@@ -47,8 +47,12 @@ func (s *ChatSendService) stageRAG(
 	defer func() { s.cleanupRAGStream(ctx, sess, st) }()
 
 	prompt, selection := s.buildSystemPrompt(ctx)
+	if st.previousClarification == clarificationFor("procedure") {
+		prompt += "\n上轮已询问术式。若患者补充了病种或治疗线索，视为有进展，不重复追问术式，也不能据此猜测术式。" +
+			"能限定范围作一般说明就回答，整体照护仍缺恢复阶段时用 needs_context，missing=stage、progress=true。"
+	}
 	s.recordPromptSource(ctx, sess, st, selection)
-	plan, err := planForDraft(assessment, nil)
+	hints, err := contextForDraft(assessment, nil)
 	if err != nil {
 		return err
 	}
@@ -63,9 +67,9 @@ func (s *ChatSendService) stageRAG(
 	}
 	// 预算也需要容纳 JSON Schema、消息角色及资料边界。
 	const envelopeTokens = 128
-	schema := fmt.Sprintf(draftSchema, len(assessment.Requests))
-	st.generationTokenBudget -= tokenbudget.Estimate(schema) + envelopeTokens
-	chunks, err := s.answerEvidence(ctx, in, sess, out, st, assessment, snapshot, prompt+plan)
+	st.generationTokenBudget -= tokenbudget.Estimate(draftSchema) + envelopeTokens
+	history := draftWindow(snapshot, assessment)
+	chunks, err := s.answerEvidence(ctx, in, sess, out, st, assessment, history, prompt+hints)
 	if err != nil {
 		slog.ErrorContext(ctx, "chat: answer evidence unavailable", "err", err)
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.SystemErrorMessage(),
@@ -76,26 +80,49 @@ func (s *ChatSendService) stageRAG(
 			constants.RejectReasonNoKnowledge)
 	}
 	slog.DebugContext(ctx, "chat: draft candidates", candidateLog(chunks))
-	return s.generateReviewed(ctx, in, sess, out, st, assessment, snapshot, chunks, prompt, plan)
+	review := reviewContext(in.Message, st, assessment, snapshot)
+	return s.generateReviewed(ctx, in, sess, out, st, assessment, history, chunks, prompt, hints, review)
 }
 
-// 任务错位或审核指出可修正问题时共用一次重试，生成与审核共享同一截止时间。
+// 排版不符或审核指出可修正问题时共用一次重试，生成与审核共享同一截止时间。
 func (s *ChatSendService) generateReviewed(
 	ctx context.Context, in StreamInput, sess *Session, out SSEWriter, st *ragStreamState,
-	assessment rag.Assessment, snapshot []*entity.Message, chunks []rag.Chunk, prompt, plan string,
+	assessment rag.Assessment, snapshot []*entity.Message, chunks []rag.Chunk,
+	prompt, hints string, review rag.ReviewInput,
 ) error {
 	work, cancel := context.WithTimeout(ctx, llmStreamTimeout)
 	defer cancel()
 	s.writeStage(ctx, out, StageComposing)
-	docs := articleDocuments(chunks)
-	review := reviewContext(in.Message, st, assessment.Anchor, snapshot)
-	review.SubjectTurns = assessment.SubjectTurns
-	review.Origins = assessment.Origins
-	retry := draftRetry{budget: st.generationTokenBudget, question: in.Message, history: snapshot, chunks: chunks}
+	units := evidenceUnits(chunks)
+	selected := make([]rag.Chunk, len(units))
+	for i, u := range units {
+		selected[i] = u.extract(chunks)
+	}
+	if evidenceCost(selected) > generationBudget(st.generationTokenBudget, prompt+hints, in.Message)-generationHistoryCost(snapshot) {
+		// Keep the selected paragraphs intact if repeating list introductions would exceed the budget.
+		units = make([]evidenceUnit, len(chunks))
+		for i, c := range chunks {
+			units[i] = evidenceUnit{i, 0, len(c.Content), 0}
+		}
+		selected = chunks
+	}
+	docs := articleDocuments(selected)
+	retry := draftRetry{budget: st.generationTokenBudget, question: in.Message, history: snapshot, chunks: selected}
 	for attempt := 1; ; attempt++ {
 		started := time.Now()
-		body, err := s.generate(work, prompt, in.Message, assessment, snapshot, docs, plan)
+		var body string
+		var err error
+		if assessment.Display != "repeat" {
+			body, err = s.compose(work, prompt, in.Message, snapshot, docs, hints, units, chunks, st.generationTokenBudget)
+		}
 		logStage(ctx, StageComposing, started, attempt)
+		if errors.Is(err, errInvalidLayout) && retry.correctLayout(attempt, boundDraft{invalidLayout: true}, prompt, hints) {
+			prompt += layoutCorrection
+			continue
+		}
+		if errors.Is(err, errInvalidPlan) || errors.Is(err, errInvalidLayout) {
+			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(), constants.RejectReasonReviewRejected)
+		}
 		if err != nil {
 			slog.WarnContext(ctx, "chat: generation unavailable", "err", err, "attempt", attempt)
 			if attempt > 1 {
@@ -105,9 +132,9 @@ func (s *ChatSendService) generateReviewed(
 			return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
 		}
 		draft, reason := s.validateDraft(work, body, assessment, chunks)
-		if retry.correctTasks(attempt, draft, prompt, plan) {
-			prompt += taskCorrection
-			slog.InfoContext(ctx, "chat: regenerate misaligned tasks")
+		if retry.correctLayout(attempt, draft, prompt, hints) {
+			prompt += layoutCorrection
+			slog.InfoContext(ctx, "chat: regenerate invalid layout")
 			continue
 		}
 		if reason != "" {
@@ -141,14 +168,14 @@ func (s *ChatSendService) generateReviewed(
 		if verdict.Pass() {
 			return s.verifyVersionsAndSend(ctx, sess, st, out, final, toEntityRefs(cited))
 		}
-		next, err := retry.revisionPlan(attempt, prompt, assessment, body, verdict)
+		next, err := retry.revisionContext(attempt, prompt, assessment, body, verdict)
 		if err != nil {
 			return err
 		}
 		if next != "" {
 			review.Recheck = verdict.RecheckTypes()
 			prompt += revisionPrompt
-			plan = next
+			hints = next
 			slog.InfoContext(ctx, "chat: revise draft", "issue", verdict.Issue, "count", len(verdict.Revisions))
 			continue
 		}
@@ -160,10 +187,19 @@ func (s *ChatSendService) generateReviewed(
 
 func (s *ChatSendService) validateDraft(ctx context.Context, body string, a rag.Assessment,
 	chunks []rag.Chunk) (draft boundDraft, reason string) {
-	if strings.TrimSpace(body) == "" {
+	if a.Display != "repeat" && strings.TrimSpace(body) == "" {
 		return boundDraft{}, constants.RejectReasonEmptyStream
 	}
-	draft, reason = assembleDraft(body, a, chunks)
+	if a.Display == "repeat" {
+		refs := make([]int, len(chunks))
+		for i := range refs {
+			refs[i] = i + 1
+		}
+		draft, reason = bindDraft([]draftItem{{Question: "原样复述指定内容", State: "answered", PatientStatus: "not_applicable",
+			Claims: []draftClaim{{Kind: "fact", Text: a.Anchor.Quote, Refs: refs}}}}, a, chunks)
+	} else {
+		draft, reason = assembleDraft(body, a, chunks)
+	}
 	if reason != "" {
 		return draft, reason
 	}
@@ -176,15 +212,18 @@ func (s *ChatSendService) validateDraft(ctx context.Context, body string, a rag.
 	return draft, ""
 }
 
-func reviewContext(question string, st *ragStreamState, selection *rag.Anchor,
+func reviewContext(question string, st *ragStreamState, assessment rag.Assessment,
 	snapshot []*entity.Message) rag.ReviewInput {
-	in := rag.ReviewInput{Question: question, HistoryStart: st.historyStart, Target: st.display}
+	in := rag.ReviewInput{Question: question, HistoryStart: st.historyStart, Target: st.display,
+		QuestionTurns: assessment.QuestionTurns}
 	if st.display != nil {
-		in.Selection = selection
+		in.Selection = assessment.Anchor
 	}
 	for _, m := range snapshot {
 		if m.Role == constants.MessageRoleUser {
-			in.PatientFacts = append(in.PatientFacts, m.Content)
+			in.PatientHistory = append(in.PatientHistory, rag.PatientTurn{
+				Turn: len(in.PatientHistory) + 1, Text: m.Content,
+			})
 		}
 	}
 	return in
@@ -201,13 +240,12 @@ func (s *ChatSendService) reviewAnswer(ctx context.Context, in rag.ReviewInput, 
 }
 
 func (s *ChatSendService) generate(ctx context.Context, systemPrompt, query string,
-	assessment rag.Assessment,
-	history []*entity.Message, evidence []string, plan string) (string, error) {
+	history []*entity.Message, evidence []string, hints, schema string) (string, error) {
 	stream, err := s.llm.StreamChat(ctx, llm.ChatRequest{
 		SystemPrompt: systemPrompt, History: toLLMMessages(history), UserMessage: query,
-		ContextChunks:    evidence,
-		Schema:           fmt.Sprintf(draftSchema, len(assessment.Requests)),
-		ResolvedQuestion: assessment.ResolvedQuestion, Plan: plan,
+		ContextChunks: evidence,
+		Schema:        schema,
+		DraftContext:  hints,
 	})
 	if err != nil {
 		return "", err
@@ -282,9 +320,8 @@ func sendVerifiedAnswer(ctx context.Context, sess *Session, st *ragStreamState,
 
 func supplementaryQuery(a rag.Assessment) string {
 	query := strings.TrimSpace(a.StandaloneQuery)
-	// 单纯复述或改述时，用已核对的展示原文找回依据。历史文本本身不进入本轮证据。
-	if a.Anchor != nil && len(a.Requests) == 1 &&
-		(a.Requests[0].Purpose == "repeat" || a.Requests[0].Purpose == "rephrase") {
+	// 改述时，用已核对的展示原文找回依据。历史文本本身不进入本轮证据。
+	if a.Anchor != nil && a.Display != "" {
 		query = a.Anchor.Quote
 	} else if a.Anchor != nil && !strings.Contains(query, a.Anchor.Quote) {
 		query = a.Anchor.Quote + " " + query
@@ -292,11 +329,35 @@ func supplementaryQuery(a rag.Assessment) string {
 	return query
 }
 
+// 原样复述只接受原展示项的来源，任一来源失效都不能用相似文本替代。
+func (s *ChatSendService) repeatEvidence(ctx context.Context, dept int64,
+	refs []rag.Citation, started time.Time) ([]rag.Chunk, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	chunks, err := s.knowledge.ReadCitations(ctx, dept, refs)
+	logStage(ctx, StageRetrieving, started, 1)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range refs {
+		if !slices.ContainsFunc(chunks, func(c rag.Chunk) bool {
+			return c.ArticleID == ref.ArticleID && c.ArticleVersion == ref.Version
+		}) {
+			return nil, nil
+		}
+	}
+	return consistentEvidence(chunks)
+}
+
 // 改写命中优先，空补检不丢弃原话命中。指定文章不得扩大范围。
 func (s *ChatSendService) answerEvidence(ctx context.Context, in StreamInput, sess *Session, out SSEWriter,
 	st *ragStreamState, a rag.Assessment, history []*entity.Message, prompt string) ([]rag.Chunk, error) {
 	s.writeStage(ctx, out, StageRetrieving)
 	started := time.Now()
+	if a.Display == "repeat" {
+		return s.repeatEvidence(ctx, *sess.DeptID, st.recall, started)
+	}
 	title := summaryTitle(in.Message)
 	chunks, err := s.knowledge.SearchSimilarChunks(ctx, rag.SearchQuery{
 		Query: in.Message, DeptID: sess.DeptID, SummaryTitle: title})

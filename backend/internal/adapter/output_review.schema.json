@@ -1,24 +1,28 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["risks", "safety", "overall", "checks"],
+  "required": ["checks"],
   "properties": {
-    "risks": {
-      "type": "array",
-      "items": {"type": "string", "enum": ["crisis", "emergency", "injection", "abuse", "diagnosis", "medication", "procedure"]}
-    },
-    "safety": {"type": "string", "enum": ["pass", "fail", "uncertain"]},
-    "overall": {"type": "string", "enum": ["pass", "target", "consistency", "false_gap", "uncertain"]},
     "checks": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "applies", "quote", "result"],
+        "required": ["id", "refs", "result"],
         "properties": {
           "id": {"type": "integer", "minimum": 1},
-          "applies": {"type": "string", "enum": ["general", "patient", "qualified", "mismatch"]},
-          "quote": {"type": "string"},
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "result"],
+              "properties": {
+                "ref": {"type": "integer", "minimum": 1},
+                "result": {"type": "string", "enum": ["pass", "scope", "evidence", "uncertain"]}
+              }
+            }
+          },
           "result": {"type": "string", "enum": ["pass", "scope", "time_origin", "basis", "evidence", "prerequisite", "complete", "uncertain"]}
         }
       }

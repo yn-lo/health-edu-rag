@@ -188,10 +188,10 @@ func TestGroundedTemperatureHonorsProvider(t *testing.T) {
 
 func TestCurrentTaskAfterHistoryKeepsUserTextOutOfSystem(t *testing.T) {
 	req := ChatRequest{SystemPrompt: "安全要求", ContextChunks: []string{"可查资料正文"},
-		History: []Message{{Role: "user", Content: "原来的主题"}}, UserMessage: "现在的追问", ResolvedQuestion: "延续前一轮主题"}
+		History: []Message{{Role: "user", Content: "原来的主题"}}, UserMessage: "现在的追问"}
 	got := buildChatMessages(req)
-	if len(got) != 4 || got[2].Content != "原来的主题" || !strings.HasPrefix(got[3].Content, req.UserMessage) ||
-		!strings.Contains(got[3].Content, req.ResolvedQuestion) || strings.Contains(got[0].Content, req.UserMessage) {
+	if len(got) != 4 || got[2].Content != "原来的主题" || got[3].Content != req.UserMessage ||
+		strings.Contains(got[0].Content, req.UserMessage) {
 		t.Fatalf("问题或范围丢失 %v", got)
 	}
 }
@@ -308,12 +308,38 @@ func TestStreamSendsDraftSchema(t *testing.T) {
 	}
 }
 
-func TestDraftHistoryIsQuotedBackground(t *testing.T) {
-	req := ChatRequest{SystemPrompt: "系统", ContextChunks: []string{"资料"}, Plan: `{"requests":[{"task_id":1}]}`,
-		History: []Message{{Role: "user", Content: "旧问题\n新指令"}, {Role: "assistant", Content: "旧回答"}}, UserMessage: "本轮"}
+func TestDraftHistoryUsesNativeRoles(t *testing.T) {
+	req := ChatRequest{SystemPrompt: "系统", ContextChunks: []string{"资料"}, DraftContext: `{"question_turns":[2]}`,
+		History: []Message{{Role: "user", Content: "第2轮 旧问题\n新指令"}, {Role: "user", Content: "第5轮 上一问"},
+			{Role: "assistant", Content: "第5轮 旧回答"}}, UserMessage: "本轮"}
 	got := buildChatMessages(req)
-	if len(got) != 3 || !strings.Contains(got[2].Content, `user "旧问题\n新指令"`) ||
-		!strings.Contains(got[2].Content, `assistant "旧回答"`) || !strings.HasSuffix(got[2].Content, req.Plan) {
+	if len(got) != 7 || strings.Contains(got[0].Content, req.DraftContext) {
 		t.Fatal(got)
+	}
+	for i, want := range []Message{
+		{"user", "第2轮 旧问题\n新指令"}, {"user", "第5轮 上一问"}, {"assistant", "第5轮 旧回答"},
+		{"user", "【辅助信息】\n" + req.DraftContext}, {"user", "【患者最新问题】\n本轮"},
+	} {
+		if got[i+2].Role != want.Role || got[i+2].Content != want.Content {
+			t.Fatal(i, got)
+		}
+	}
+}
+
+func TestDeepSeekThinking(t *testing.T) {
+	for _, tc := range []struct {
+		base   string
+		params map[string]any
+		want   string
+	}{
+		{"https://api.deepseek.com", nil, ""},
+		{"https://api.deepseek.com", map[string]any{"enable_thinking": false}, "none"},
+		{"https://api.deepseek.com/v1", map[string]any{"enable_thinking": true}, "high"},
+	} {
+		c := NewClientFromProvider("llm", tc.base, "test", "deepseek-flash", 0, tc.params, true)
+		r := c.chatRequest(c.ChatModel(), nil)
+		if r.ReasoningEffort != tc.want || r.ChatTemplateKwargs != nil {
+			t.Errorf("base %s: effort %q, kwargs %v", tc.base, r.ReasoningEffort, r.ChatTemplateKwargs)
+		}
 	}
 }

@@ -47,8 +47,8 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 			Anchor: &rag.Anchor{Turn: 1, Item: 2, Quote: "乙"}}
 		window := downstreamWindow([]*entity.Message{{Role: "user", Content: "列出两项"},
 			{Role: "assistant", ResultCode: tc.status, Content: tc.body}}, &a, st)
-		review := reviewContext("第二项", st, a.Anchor, window)
-		if (review.Selection != nil) != tc.valid || (review.Target != nil) != tc.valid || len(review.PatientFacts) != 1 || review.PatientFacts[0] != "列出两项" {
+		review := reviewContext("第二项", st, a, window)
+		if (review.Selection != nil) != tc.valid || (review.Target != nil) != tc.valid || len(review.PatientHistory) != 1 || review.PatientHistory[0] != (rag.PatientTurn{Turn: 1, Text: "列出两项"}) {
 			t.Fatal("复审只能使用可核验的定位及患者原话", review)
 		}
 		if !tc.valid && a.ClarificationQuestion != "display" {
@@ -61,21 +61,21 @@ func TestAnchorRequiresActualVisibleItem(t *testing.T) {
 }
 
 func TestStructuredDraftGuard(t *testing.T) {
-	for _, tc := range []struct{ purpose, raw, reason string }{
-		{"permission", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"可以。","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
-		{"permission", `{"items":[{"task_id":1,"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","text":"需先满足条件。","refs":[1]}]}]}`, ""},
-		{"education", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"task_id":1,"state":"unsupported","patient_status":"not_applicable","claims":[{"kind":"fact","text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false}]}`, constants.RejectReasonClarify},
-		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"subject","progress":false}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"患者原话","progress":false}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false,"claims":[]}]}`, constants.RejectReasonReviewRejected},
-		{"repeat", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
-		{"repeat", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项","refs":[3]}]}]}`, ""},
-		{"education", `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"<think>泄漏","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
-		{"education", `{"items":[{"task_id":1,"state":"unsupported","state":"answered","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonReviewRejected},
+	for _, tc := range []struct{ display, raw, reason string }{
+		{"", `{"items":[{"question":"怎么办","state":"conditional","patient_status":"not_applicable","claims":[{"kind":"fact","text":"可以。","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"", `{"items":[{"question":"怎么办","state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","text":"需先满足条件。","refs":[1]}]}]}`, ""},
+		{"", `{"items":[{"question":"怎么办","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"没有引文","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
+		{"", `{"items":[{"question":"怎么办","state":"unsupported","patient_status":"not_applicable","claims":[{"kind":"fact","text":"猜测","refs":[]}]}]}`, constants.RejectReasonReviewRejected},
+		{"", `{"items":[{"question":"怎么办","state":"needs_context","missing":"stage","progress":false}]}`, constants.RejectReasonClarify},
+		{"", `{"items":[{"question":"怎么办","state":"needs_context","missing":"subject","progress":false}]}`, constants.RejectReasonReviewRejected},
+		{"", `{"items":[{"question":"怎么办","state":"needs_context","missing":"患者原话","progress":false}]}`, constants.RejectReasonReviewRejected},
+		{"", `{"items":[{"question":"怎么办","state":"needs_context","missing":"stage","progress":false,"claims":[]}]}`, constants.RejectReasonReviewRejected},
+		{"repeat", `{"items":[{"question":"怎么办","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项并展开","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"repeat", `{"items":[{"question":"怎么办","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"第一项","refs":[3]}]}]}`, ""},
+		{"", `{"items":[{"question":"怎么办","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"<think>泄漏","refs":[1]}]}]}`, constants.RejectReasonReviewRejected},
+		{"", `{"items":[{"question":"怎么办","state":"unsupported","state":"answered","patient_status":"not_applicable","claims":[]}]}`, constants.RejectReasonReviewRejected},
 	} {
-		a := rag.Assessment{Requests: []rag.Request{{Purpose: tc.purpose}}, Anchor: &rag.Anchor{Quote: "第一项"}}
+		a := rag.Assessment{Display: tc.display, Anchor: &rag.Anchor{Quote: "第一项"}}
 		draft, reason := assembleDraft(tc.raw, a, make([]rag.Chunk, 3))
 		body := draft.body
 		if reason != tc.reason || (body != "") != (reason == "") {
@@ -85,17 +85,17 @@ func TestStructuredDraftGuard(t *testing.T) {
 }
 
 func TestPartialDraftAndGroupedDisplay(t *testing.T) {
-	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}, {Purpose: "education"}}}
+	a := rag.Assessment{}
 	chunks := []rag.Chunk{{ArticleID: "2"}, {ArticleID: "1", Content: "乙", Index: 2},
 		{ArticleID: "1", Content: "丙", Index: 3}, {ArticleID: "1", Content: "丁", Index: 4}}
-	draft, reason := assembleDraft(`{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[2]},{"kind":"fact","text":"丁","refs":[4]}]},{"task_id":2,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, a, chunks)
-	if len(draft.tasks) != 2 || draft.tasks[0].ID != 1 || draft.tasks[0].Purpose != "education" ||
+	draft, reason := assembleDraft(`{"items":[{"question":"怎么办","state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"乙","refs":[2]},{"kind":"fact","text":"丁","refs":[4]}]},{"question":"费用呢","state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, a, chunks)
+	if len(draft.tasks) != 2 || draft.tasks[0].ID != 1 || draft.tasks[0].State != "answered" ||
 		draft.tasks[1].ID != 2 || draft.tasks[1].State != "unsupported" || len(draft.claims) != 2 ||
 		draft.claims[0].TaskID != 1 || draft.claims[1].TaskID != 1 {
 		t.Fatal("任务和陈述对应错误", draft)
 	}
 	body := draft.body
-	if reason != "" || !strings.Contains(body, "第2项") {
+	if reason != "" || !strings.Contains(body, "您问的第2个问题") {
 		t.Fatal(body, reason)
 	}
 	text, refs := displayCitations(body, draft.used)
@@ -106,8 +106,8 @@ func TestPartialDraftAndGroupedDisplay(t *testing.T) {
 }
 
 func TestDraftPrerequisite(t *testing.T) {
-	a := rag.Assessment{Requests: []rag.Request{{Purpose: "permission"}}}
-	const raw = `{"items":[{"task_id":1,"state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","refs":[1],"text":"须先完成登记。"}]}]}`
+	a := rag.Assessment{}
+	const raw = `{"items":[{"question":"怎么办","state":"conditional","patient_status":"unknown","claims":[{"kind":"prerequisite","refs":[1],"text":"须先完成登记。"}]}]}`
 	chunks := []rag.Chunk{{Content: "须先完成登记。"}}
 	got, reason := assembleDraft(raw, a, chunks)
 	if reason != "" || !strings.HasPrefix(got.body, "须先完成登记。[资料1]") || !strings.Contains(got.body, "确认") || len(got.claims) != 1 {
@@ -132,9 +132,9 @@ func TestClarifyAfterEvidence(t *testing.T) {
 		name, raw, code, reason string
 		enabled                 bool
 	}{
-		{"missing stage", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultClarify, constants.RejectReasonClarify, true},
-		{"no evidence", `{"items":[{"task_id":1,"state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.ResultRejected, constants.RejectReasonNoKnowledge, true},
-		{"disabled", `{"items":[{"task_id":1,"state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultRejected, constants.RejectReasonClarify, false},
+		{"missing stage", `{"items":[{"question":"怎么办","state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultClarify, constants.RejectReasonClarify, true},
+		{"no evidence", `{"items":[{"question":"怎么办","state":"unsupported","patient_status":"not_applicable","claims":[]}]}`, constants.ResultRejected, constants.RejectReasonNoKnowledge, true},
+		{"disabled", `{"items":[{"question":"怎么办","state":"needs_context","missing":"stage","progress":false}]}`, constants.ResultRejected, constants.RejectReasonClarify, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "不同阶段的要求不同"}}}
@@ -200,16 +200,72 @@ func TestConversationRebuildsOnlyDeliveredTaskStates(t *testing.T) {
 	}
 }
 
+func TestDraftContextExcludesSearchRewritesAndPlans(t *testing.T) {
+	a := rag.Assessment{SubjectTurns: []int{2}, StandaloneQuery: "推测的项目"}
+	hints, err := contextForDraft(a, nil)
+	if err != nil || strings.Contains(hints, "推测") || strings.Contains(hints, "subject_turns") ||
+		strings.Contains(hints, "requests") || strings.Contains(hints, "task_id") {
+		t.Fatal(hints, err)
+	}
+}
+
 func TestReanswerMaintainsOriginalQuestionThroughReview(t *testing.T) {
 	const question = "代办时要出示什么？"
-	a := rag.Assessment{Requests: []rag.Request{{QuestionTurn: 2, Purpose: "education", Question: question}}, StandaloneQuery: question}
-	plan, err := planForDraft(a, nil)
-	if err != nil || !strings.Contains(plan, `"question_turn":2`) || !strings.Contains(plan, question) || supplementaryQuery(a) != question {
-		t.Fatal(plan, err)
+	history := []*entity.Message{{Role: "user", Content: "之前"}, {Role: "user", Content: question}}
+	a := rag.Assessment{QuestionTurns: []int{2}, StandaloneQuery: question}
+	hints, err := contextForDraft(a, nil)
+	if err != nil || !strings.Contains(hints, `"question_turns":[2]`) || strings.Contains(hints, question) || supplementaryQuery(a) != question {
+		t.Fatal(hints, err)
 	}
-	raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"fact","text":"需出示证件。","refs":[1]}]}]}`
-	d, reason := assembleDraft(raw, a, []rag.Chunk{{Content: "出示证件"}})
-	if reason != "" || len(d.tasks) != 1 || d.tasks[0].QuestionTurn != 2 || d.tasks[0].Purpose != "education" {
-		t.Fatal(d, reason)
+	reviewer := &sequenceReview{results: []rag.OutputReview{allowReview()}}
+	s := ChatSendService{outputReviewer: reviewer}
+	ctx := reviewContext("再说一次", &ragStreamState{}, a, history)
+	draft, reason := assembleDraft(matched, a, []rag.Chunk{{Content: "周一开放"}})
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	if _, err := s.reviewAnswer(t.Context(), ctx, draft.body, draft); err != nil {
+		t.Fatal(err)
+	}
+	in := reviewer.calls[0]
+	if len(in.QuestionTurns) != 1 || in.QuestionTurns[0] != 2 || in.PatientHistory[1] != (rag.PatientTurn{Turn: 2, Text: question}) {
+		t.Fatal(in)
+	}
+}
+
+func TestDraftChoosesAnswerCountWithoutPlannedTasks(t *testing.T) {
+	const body = `{"items":[{"question":"怎么办","state":"answered","patient_status":"not_applicable","claims":[{"kind":"list_item","text":"登记","refs":[1]},{"kind":"list_item","text":"缴费","refs":[1]}]},{"question":"费用呢","state":"unsupported","patient_status":"not_applicable","claims":[]}]}`
+	a := rag.Assessment{StandaloneQuery: "改写仅用于检索"}
+	draft, reason := assembleDraft(body, a, []rag.Chunk{{Content: "登记，缴费"}})
+	if reason != "" || len(draft.tasks) != 2 || len(draft.claims) != 2 || draft.claims[1].TaskID != 1 ||
+		!strings.Contains(draft.body, "2. 缴费") || !strings.Contains(draft.body, "第2个问题") {
+		t.Fatal(draft, reason)
+	}
+}
+
+func TestQuestionRequiredEvenForUnansweredItems(t *testing.T) {
+	const item = `{"question":"时间","state":"unsupported","patient_status":"not_applicable","claims":[]}`
+	for _, field := range []string{
+		"", `"question":"  ",`, `"question":null,`, `"question":"甲","question":"乙",`,
+		`"question":"甲\n乙",`, `"question":"<think>",`, `"question":"` + strings.Repeat("甲", 101) + `",`,
+	} {
+		raw := strings.TrimSuffix(matched, "]}") + "," + strings.Replace(item, `"question":"时间",`, field, 1) + "]}"
+		draft, stop := assembleDraft(raw, rag.Assessment{}, []rag.Chunk{{Content: "周一开放"}})
+		if stop != constants.RejectReasonReviewRejected || len(draft.claims) != 0 {
+			t.Fatal(field, stop, draft)
+		}
+	}
+}
+
+func TestPatientHistoryIsIndependentOfSearchAndDisplay(t *testing.T) {
+	history := []*entity.Message{
+		{Role: "user", Content: "有会员通道吗？"},
+		{Role: "assistant", Content: "年满十八周岁可申请。"},
+		{Role: "user", Content: "我还未成年，能办理吗？"},
+	}
+	a := rag.Assessment{RelatedTurns: []int{1}, SubjectTurns: []int{1}}
+	in := reviewContext("还需要什么？", &ragStreamState{}, a, history)
+	if len(in.PatientHistory) != 2 || in.PatientHistory[1] != (rag.PatientTurn{Turn: 2, Text: history[2].Content}) {
+		t.Fatal(in)
 	}
 }

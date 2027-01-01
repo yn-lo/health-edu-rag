@@ -28,7 +28,7 @@ func TestGroundListFollowupUsesVisibleReply(t *testing.T) {
 		if tc.code == constants.ResultAnswered && tc.want == "" {
 			input.Message = "刚才说的第二个怎么准备？"
 		}
-		a := rag.Assessment{ContextSufficient: true, StandaloneQuery: "模型猜测", Requests: []rag.Request{{Purpose: "followup", Topic: "猜测", Question: "猜测"}}}
+		a := rag.Assessment{ContextSufficient: true, StandaloneQuery: "模型猜测"}
 		groundListFollowup(input, &a)
 		st := &ragStreamState{}
 		downstreamWindow(h, &a, st)
@@ -37,7 +37,7 @@ func TestGroundListFollowupUsesVisibleReply(t *testing.T) {
 				t.Fatal(tc, a)
 			}
 		} else if a.Action() != rag.ActionRetrieve || st.display == nil || a.Anchor.Quote != tc.want ||
-			supplementaryQuery(a) != tc.want+" "+input.Message || len(input.History[1].DisplayItems) != 2 || a.Requests[0].Topic != "" {
+			supplementaryQuery(a) != tc.want+" "+input.Message || len(input.History[1].DisplayItems) != 2 {
 			t.Fatal(tc, a)
 		}
 	}
@@ -128,11 +128,11 @@ func TestListItemsSurviveRenderingAndArticleRenumbering(t *testing.T) {
 		{ArticleID: "10", ArticleVersion: 1, Content: "甲"},
 		{ArticleID: "10", ArticleVersion: 1, Content: "丙"},
 	}
-	raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[
+	raw := `{"items":[{"question":"列出办理流程","state":"answered","patient_status":"not_applicable","claims":[
  {"kind":"fact","text":"办理分两步","refs":[2]},
  {"kind":"list_item","text":"先预约","refs":[1,2]},
  {"kind":"list_item","text":"再出示证件","refs":[3]}]}]}`
-	draft, reason := assembleDraft(raw, rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}, chunks)
+	draft, reason := assembleDraft(raw, rag.Assessment{}, chunks)
 	if reason != "" {
 		t.Fatal(reason)
 	}
@@ -155,15 +155,32 @@ func TestListItemsSurviveRenderingAndArticleRenumbering(t *testing.T) {
 }
 
 func TestListLayoutRequiresOneEntryPerClaim(t *testing.T) {
-	a := rag.Assessment{Requests: []rag.Request{{Purpose: "education"}}}
+	a := rag.Assessment{}
 	for _, text := range []string{"1. 自带序号", `两行\n内容`} {
-		raw := `{"items":[{"task_id":1,"state":"answered","patient_status":"not_applicable","claims":[{"kind":"list_item","text":"` + text + `","refs":[1]}]}]}`
+		raw := `{"items":[{"question":"列出办理流程","state":"answered","patient_status":"not_applicable","claims":[{"kind":"list_item","text":"` + text + `","refs":[1]}]}]}`
 		draft, reason := assembleDraft(raw, a, []rag.Chunk{{Content: "说明"}})
-		if reason == "" || !draft.taskMismatch {
+		if reason == "" || !draft.invalidLayout {
 			t.Fatal(text, reason, draft)
 		}
 	}
 	if len(displayItems("1.5 小时[资料1]")) != 0 {
 		t.Fatal("decimal became a list")
+	}
+}
+
+func TestListNormalizesOnlyMatchingOrdinals(t *testing.T) {
+	for _, tc := range []struct {
+		second string
+		ok     bool
+	}{
+		{"2. 第二步", true},
+		{"3. 第二步", false},
+		{"2. 1. 嵌套", false},
+	} {
+		raw := `{"items":[{"question":"流程","state":"answered","patient_status":"not_applicable","claims":[{"kind":"list_item","text":"1. 第一步","refs":[1]},{"kind":"list_item","text":"` + tc.second + `","refs":[1]}]}]}`
+		draft, reason := assembleDraft(raw, rag.Assessment{}, []rag.Chunk{{Content: "说明"}})
+		if tc.ok && (reason != "" || draft.body != "1. 第一步[资料1]\n2. 第二步[资料1]") || !tc.ok && !draft.invalidLayout {
+			t.Fatal(tc.second, reason, draft)
+		}
 	}
 }

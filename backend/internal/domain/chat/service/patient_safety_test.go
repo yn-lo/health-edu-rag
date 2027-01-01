@@ -179,7 +179,7 @@ func TestGenerationAndReviewSharePopulationAndSeventhSource(t *testing.T) {
 	if err := json.Unmarshal([]byte(reviewer.question), &request); err != nil {
 		t.Fatal(err)
 	}
-	if request.Question != in.Message || !slices.Equal(request.PatientFacts, []string{"前一个问题"}) || len(streamer.lastReq.History) != 2 || len(assessor.lastHistory) != 2 || strings.Contains(assessor.lastHistory[1].Content, "历史切片") {
+	if request.Question != in.Message || !slices.Equal(request.PatientHistory, []rag.PatientTurn{{Turn: 1, Text: "前一个问题"}}) || len(streamer.lastReq.History) != 2 || len(assessor.lastHistory) != 2 || strings.Contains(assessor.lastHistory[1].Content, "历史切片") {
 		t.Fatalf("历史角色或编号错误: %+v", request)
 	}
 	if !strings.Contains(streamer.lastReq.History[1].Content, "旧答案") || strings.Contains(reviewer.question, "旧答案") || strings.Contains(reviewer.question, "历史切片") || old.Content != "旧答案[资料1]" {
@@ -503,7 +503,7 @@ func allowReview() rag.OutputReview {
 func TestUnknownRecoveryCannotSelectProcedureForNewTopic(t *testing.T) {
 
 	a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: false, RecommendedAction: rag.ActionClarify,
-		ClarificationQuestion: "procedure", ResolvedQuestion: "术后有哪些注意事项", StandaloneQuery: "术后恢复"}}
+		ClarificationQuestion: "procedure", StandaloneQuery: "术后恢复"}}
 	out := &mockSSEWriter{}
 	k := &mockKnowledgeSearcher{}
 	svc := newTestChatSendServiceWithAssessor(t, a, nil, &mockStreamer{ready: true}, k, &mockConversationPort{}, &mockMessagePort{}, &mockCrisisPort{})
@@ -531,7 +531,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
 			msg := &mockMessagePort{messages: []*entity.Message{
 				{Role: constants.MessageRoleUser, Content: "术后要注意什么"},
-				{Role: constants.MessageRoleAssistant, Content: "请问做的是什么手术？", ResultCode: constants.ResultClarify, SafetyChecked: true},
+				{Role: constants.MessageRoleAssistant, Content: clarificationFor("procedure"), ResultCode: constants.ResultClarify, SafetyChecked: true},
 			}}
 			k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: tc.source}}}
 			model := &mockStreamer{ready: true, tokens: []string{tc.answer}}
@@ -541,7 +541,7 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 			}
 			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, RelatedTurns: []int{1},
 				ContextSufficient: true, RecommendedAction: rag.ActionRetrieve,
-				ResolvedQuestion: "肺部手术后怎么办", StandaloneQuery: "肺部手术后注意事项"}}
+				StandaloneQuery: "肺部手术后注意事项"}}
 			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
 			svc.clarificationEnabled = true
 			in := newStreamInput(question)
@@ -551,9 +551,9 @@ func TestClarifiedPostOpFocusAcrossStages(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(k.lastQuery, "术后") || model.lastReq.UserMessage != question ||
-				strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || strings.Contains(reviewer.question, "请问做的是什么手术") ||
-				!strings.Contains(fmt.Sprint(model.lastReq.History), "请问做的是什么手术？") || model.lastReq.ResolvedQuestion != a.assessment.ResolvedQuestion ||
-				strings.Contains(model.lastReq.SystemPrompt, question) {
+				strings.Contains(reviewer.question, a.assessment.StandaloneQuery) || strings.Contains(reviewer.question, "请问做的是什么手术") ||
+				!strings.Contains(fmt.Sprint(model.lastReq.History), "请问做的是什么手术？") || strings.Contains(model.lastReq.DraftContext, a.assessment.StandaloneQuery) ||
+				strings.Contains(model.lastReq.SystemPrompt, question) || !strings.Contains(model.lastReq.SystemPrompt, "上轮已询问术式") {
 				t.Fatal("多轮限定未传递或患者内容进入系统提示")
 			}
 			answered := out.resultPayload(t).ResultCode == constants.ResultAnswered
@@ -603,7 +603,7 @@ func TestTopicSwitchKeepsIndependentPatientWindow(t *testing.T) {
 	dept, id := int64(1), uuid.New()
 	conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
 	msg := &mockMessagePort{messages: []*entity.Message{{Role: "user", Content: "父亲做了手术"}}}
-	a := &mockAssessor{assessment: rag.Assessment{RelatedTurns: []int{}, Intent: rag.IntentPatientEducation, ContextSufficient: true, ResolvedQuestion: "本人查询开放时间", StandaloneQuery: "服务窗口何时开放"}}
+	a := &mockAssessor{assessment: rag.Assessment{RelatedTurns: []int{}, Intent: rag.IntentPatientEducation, ContextSufficient: true, StandaloneQuery: "服务窗口何时开放"}}
 	model := &mockStreamer{ready: true, tokens: []string{"周一开放[资料1]"}}
 	reviewer := &mockOutputReviewer{review: allowReview()}
 	k := &mockKnowledgeSearcher{chunks: []rag.Chunk{{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}}}
@@ -613,7 +613,7 @@ func TestTopicSwitchKeepsIndependentPatientWindow(t *testing.T) {
 	if err := svc.Stream(t.Context(), in, &mockSSEWriter{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.lastHistory) != 1 || len(model.lastReq.History) != 1 || !strings.Contains(reviewer.question, "父亲") || strings.Contains(reviewer.question, a.assessment.ResolvedQuestion) || k.lastQuery != a.assessment.StandaloneQuery {
+	if len(a.lastHistory) != 1 || len(model.lastReq.History) != 0 || !strings.Contains(reviewer.question, "父亲") || strings.Contains(reviewer.question, a.assessment.StandaloneQuery) || k.lastQuery != a.assessment.StandaloneQuery {
 		t.Fatal("跨主题污染或理解不一致")
 	}
 }

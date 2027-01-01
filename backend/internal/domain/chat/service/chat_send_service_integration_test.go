@@ -436,10 +436,10 @@ func TestStream_HistoryExcludesCurrentMessage(t *testing.T) {
 
 	var sawPrev bool
 	for _, m := range streamer.lastReq.History {
-		if m.Content == "高血压怎么控制" {
+		if strings.Contains(m.Content, "高血压怎么控制") {
 			t.Error("LLM history 不应包含当前问题（已单独作为 UserMessage 传入）")
 		}
-		if m.Content == "上次的问题" {
+		if strings.HasSuffix(m.Content, "患者原话：上次的问题") {
 			sawPrev = true
 		}
 	}
@@ -515,4 +515,59 @@ func TestStream_EmptyMessage(t *testing.T) {
 
 	err := svc.Stream(context.Background(), newStreamInput(""), out)
 	assertAppError(t, err, 400, "CHAT_MESSAGE_EMPTY")
+}
+
+func TestRepeatUsesVerifiedDisplayWithoutGeneration(t *testing.T) {
+	for _, tc := range []struct{ name, result string }{
+		{"verified", constants.ResultAnswered},
+		{"lost source", constants.ResultRejected},
+		{"review denied", constants.ResultRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, dept := uuid.New(), int64(1)
+			conv := &mockConversationPort{conv: &entity.Conversation{ID: id, PatientID: 100, LockedDeptID: &dept}}
+			msg := &mockMessagePort{messages: []*entity.Message{
+				{ID: uuid.New(), ConversationID: id, Role: "user", Content: "窗口安排"},
+				{ID: uuid.New(), ConversationID: id, Role: "assistant", Content: "1. 周一开放[资料1]\n2. 周二休息[资料2]", ResultCode: constants.ResultAnswered, SafetyChecked: true, ReferencedChunks: []entity.Reference{
+					{ArticleID: "1", ArticleVersion: 1, Content: "周一开放"}, {ArticleID: "2", ArticleVersion: 1, Content: "周二休息"},
+				}},
+			}}
+			k := &mockKnowledgeSearcher{recalled: []rag.Chunk{{ArticleID: "2", ArticleVersion: 1, Content: "周二休息"}}}
+			if tc.name == "lost source" {
+				k.recalled = nil
+			}
+			reviewer := &sequenceReview{results: []rag.OutputReview{allowReview()}}
+			if tc.name == "review denied" {
+				reviewer.results[0] = rag.OutputReview{Issue: "evidence", Revisions: []rag.ReviewIssue{{ClaimID: 1, Type: "evidence"}}}
+			}
+			model := &mockStreamer{ready: true, onStream: func() { t.Fatal("复述不应调用生成或修订") }}
+			a := &mockAssessor{assessment: rag.Assessment{Intent: rag.IntentPatientEducation, ContextSufficient: true, RecommendedAction: rag.ActionRetrieve, Display: "repeat", Anchor: &rag.Anchor{Turn: 1, Item: 2}, SourceTurn: 1, StandaloneQuery: "按原话发第二项"}}
+			svc := newTestChatSendServiceWithAssessor(t, a, reviewer, model, k, conv, msg, &mockCrisisPort{})
+			in := newStreamInput("按原话发第二项")
+			in.ConversationID = &id
+			out := &mockSSEWriter{}
+			if err := svc.Stream(t.Context(), in, out); err != nil {
+				t.Fatal(err)
+			}
+			if k.searches != 0 || len(k.citations) != 1 || k.citations[0].ArticleID != "2" || k.recallDept != dept {
+				t.Fatal(k)
+			}
+			last := msg.messages[len(msg.messages)-1]
+			if last.ResultCode != tc.result {
+				t.Fatal(last)
+			}
+			if tc.name == "lost source" {
+				if len(reviewer.calls) != 0 {
+					t.Fatal("资料缺失不得送审")
+				}
+				return
+			}
+			if len(reviewer.calls) != 1 || reviewer.calls[0].Answer != "周二休息[资料1]" {
+				t.Fatal(reviewer.calls)
+			}
+			if tc.name == "verified" && (last.Content != reviewer.calls[0].Answer || len(last.ReferencedChunks) != 1 || last.ReferencedChunks[0].ArticleID != "2") {
+				t.Fatal(last)
+			}
+		})
+	}
 }

@@ -115,18 +115,28 @@ func TestCompleteJSON_SanitizesUserContent(t *testing.T) {
 		t.Fatalf("NewClient() error: %v", err)
 	}
 
-	if _, err := client.CompleteJSON(context.Background(), "系统提示词", "我的电话13812345678", 0, ""); err != nil {
+	history := []Message{
+		{Role: "user", Content: `{"turn":1,"content":"身份证110101199001011234"}`},
+		{Role: "assistant", Content: `{"turn":1,"reference_titles":["13812345678"]}`},
+	}
+	if _, err := client.CompleteJSON(t.Context(), "系统提示词", "我的电话13812345678", 0, "", history...); err != nil {
 		t.Fatalf("CompleteJSON() error: %v", err)
 	}
 
-	if len(gotBody.Messages) != 2 {
-		t.Fatalf("期望 2 条出站消息，实际 %d 条: %v", len(gotBody.Messages), gotBody.Messages)
+	if len(gotBody.Messages) != 4 {
+		t.Fatalf("期望 4 条出站消息，实际 %d 条: %v", len(gotBody.Messages), gotBody.Messages)
 	}
 	if gotBody.Messages[0].Content != "系统提示词" {
 		t.Errorf("system 消息不应参与脱敏: %q", gotBody.Messages[0].Content)
 	}
-	if gotBody.Messages[1].Content != "我的电话[手机号]" {
-		t.Errorf("user 消息未脱敏: %q", gotBody.Messages[1].Content)
+	for i, want := range []Message{
+		{Role: "user", Content: `{"turn":1,"content":"身份证[身份证]"}`},
+		{Role: "assistant", Content: `{"turn":1,"reference_titles":["[手机号]"]}`},
+		{Role: "user", Content: "我的电话[手机号]"},
+	} {
+		if got := gotBody.Messages[i+1]; got.Content != want.Content || got.Role != want.Role {
+			t.Errorf("消息 %d 角色或脱敏出错: %+v", i, got)
+		}
 	}
 	// 判定/审查路径应锁定低温，保证结构化输出与风险判定的确定性。
 	if gotBody.Temperature == nil || *gotBody.Temperature != 0.1 {

@@ -283,7 +283,7 @@ func (s *ChatSendService) streamWithAssessment(
 
 func logStage(ctx context.Context, stage string, started time.Time, attempt int) {
 	slog.InfoContext(ctx, "chat: stage finished", "stage", stage, "attempt", attempt,
-		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v35")
+		"elapsed_ms", time.Since(started).Milliseconds(), "protocol", "conversational-v38")
 }
 
 // proceedAfterAssessment 在会话理解或专项审查之后执行动作分流：
@@ -500,7 +500,7 @@ func (s *ChatSendService) dispatchByAssessment(
 	}
 	if action == rag.ActionClarify {
 		msg, code := s.clarificationReply(st.previousClarification,
-			assessment.ClarificationQuestion, assessment.ClarificationProgress)
+			assessment.ClarificationQuestion, false)
 		return s.handleFixedReply(ctx, in, sess, out, msg, code, constants.RejectReasonClarify, st)
 	}
 	return s.stageRAG(ctx, in, sess, out, st, assessment, history)

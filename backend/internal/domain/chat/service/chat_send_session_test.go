@@ -109,7 +109,7 @@ func TestStream_AnonSessionsAreIndependent(t *testing.T) {
 	}
 	if len(streamer.lastReq.History) == 0 {
 		t.Error("匿名续聊应带上该会话历史")
-	} else if streamer.lastReq.History[0].Content != "入院如何办理" {
+	} else if !strings.HasSuffix(streamer.lastReq.History[0].Content, "患者原话：入院如何办理") {
 		t.Errorf("匿名续聊历史首条 = %q, want %q", streamer.lastReq.History[0].Content, "入院如何办理")
 	}
 }
