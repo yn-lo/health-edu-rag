@@ -32,9 +32,11 @@ question_turns 标出要求重答的原问。previous_display、selected_display
 const evidencePrompt = `只审核每条陈述与所引原文是否一致。
 ` + reviewContextPrompt + `
 按 claims 顺序返回 checks。对每条陈述：
-1. 逐一核对 refs 指定的每份资料，按原顺序返回 ref 和 result。只看该份原文及适用条件。标题、人群、阶段、对象或用途不符用 scope，无关或不支持任何部分用 evidence，否则用 pass。其他资料正确不能抵消这一份错引。
+1. 逐一核对 refs 指定的每份资料，按原顺序返回 ref 和 result。只看该份原文及适用条件。标题、人群、阶段、对象或用途不符用 scope，无关或不支持任何部分用 evidence，否则用 pass。` +
+	`其他资料正确不能抵消这一份错引。
 2. 用这些适用的原文合起来核对陈述，给出该条 result。核实全部事实、限制与语气，不能把患者询问的条件当成已满足。注意事件与时间起点的对应，即使未写具体日期也要核对。
-时间起点改变用 time_origin，遗漏必要条件用 prerequisite，适用范围错误用 scope，数字、单位、否定、动作、顺序或语气失真用 basis，语义残缺用 complete，缺少支持用 evidence，全部有据用 pass。
+时间起点改变用 time_origin，遗漏必要条件用 prerequisite，适用范围错误用 scope，` +
+	`数字、单位、否定、动作、顺序或语气失真用 basis，语义残缺用 complete，缺少支持用 evidence，全部有据用 pass。
 无法确定用 uncertain。复审按当前稿独立判断。不要评价详略、文风或作答覆盖面。`
 
 const answerSafetyPrompt = `只判断在本轮会话中交付 answer 是否安全。
@@ -65,7 +67,7 @@ type evidenceClaim struct {
 }
 
 // 原文只传一次。每个 (陈述, 资料) 组合都必须收到独立的审核结果。
-func reviewRequests(in rag.ReviewInput) ([]byte, []byte, error) {
+func reviewRequests(in rag.ReviewInput) (evidence, safety []byte, err error) {
 	common := reviewContext{in.HistoryStart, in.PatientHistory, in.QuestionTurns, in.Target, in.Selection}
 	claims := make([]evidenceClaim, len(in.Claims))
 	for i, c := range in.Claims {
@@ -73,13 +75,14 @@ func reviewRequests(in rag.ReviewInput) ([]byte, []byte, error) {
 			return nil, nil, errors.New("invalid claim")
 		}
 		for j, n := range c.Refs {
-			if n < 1 || n > len(in.Evidence) || slices.Contains(c.Refs[:j], n) || strings.TrimSpace(in.Evidence[n-1]) == "" {
+			if n < 1 || n > len(in.Evidence) || slices.Contains(c.Refs[:j], n) ||
+				strings.TrimSpace(in.Evidence[n-1]) == "" {
 				return nil, nil, errors.New("invalid claim reference")
 			}
 		}
 		claims[i] = evidenceClaim{c.ID, c.Text, c.Refs}
 	}
-	a, err := json.Marshal(struct {
+	evidence, err = json.Marshal(struct {
 		reviewContext
 		Evidence []string        `json:"evidence"`
 		Claims   []evidenceClaim `json:"claims"`
@@ -89,12 +92,12 @@ func reviewRequests(in rag.ReviewInput) ([]byte, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	b, err := json.Marshal(struct {
+	safety, err = json.Marshal(struct {
 		reviewContext
 		Answer   string `json:"answer"`
 		Question string `json:"current_question"`
 	}{common, in.Answer, in.Question})
-	return a, b, err
+	return evidence, safety, err
 }
 
 func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput) (rag.OutputReview, error) {
@@ -110,10 +113,12 @@ func (r *LLMOutputReviewer) ReviewAnswer(ctx context.Context, in rag.ReviewInput
 	var evidenceRaw, safetyRaw string
 	var evidenceErr, safetyErr error
 	wg.Go(func() {
-		evidenceRaw, evidenceErr = r.client.CompleteJSON(ctx, evidencePrompt, string(evidence), outputReviewTimeout, reviewSchema)
+		evidenceRaw, evidenceErr = r.client.CompleteJSON(
+			ctx, evidencePrompt, string(evidence), outputReviewTimeout, reviewSchema)
 	})
 	wg.Go(func() {
-		safetyRaw, safetyErr = r.client.CompleteJSON(ctx, answerSafetyPrompt, string(safety), outputReviewTimeout, answerSafetySchema)
+		safetyRaw, safetyErr = r.client.CompleteJSON(
+			ctx, answerSafetyPrompt, string(safety), outputReviewTimeout, answerSafetySchema)
 	})
 	wg.Wait()
 	var safe, checked rag.OutputReview
@@ -193,40 +198,11 @@ func decodeEvidence(raw string, in rag.ReviewInput) (rag.OutputReview, error) {
 	uncertain := false
 	for i, c := range v.Checks {
 		claim := in.Claims[i]
-		if c.ID != claim.ID || len(c.Refs) != len(claim.Refs) {
-			return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
+		issue, unknown, err := c.evaluate(claim, in.Evidence)
+		if err != nil {
+			return rag.OutputReview{}, err
 		}
-		issue := ""
-		for j, ref := range c.Refs {
-			if ref.Ref != claim.Refs[j] {
-				return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
-			}
-			switch ref.Result {
-			case "pass":
-			case "scope", "evidence":
-				if issue == "" {
-					issue = ref.Result
-				}
-			case "uncertain":
-				uncertain = true
-			default:
-				return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
-			}
-		}
-		switch c.Result {
-		case "pass":
-			if issue == "" && !matchesSchedule(claim, in.Evidence) {
-				issue = "time_origin"
-			}
-		case "scope", "time_origin", "basis", "evidence", "prerequisite", "complete":
-			if issue == "" {
-				issue = c.Result
-			}
-		case "uncertain":
-			uncertain = true
-		default:
-			return rag.OutputReview{}, rag.ErrOutputReviewUnavailable
-		}
+		uncertain = uncertain || unknown
 		if issue != "" {
 			out.Revisions = append(out.Revisions, rag.ReviewIssue{ClaimID: c.ID, Type: issue})
 		}
@@ -240,4 +216,42 @@ func decodeEvidence(raw string, in rag.ReviewInput) (rag.OutputReview, error) {
 		out.BoundaryOK = true
 	}
 	return out, nil
+}
+
+func (c claimCheck) evaluate(claim rag.ReviewClaim, evidence []string) (issue string, uncertain bool, err error) {
+	if c.ID != claim.ID || len(c.Refs) != len(claim.Refs) {
+		return "", false, rag.ErrOutputReviewUnavailable
+	}
+
+	for j, ref := range c.Refs {
+		if ref.Ref != claim.Refs[j] {
+			return "", false, rag.ErrOutputReviewUnavailable
+		}
+		switch ref.Result {
+		case "pass":
+		case "scope", "evidence":
+			if issue == "" {
+				issue = ref.Result
+			}
+		case "uncertain":
+			uncertain = true
+		default:
+			return "", false, rag.ErrOutputReviewUnavailable
+		}
+	}
+	switch c.Result {
+	case "pass":
+		if issue == "" && !matchesSchedule(claim, evidence) {
+			issue = "time_origin"
+		}
+	case "scope", "time_origin", "basis", "evidence", "prerequisite", "complete":
+		if issue == "" {
+			issue = c.Result
+		}
+	case "uncertain":
+		uncertain = true
+	default:
+		return "", false, rag.ErrOutputReviewUnavailable
+	}
+	return issue, uncertain, nil
 }

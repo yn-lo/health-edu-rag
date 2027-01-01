@@ -93,19 +93,8 @@ func (s *ChatSendService) generateReviewed(
 	work, cancel := context.WithTimeout(ctx, llmStreamTimeout)
 	defer cancel()
 	s.writeStage(ctx, out, StageComposing)
-	units := evidenceUnits(chunks)
-	selected := make([]rag.Chunk, len(units))
-	for i, u := range units {
-		selected[i] = u.extract(chunks)
-	}
-	if evidenceCost(selected) > generationBudget(st.generationTokenBudget, prompt+hints, in.Message)-generationHistoryCost(snapshot) {
-		// Keep the selected paragraphs intact if repeating list introductions would exceed the budget.
-		units = make([]evidenceUnit, len(chunks))
-		for i, c := range chunks {
-			units[i] = evidenceUnit{i, 0, len(c.Content), 0}
-		}
-		selected = chunks
-	}
+	budget := generationBudget(st.generationTokenBudget, prompt+hints, in.Message) - generationHistoryCost(snapshot)
+	units, selected := fitEvidence(chunks, budget)
 	docs := articleDocuments(selected)
 	retry := draftRetry{budget: st.generationTokenBudget, question: in.Message, history: snapshot, chunks: selected}
 	for attempt := 1; ; attempt++ {
@@ -113,23 +102,17 @@ func (s *ChatSendService) generateReviewed(
 		var body string
 		var err error
 		if assessment.Display != "repeat" {
-			body, err = s.compose(work, prompt, in.Message, snapshot, docs, hints, units, chunks, st.generationTokenBudget)
+			body, err = s.compose(work, prompt, in.Message, snapshot, docs, hints,
+				units, chunks, st.generationTokenBudget)
 		}
 		logStage(ctx, StageComposing, started, attempt)
-		if errors.Is(err, errInvalidLayout) && retry.correctLayout(attempt, boundDraft{invalidLayout: true}, prompt, hints) {
-			prompt += layoutCorrection
-			continue
-		}
-		if errors.Is(err, errInvalidPlan) || errors.Is(err, errInvalidLayout) {
-			return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(), constants.RejectReasonReviewRejected)
-		}
 		if err != nil {
-			slog.WarnContext(ctx, "chat: generation unavailable", "err", err, "attempt", attempt)
-			if attempt > 1 {
-				return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
-					constants.RejectReasonReviewRejected)
+			layout := boundDraft{invalidLayout: errors.Is(err, errInvalidLayout)}
+			if retry.correctLayout(attempt, layout, prompt, hints) {
+				prompt += layoutCorrection
+				continue
 			}
-			return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
+			return s.generationFailure(ctx, sess, st, out, attempt, err)
 		}
 		draft, reason := s.validateDraft(work, body, assessment, chunks)
 		if retry.correctLayout(attempt, draft, prompt, hints) {
@@ -183,6 +166,36 @@ func (s *ChatSendService) generateReviewed(
 		return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
 			constants.RejectReasonReviewRejected)
 	}
+}
+
+func fitEvidence(chunks []rag.Chunk, budget int) ([]evidenceUnit, []rag.Chunk) {
+	units := evidenceUnits(chunks)
+	selected := make([]rag.Chunk, len(units))
+	for i, u := range units {
+		selected[i] = u.extract(chunks)
+	}
+	if evidenceCost(selected) > budget {
+		// Keep the selected paragraphs intact if repeating list introductions would exceed the budget.
+		units = make([]evidenceUnit, len(chunks))
+		for i, c := range chunks {
+			units[i] = evidenceUnit{i, 0, len(c.Content), 0}
+		}
+		selected = chunks
+	}
+	return units, selected
+}
+
+func (s *ChatSendService) generationFailure(ctx context.Context, sess *Session, st *ragStreamState,
+	out SSEWriter, attempt int, err error,
+) error {
+	if !errors.Is(err, errInvalidPlan) && !errors.Is(err, errInvalidLayout) {
+		slog.WarnContext(ctx, "chat: generation unavailable", "err", err, "attempt", attempt)
+		if attempt == 1 {
+			return apperrors.ServiceUnavailable("CHAT_LLM_UNAVAILABLE", "AI 服务暂不可用，请稍后重试")
+		}
+	}
+	return s.finalizeRejection(ctx, sess, st, out, s.safetyIn.RejectionMessage(),
+		constants.RejectReasonReviewRejected)
 }
 
 func (s *ChatSendService) validateDraft(ctx context.Context, body string, a rag.Assessment,

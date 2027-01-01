@@ -30,14 +30,18 @@ type draftItem struct {
 
 func (item *draftItem) UnmarshalJSON(data []byte) error {
 	type wire draftItem
+	return decodeDraftItem(data, (*wire)(item))
+}
+
+func decodeDraftItem(data []byte, target any) error {
 	var tag struct{ State string }
 	if err := json.Unmarshal(data, &tag); err != nil {
 		return err
 	}
 	if tag.State == "needs_context" {
-		return rag.DecodeDecision(string(data), (*wire)(item), []string{"question", "state", "missing", "progress"})
+		return rag.DecodeDecision(string(data), target, []string{"question", "state", "missing", "progress"})
 	}
-	return rag.DecodeDecision(string(data), (*wire)(item), []string{"question", "state", "patient_status", "claims"})
+	return rag.DecodeDecision(string(data), target, []string{"question", "state", "patient_status", "claims"})
 }
 
 type draftClaim struct {
@@ -54,7 +58,8 @@ func (claim *draftClaim) UnmarshalJSON(data []byte) error {
 const layoutCorrection = "\n重新按本轮原话组织 1 至 10 个回答项。列举时每条单独用 list_item，focus 只写主题，片段号只填 sources。"
 
 const revisionPrompt = `
-revision 是未通过的旧稿及问题类型，只供定位问题，不能作为依据。claim_id 按旧稿内要点顺序从 1 起计。旧稿的 refs 是原始切片索引，不是本次资料号，禁止照搬。根据本轮原话重新选取适用的最小充分证据；缺口保留，仍然只输出选证结果。`
+revision 是未通过的旧稿及问题类型，只供定位问题，不能作为依据。claim_id 按旧稿内要点顺序从 1 起计。` +
+	`旧稿的 refs 是原始切片索引，不是本次资料号，禁止照搬。根据本轮原话重新选取适用的最小充分证据；缺口保留，仍然只输出选证结果。`
 
 type revision struct {
 	Draft  json.RawMessage   `json:"draft"`
